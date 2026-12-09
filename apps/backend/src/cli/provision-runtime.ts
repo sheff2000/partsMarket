@@ -1,0 +1,88 @@
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import type pg from 'pg';
+import { createClient } from '../db/client.js';
+
+/** Call inside the provisioning transaction, using migration-owner credentials. */
+export async function provisionRuntimeRole(client: pg.Client, password: string): Promise<void> {
+  if (!/^[a-f0-9]{48}$/.test(password)) throw new Error('Invalid generated runtime password format.');
+  const role = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'partsmarket_app'");
+  if (!role.rowCount) await client.query('CREATE ROLE partsmarket_app');
+  const ownership = await client.query(`SELECT 1 FROM pg_shdepend d
+    JOIN pg_roles r ON r.oid = d.refobjid
+    WHERE r.rolname = 'partsmarket_app' AND d.refclassid = 'pg_authid'::regclass
+      AND d.deptype = 'o' LIMIT 1`);
+  if (ownership.rowCount) throw new Error('HTTP role must not own database objects.');
+  // Only a generated hexadecimal value is interpolated; it cannot contain SQL syntax.
+  await client.query(`ALTER ROLE partsmarket_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  const memberships = await client.query<{ statement: string }>(`SELECT format('REVOKE %I FROM partsmarket_app', parent.rolname) AS statement
+    FROM pg_auth_members m JOIN pg_roles parent ON parent.oid = m.roleid
+    JOIN pg_roles child ON child.oid = m.member WHERE child.rolname = 'partsmarket_app'`);
+  for (const row of memberships.rows) await client.query(row.statement);
+  const database = await client.query<{ statement: string }>(`SELECT format(
+    'REVOKE ALL ON DATABASE %I FROM partsmarket_app; REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC; GRANT CONNECT ON DATABASE %I TO partsmarket_app',
+    current_database(), current_database(), current_database()) AS statement`);
+  await client.query(database.rows[0]!.statement);
+  await client.query(`
+    REVOKE ALL ON SCHEMA public FROM partsmarket_app;
+    REVOKE ALL ON ALL TABLES IN SCHEMA public FROM partsmarket_app;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM partsmarket_app;
+    REVOKE ALL ON SCHEMA staff FROM partsmarket_app;
+    GRANT USAGE ON SCHEMA staff TO partsmarket_app;
+    REVOKE ALL ON ALL TABLES IN SCHEMA staff FROM partsmarket_app;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA staff FROM partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE ON staff.users, staff.groups, staff.sessions, staff.login_links TO partsmarket_app;
+    GRANT SELECT ON staff.permissions TO partsmarket_app;
+    GRANT SELECT, INSERT, DELETE ON staff.user_groups, staff.group_permissions TO partsmarket_app;
+    GRANT SELECT, INSERT ON staff.audit_events TO partsmarket_app;
+    GRANT USAGE ON SEQUENCE staff.audit_events_id_seq TO partsmarket_app;
+  `);
+}
+
+async function main(): Promise<void> {
+  const envUrl = new URL('../../../../.env', import.meta.url);
+  const tempUrl = new URL(`../../../../.env.runtime-${randomBytes(8).toString('hex')}`, import.meta.url);
+  const client = createClient();
+  try {
+    await client.connect();
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(742001, 3)');
+    const original = await readFile(envUrl, 'utf8');
+    const existingUser = original.match(/^APP_DB_USER=(.*)$/m)?.[1];
+    const existingPassword = original.match(/^APP_DB_PASSWORD=(.*)$/m)?.[1];
+    if (existingUser && existingUser !== 'partsmarket_app') {
+      throw new Error('APP_DB_USER должен быть partsmarket_app. Настройки оставлены без изменений.');
+    }
+    if (existingPassword && !/^[a-f0-9]{48}$/.test(existingPassword)) {
+      throw new Error('APP_DB_PASSWORD уже задан в другом формате. Настройки оставлены без изменений.');
+    }
+    const password = existingPassword || randomBytes(24).toString('hex');
+    await provisionRuntimeRole(client, password);
+    let updated = original;
+    for (const [key, value] of [['APP_DB_USER', 'partsmarket_app'], ['APP_DB_PASSWORD', password]]) {
+      const pattern = new RegExp(`^${key}=.*$`, 'm');
+      if (pattern.test(updated)) updated = updated.replace(pattern, `${key}=${value}`);
+      else updated += `${updated.endsWith('\n') ? '' : '\n'}${key}=${value}\n`;
+    }
+    await writeFile(tempUrl, updated, { flag: 'wx', mode: 0o600 });
+    // Persist credentials before committing; a failed commit is safely repairable by rerunning.
+    await rename(tempUrl, envUrl);
+    await client.query('COMMIT');
+    console.log('Пользователь HTTP-сервиса настроен. Приватный .env обновлён; остальные настройки сохранены.');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    await unlink(tempUrl).catch(() => undefined);
+    await client.end();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => {
+    console.error('Настройка HTTP-пользователя БД не выполнена. Проверьте подключение, миграции и параметры APP_DB_USER/APP_DB_PASSWORD.');
+    process.exitCode = 1;
+  });
+}
