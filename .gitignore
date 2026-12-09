@@ -1,0 +1,57 @@
+# OS and editors
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local settings and secrets; commit only safe example templates
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+.aws/
+.ssh/
+.npmrc
+
+# Dependencies and generated output
+node_modules/
+dist/
+build/
+coverage/
+.cache/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.venv/
+
+# Runtime files, database files and backups
+*.log
+logs/
+tmp/
+temp/
+backups/
+*.dump
+*.backup
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite3-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Real supplier files and local exports: retain directory placeholders only
+/data/**
+!/data/**/
+!/data/**/.gitkeep
+!/data/README.md
+
+# Future local database volumes
+/infra/docker/volumes/
+/infra/docker/.env
