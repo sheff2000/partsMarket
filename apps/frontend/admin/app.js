@@ -183,10 +183,10 @@ async function usersPage() {
       inputField('Имя сотрудника', 'display_name', user?.display_name, { required: true, maxLength: 200, disabled: locked }),
       inputField('Электронная почта', 'email', user?.email, { type: 'email', maxLength: 254, disabled: locked }),
       inputField('Телефон', 'phone', user?.phone, { maxLength: 32, disabled: locked }),
-      inputField(user ? 'Новый пароль (пусто — сохранить текущий)' : 'Начальный пароль', 'password', '', { type: 'password', autoComplete: 'new-password', required: !user, minLength: 12, maxLength: 128, disabled: locked }),
+      inputField(user ? 'Новый пароль (пусто — сохранить текущий)' : 'Начальный пароль', 'password', '', { type: 'password', autoComplete: 'new-password', required: !user, minLength: 8, maxLength: 128, disabled: locked }),
       el('div', { class: 'field' }, el('label', { htmlFor: 'field-status' }, 'Состояние'), el('select', { id: 'field-status', name: 'status', disabled: locked || !user || Boolean(user?.deleted_at) },
         el('option', { value: 'active', selected: user?.status !== 'disabled' }, 'Активен'), el('option', { value: 'disabled', selected: user?.status === 'disabled' }, 'Заблокирован')))));
-    profile.append(el('p', { class: 'help' }, 'Пароль — от 12 до 128 символов. Смена пароля и состояния отзывает действующие сессии и ссылки входа.'));
+    profile.append(el('p', { class: 'help' }, 'Пароль — от 8 до 128 символов. Смена пароля и состояния отзывает действующие сессии и ссылки входа.'));
     if (user) profile.append(el('fieldset', {}, el('legend', {}, 'Деактивация'),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'deleted', checked: Boolean(user.deleted_at), disabled: locked || Boolean(user.deleted_at) }), 'Деактивировать с сохранением истории'),
       el('p', { class: 'help' }, 'Деактивация сохраняет историю и блокирует вход. Восстановление деактивированного профиля не предусмотрено.')));

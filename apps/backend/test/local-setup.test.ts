@@ -10,7 +10,7 @@ import { applyMigrations } from '../src/db/migrations.js';
 
 describe('local owner bootstrap and restricted HTTP database role', { concurrency: false }, () => {
   const database = `partsmarket_test_${randomUUID().replaceAll('-', '')}`;
-  const password = randomBytes(24).toString('hex');
+  const password = randomBytes(4).toString('hex');
   let admin: pg.Client;
   let db: pg.Client;
   let created = false;
@@ -67,7 +67,7 @@ describe('local owner bootstrap and restricted HTTP database role', { concurrenc
   it('rejects invalid owner data before changing the database', async () => {
     await assert.rejects(bootstrapOwner(db, { login: 'bad login', displayName: 'Name', password }), /Логин/);
     await assert.rejects(bootstrapOwner(db, { login: 'valid_login', displayName: ' ', password }), /Имя/);
-    await assert.rejects(bootstrapOwner(db, { login: 'valid_login', displayName: 'Name', password: 'short' }), /Пароль/);
+    await assert.rejects(bootstrapOwner(db, { login: 'valid_login', displayName: 'Name', password: '1234567' }), /Пароль/);
     assert.equal((await db.query('SELECT id FROM staff.users')).rowCount, 1);
   });
 

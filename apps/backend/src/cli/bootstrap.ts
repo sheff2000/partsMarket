@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   console.log('Создание первого владельца partsMarket. Пароль не отображается и не сохраняется в открытом виде.');
   const login = (await ask('Логин: ')).trim();
   const displayName = (await ask('Имя: ')).trim();
-  const password = await askPassword('Пароль (12–128 символов): ');
+  const password = await askPassword('Пароль (8–128 символов): ');
   const repeated = await askPassword('Повторите пароль: ');
   if (password !== repeated) throw new Error('Пароли не совпадают.');
   const client = createClient();

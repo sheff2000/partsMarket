@@ -9,7 +9,7 @@ import { hashPassword } from './password.js';
 const uuid = z.uuid();
 const ids = z.array(uuid).max(200).transform(v => [...new Set(v)]);
 const login = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{2,99}$/);
-const password = z.string().min(12).max(128);
+const password = z.string().min(8).max(128);
 const profile = { login, display_name: z.string().trim().min(1).max(200), email: z.union([z.email(), z.literal(''), z.null()]).optional(), phone: z.string().max(32).nullable().optional() };
 const permissionCodes = ['admin.access', 'staff.users.manage', 'staff.groups.manage', 'staff.sessions.manage', 'staff.audit.read'] as const;
 const grants = z.array(z.enum(permissionCodes)).max(5).transform(v => [...new Set(v)]);
