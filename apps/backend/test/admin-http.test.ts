@@ -228,7 +228,7 @@ describe('staff HTTP authorization on isolated PostgreSQL', { concurrency: false
     assert.equal((await browser.request('/api/auth/me')).status, 403);
     const listed = await ownerBrowser.request('/api/groups');
     assert.equal(listed.status, 200);
-    assert.equal(listed.data.permissions.length, 5);
+    assert.equal(listed.data.permissions.length, 8);
     assert.ok(listed.data.groups.some((row: Json) => row.id === id && row.name === 'Renamed group'));
   });
 
@@ -246,7 +246,7 @@ describe('staff HTTP authorization on isolated PostgreSQL', { concurrency: false
     })).status);
     assert.equal((await browser.request('/api/audit')).status, 403);
     denied((await browser.request(`/api/groups/${superGroup}`, 'PATCH', { name: 'Replaced', permissions: [], memberIds: [] })).status);
-    assert.equal((await db.query('SELECT count(*) FROM staff.group_permissions WHERE group_id=$1', [superGroup])).rows[0].count, '5');
+    assert.equal((await db.query('SELECT count(*) FROM staff.group_permissions WHERE group_id=$1', [superGroup])).rows[0].count, '8');
   });
 
   it('prevents indirect escalation through another account or its password', async () => {

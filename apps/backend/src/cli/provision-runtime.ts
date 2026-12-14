@@ -38,6 +38,16 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT, INSERT, DELETE ON staff.user_groups, staff.group_permissions TO partsmarket_app;
     GRANT SELECT, INSERT ON staff.audit_events TO partsmarket_app;
     GRANT USAGE ON SEQUENCE staff.audit_events_id_seq TO partsmarket_app;
+    REVOKE ALL ON SCHEMA supply FROM partsmarket_app;
+    GRANT USAGE ON SCHEMA supply TO partsmarket_app;
+    REVOKE ALL ON ALL TABLES IN SCHEMA supply FROM partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE ON supply.suppliers, supply.warehouses, supply.sources, supply.profiles, supply.imports, supply.draft_rows TO partsmarket_app;
+    GRANT SELECT, INSERT, DELETE ON supply.files TO partsmarket_app;
+    GRANT DELETE ON supply.sources TO partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON supply.supplier_integrations TO partsmarket_app;
+    GRANT SELECT ON supply.source_state, supply.eligible_draft_rows TO partsmarket_app;
+    GRANT USAGE ON SEQUENCE supply.warehouse_code_seq TO partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON supply.import_rows TO partsmarket_app;
   `);
 }
 

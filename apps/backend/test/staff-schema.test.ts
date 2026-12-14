@@ -107,12 +107,12 @@ describe('staff identity schema on an isolated PostgreSQL database', { concurren
     if (admin) await admin.end();
   });
 
-  it('applies migrations once and seeds only five permissions and two groups', async () => {
-    assert.deepEqual(initiallyApplied, ['0001_staff_identity.sql', '0002_staff_permissions.sql']);
+  it('applies migrations once and seeds eight scoped permissions and two groups', async () => {
+    assert.deepEqual(initiallyApplied, ['0001_staff_identity.sql', '0002_staff_permissions.sql', '0003_suppliers.sql', '0004_supplier_search_normalization.sql', '0005_supplier_workflow.sql']);
     assert.deepEqual(await applyMigrations(db), []);
     const permissions = await db.query<{ code: string }>('SELECT code FROM staff.permissions ORDER BY code');
     assert.deepEqual(permissions.rows.map((row) => row.code), [
-      'admin.access', 'staff.audit.read', 'staff.groups.manage', 'staff.sessions.manage', 'staff.users.manage',
+      'admin.access', 'staff.audit.read', 'staff.groups.manage', 'staff.sessions.manage', 'staff.users.manage', 'suppliers.import', 'suppliers.manage', 'suppliers.read',
     ]);
     const groups = await db.query<{ code: string; count: string }>(
       `SELECT groups.code, count(grants.permission_code) AS count FROM staff.groups AS groups
@@ -120,7 +120,7 @@ describe('staff identity schema on an isolated PostgreSQL database', { concurren
        GROUP BY groups.code ORDER BY groups.code`,
     );
     assert.deepEqual(groups.rows, [
-      { code: 'administrators', count: '1' }, { code: 'super_admin', count: '5' },
+      { code: 'administrators', count: '1' }, { code: 'super_admin', count: '8' },
     ]);
     assert.equal((await db.query('SELECT id FROM staff.users')).rowCount, 0);
   });

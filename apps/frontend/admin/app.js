@@ -12,7 +12,8 @@ if (linkToken) history.replaceState(null, '', location.pathname);
 const routes = [
   ['home', 'Обзор', null, 'Начальная страница и доступные разделы.'],
   ['users', 'Пользователи', 'staff.users.manage', 'Профили сотрудников, состояние и пароли.'],
-  ['groups', 'Группы и доступ', 'staff.groups.manage', 'Состав групп и пять разрешений системы.'],
+  ['groups', 'Группы и доступ', 'staff.groups.manage', 'Состав групп и разрешения системы.'],
+  ['suppliers', 'Поставщики и прайсы', 'suppliers.read', 'Источники поставщиков, загрузки и черновой ассортимент.'],
   ['sessions', 'Сессии и ссылки', 'staff.sessions.manage', 'Активность, отзыв доступа и одноразовые ссылки.'],
   ['audit', 'Журнал действий', 'staff.audit.read', 'История входов и административных изменений.'],
 ];
@@ -22,6 +23,9 @@ const permissionLabels = {
   'staff.groups.manage': 'Управление группами и доступом',
   'staff.sessions.manage': 'Управление сессиями и ссылками',
   'staff.audit.read': 'Чтение журнала',
+  'suppliers.read': 'Просмотр поставщиков и прайсов',
+  'suppliers.manage': 'Управление поставщиками и источниками',
+  'suppliers.import': 'Загрузка и сохранение позиций прайсов',
 };
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -94,13 +98,13 @@ function userName(id, users = []) { return personLabel(users.find((user) => user
 function section(title, content, extra) { return el('section', { class: 'panel' }, el('div', { class: 'toolbar' }, el('h2', {}, title), extra), content); }
 function heading(title, description) { return el('div', { class: 'intro' }, el('h1', {}, title), el('p', { class: 'muted' }, description)); }
 function shell() {
-  root.replaceChildren(el('header', {}, el('div', { class: 'brand' }, 'partsMarket', el('small', {}, 'Персонал · локальная админ-панель')),
+  root.replaceChildren(el('header', {}, el('div', { class: 'brand' }, 'partsMarket', el('small', {}, 'Локальная админ-панель')),
     el('div', { class: 'identity' }, el('span', {}, identity.user.display_name || identity.user.login), el('button', { type: 'button', onClick: async () => {
       try { await api('/api/auth/logout', { method: 'POST', body: {} }); identity = null; location.hash = ''; await loadCsrf(); renderLogin(); }
       catch (error) { notice(errorText(error), 'error'); }
     } }, 'Выйти'))),
     el('div', { class: 'layout' }, el('nav', { 'aria-label': 'Разделы админ-панели' }, routes.filter((route) => !route[2] || has(route[2])).map(([key, title]) =>
-      el('a', { href: `#${key}`, class: currentPage === key ? 'active' : '' }, title))),
+      el('a', { href: `#${key}`, class: currentPage === key ? 'active' : '' }, title)), currentPage === 'suppliers' ? el('div', { id: 'supplier-sidebar', class: 'supplier-sidebar' }) : null),
     el('main', { id: 'main' }, el('div', { id: 'notice', class: 'notice', role: 'status', tabIndex: -1 }), el('div', { id: 'content' }))));
 }
 async function loadCsrf() { const data = await api('/api/auth/csrf'); csrfToken = data.csrfToken; }
@@ -133,7 +137,7 @@ function renderLink() {
 }
 async function renderPage(successMessage = '') {
   if (!identity) return renderLogin();
-  currentPage = location.hash.slice(1) || 'home';
+  currentPage = (location.hash.slice(1) || 'home').split('/')[0].split('?')[0];
   const route = routes.find((item) => item[0] === currentPage);
   const version = ++pageVersion;
   shell();
@@ -141,11 +145,11 @@ async function renderPage(successMessage = '') {
   if (!route || (route[2] && !has(route[2]))) {
     content.append(heading('Раздел недоступен', 'У вашей учётной записи нет разрешения для этого раздела.')); return;
   }
-  content.append(heading(route[1], route[3]));
+  if (currentPage !== 'suppliers' || !supplierLocation().supplierId) content.append(heading(route[1], route[3]));
   const body = el('div', {}, el('p', { class: 'muted' }, 'Загрузка…')); content.append(body);
   if (successMessage) notice(successMessage, 'success');
   try {
-    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage })[currentPage]();
+    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage, suppliers: suppliersPage })[currentPage]();
     if (version === pageVersion) body.replaceChildren(result);
   } catch (error) { if (version === pageVersion) { body.replaceChildren(); notice(errorText(error), 'error'); } }
 }

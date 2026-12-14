@@ -5,14 +5,15 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { hashPassword } from './password.js';
+import { registerSuppliers } from './suppliers/routes.js';
 
 const uuid = z.uuid();
 const ids = z.array(uuid).max(200).transform(v => [...new Set(v)]);
 const login = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{2,99}$/);
 const password = z.string().min(8).max(128);
 const profile = { login, display_name: z.string().trim().min(1).max(200), email: z.union([z.email(), z.literal(''), z.null()]).optional(), phone: z.string().max(32).nullable().optional() };
-const permissionCodes = ['admin.access', 'staff.users.manage', 'staff.groups.manage', 'staff.sessions.manage', 'staff.audit.read'] as const;
-const grants = z.array(z.enum(permissionCodes)).max(5).transform(v => [...new Set(v)]);
+const permissionCodes = ['admin.access', 'staff.users.manage', 'staff.groups.manage', 'staff.sessions.manage', 'staff.audit.read', 'suppliers.read', 'suppliers.manage', 'suppliers.import'] as const;
+const grants = z.array(z.enum(permissionCodes)).max(8).transform(v => [...new Set(v)]);
 const token = () => randomBytes(32).toString('base64url');
 const digest = (s: string) => createHash('sha256').update(s).digest();
 class HttpError extends Error { constructor(public status: number, message = 'Действие недоступно.') { super(message); } }
@@ -78,7 +79,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
       if ((req.get('origin') && req.get('origin') !== origin) || req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Запрос отклонён.' });
       const csrf = cookie(req, 'pm_csrf');
       if (!/^[A-Za-z0-9_-]{43}$/.test(csrf) || !equal(csrf, req.get('x-csrf-token') ?? '')) return res.status(403).json({ error: 'Обновите страницу и повторите действие.' });
-      if (!req.is('application/json')) return res.status(415).json({ error: 'Ожидается JSON.' });
+      if (req.method !== 'DELETE' && !(req.is('application/octet-stream') && req.method === 'POST' && /^\/supplier-sources\/[^/]+\/imports\/upload$/.test(req.path)) && !req.is('application/json')) return res.status(415).json({ error: 'Ожидается JSON.' });
     }
     next();
   });
@@ -87,22 +88,31 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     const csrfToken = /^[A-Za-z0-9_-]{43}$/.test(previous) ? previous : token();
     res.cookie('pm_csrf', csrfToken, cookieOptions).json({ csrfToken });
   });
+  app.post('/api/supplier-sources/:id/imports/upload', async (req, _res, next) => {
+    const c = await pool.connect();
+    let actor: Actor | null = null;
+    try { actor = await session(c, req); if (!actor.permissions.includes('suppliers.import')) fail(403); next(); } catch (error) {
+      if (error instanceof HttpError && [401,403].includes(error.status)) await audit(c,actor,'access.denied',undefined,undefined,'denied');
+      next(error);
+    } finally { c.release(); }
+  }, express.raw({ type: 'application/octet-stream', limit: '20mb' }));
   type Action = (c: pg.PoolClient, req: Request, res: Response, a: Actor) => Promise<unknown>;
-  function route(method: 'get' | 'post' | 'patch' | 'put', path: string, permission: string | null, action: Action, publicRoute = false) {
+  function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true) {
     app[method](path, async (req, res) => {
       const c = await pool.connect();
       let actor: Actor | null = null;
       try {
         await c.query('BEGIN');
         // A single lock orders credential use, group edits and last-owner checks.
-        await c.query('SELECT pg_advisory_xact_lock(742001,2)');
+        if (serialize) await c.query('SELECT pg_advisory_xact_lock(742001,2)');
         if (!publicRoute) {
           actor = await session(c, req);
           if (permission && !actor.permissions.includes(permission)) fail(403);
         }
         const payload = await action(c, req, res, actor!);
         await c.query('COMMIT');
-        res.json(payload ?? { ok: true });
+        if (payload && typeof payload === 'object' && 'download' in payload) res.send(payload.download);
+        else res.json(payload ?? { ok: true });
       } catch (error) {
         await c.query('ROLLBACK');
         if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
@@ -224,6 +234,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     if (!row) fail(404); await audit(c, a, `staff.${kind}.revoked`, table, id, 'success', { target_user_id: row.user_id });
   });
   route('get', '/api/audit', 'staff.audit.read', async (c) => ({ events: (await c.query(`SELECT e.*,a.login AS actor_login,t.login AS target_login FROM staff.audit_events e LEFT JOIN staff.users a ON a.id=e.actor_user_id LEFT JOIN staff.users t ON t.id::text=CASE WHEN e.resource_type IN ('users','staff.user') THEN e.resource_id ELSE e.details->>'target_user_id' END ORDER BY e.id DESC LIMIT 500`)).rows }));
+  registerSuppliers((method, path, permission, action) => route(method, path, permission, action, false, false), fail, audit);
   const frontend = fileURLToPath(new URL('../../frontend/admin/', import.meta.url));
   app.get(['/admin/', '/admin/login-link'], (_req, res) => res.sendFile(frontend + 'index.html'));
   app.use('/admin', express.static(frontend, { index: false }));

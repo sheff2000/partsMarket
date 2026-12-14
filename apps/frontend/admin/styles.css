@@ -17,9 +17,9 @@ header .identity{display:flex;align-items:center;gap:14px}
 header button{color:#fff;background:transparent;border-color:#5a7379}
 header button:hover{background:#23444c}
 .layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100vh - 84px)}
-nav{padding:22px 15px;border-right:1px solid #dce2e7;background:#fff}
-nav a{display:block;color:#485a68;text-decoration:none;padding:11px 12px;border-radius:7px;margin-bottom:5px}
-nav a.active{color:#126348;background:#e5f2ed;font-weight:600}
+nav[aria-label="Разделы админ-панели"]{padding:22px 15px;border-right:1px solid #dce2e7;background:#fff}
+nav[aria-label="Разделы админ-панели"] a{display:block;color:#485a68;text-decoration:none;padding:11px 12px;border-radius:7px;margin-bottom:5px}
+nav[aria-label="Разделы админ-панели"] a.active{color:#126348;background:#e5f2ed;font-weight:600}
 main{padding:30px;max-width:1550px;min-width:0}
 h1{font-size:27px;letter-spacing:-.6px;margin:0 0 8px}
 h2{font-size:19px;margin:0 0 16px}
@@ -77,8 +77,8 @@ legend{padding:0 6px;font-weight:600}
 .wide{grid-column:1/-1}
 footer{margin-top:30px;font-size:12px;color:#647684}
 @media(max-width:850px){.layout{grid-template-columns:1fr}
-nav{display:flex;gap:5px;overflow-x:auto;padding:9px;border-right:0;border-bottom:1px solid #dce2e7}
-nav a{white-space:nowrap;margin:0;padding:9px 11px}
+nav[aria-label="Разделы админ-панели"]{display:flex;gap:5px;overflow-x:auto;padding:9px;border-right:0;border-bottom:1px solid #dce2e7}
+nav[aria-label="Разделы админ-панели"] a{white-space:nowrap;margin:0;padding:9px 11px}
 main{padding:20px}
 .split{grid-template-columns:1fr}
 header{padding:14px 20px}
@@ -88,4 +88,34 @@ header{padding:14px 20px}
 .panel{padding:17px}
 header .identity span{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 h1{font-size:24px}
+}
+.supplier-meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin-bottom:14px;color:#647684;font-size:13px}
+.supplier-source{border-top:3px solid #b8cec5;padding-top:22px;margin-top:26px}
+.supplier-raw{max-width:480px;max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#f4f6f7;padding:10px}
+.supplier-article{font-family:ui-monospace,monospace;white-space:pre-wrap;font-weight:600}
+.supplier-pager{margin-top:15px;margin-bottom:0}
+summary{cursor:pointer;color:#145e95}
+
+.supplier-breadcrumbs{display:flex;flex-wrap:wrap;gap:6px 10px;margin:0 0 18px;color:#647684;font-size:13px}
+.supplier-sidebar{border-top:1px solid #dce2e7;margin-top:20px;padding-top:14px;overflow-wrap:anywhere}
+.supplier-nav-heading{padding:0 12px 8px;font-weight:650;font-size:14px}
+.supplier-nav-label{padding:12px 12px 4px;color:#647684;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+nav[aria-label="Разделы админ-панели"] .supplier-sidebar a{font-size:13px;padding:7px 12px}
+.supplier-page-actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}
+.supplier-action-link{display:inline-block;border:1px solid #bac5d0;border-radius:7px;padding:.55rem .85rem;text-decoration:none;background:#fff;color:#145e95}
+.supplier-action-link:hover{background:#edf2f6}
+.supplier-run{scroll-margin-top:20px}
+@media(max-width:850px){nav[aria-label="Разделы админ-панели"]{display:block;white-space:nowrap;overflow-x:auto}nav[aria-label="Разделы админ-панели"]>a{display:inline-block}.supplier-sidebar{display:flex;gap:5px;align-items:center;border-top:1px solid #dce2e7;margin-top:8px;padding-top:8px}.supplier-sidebar:empty{display:none}.supplier-nav-heading,.supplier-nav-label{padding:5px 8px}.supplier-nav-heading{max-width:200px;overflow:hidden;text-overflow:ellipsis}nav[aria-label="Разделы админ-панели"] .supplier-sidebar a{display:inline-block;margin:0}.supplier-breadcrumbs{font-size:12px}}
+
+.supplier-profile{padding:10px 0;border-bottom:1px solid #e5e9ed}.supplier-profile:last-child{border-bottom:0}.supplier-profile[open] summary{margin-bottom:12px}
+
+@media (max-width: 500px) {
+  header { gap: 12px; padding: 12px 14px; }
+  header .identity, header .identity span { min-width: 0; }
+  header .identity { gap: 8px; }
+  header .identity button { flex-shrink: 0; }
+}
+
+@media (max-width: 850px) {
+  .supplier-nav-heading { flex-shrink: 0; }
 }
