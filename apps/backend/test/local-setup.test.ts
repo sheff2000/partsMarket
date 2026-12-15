@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import argon2 from 'argon2';
 import type pg from 'pg';
 import { bootstrapOwner } from '../src/cli/bootstrap.js';
@@ -71,6 +72,69 @@ describe('local owner bootstrap and restricted HTTP database role', { concurrenc
     assert.equal((await db.query('SELECT id FROM staff.users')).rowCount, 1);
   });
 
+  it('serializes shared runtime-role provisioning across different databases until commit', { timeout: 15_000 }, async () => {
+    const otherDatabase = `partsmarket_test_${randomUUID().replaceAll('-', '')}`;
+    assert.match(otherDatabase, /^partsmarket_test_[0-9a-f]{32}$/);
+    assert.notEqual(otherDatabase, database);
+    assert.notEqual(otherDatabase, process.env.POSTGRES_DB);
+    assert.match(process.env.APP_DB_PASSWORD ?? '', /^[a-f0-9]{48}$/);
+    const runtimePassword = process.env.APP_DB_PASSWORD!;
+    const other = createClient(otherDatabase);
+    let otherCreated = false;
+    let otherConnected = false;
+    let firstOpen = false;
+    let otherOpen = false;
+    let pending: Promise<{ ok: true } | { error: unknown }> | undefined;
+    try {
+      await admin.query(`CREATE DATABASE "${otherDatabase}"`);
+      otherCreated = true;
+      await other.connect();
+      otherConnected = true;
+      await applyMigrations(other);
+      const firstPid = (await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      const otherPid = (await other.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      await db.query('BEGIN');
+      firstOpen = true;
+      // Persist only the existing runtime password, never a newly generated value.
+      await provisionRuntimeRole(db, runtimePassword);
+      const held = await admin.query(`SELECT granted FROM pg_locks WHERE pid=$1
+        AND locktype='relation' AND database=0 AND relation='pg_catalog.pg_authid'::regclass
+        AND mode='ShareRowExclusiveLock'`, [firstPid]);
+      assert.deepEqual(held.rows, [{ granted: true }]);
+      await other.query('BEGIN');
+      otherOpen = true;
+      pending = provisionRuntimeRole(other, runtimePassword).then(
+        () => ({ ok: true as const }), error => ({ error }),
+      );
+      let blocked = false;
+      for (let attempt = 0; attempt < 200; attempt++) {
+        blocked = (await admin.query(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1
+          AND locktype='relation' AND database=0 AND relation='pg_catalog.pg_authid'::regclass
+          AND mode='ShareRowExclusiveLock' AND NOT granted) AS blocked`, [otherPid])).rows[0].blocked;
+        if (blocked) break;
+        await delay(10);
+      }
+      assert.equal(blocked, true, 'A second database must wait for the cluster-wide role lock');
+      await db.query('COMMIT');
+      firstOpen = false;
+      const result = await pending;
+      if ('error' in result) throw result.error;
+      await other.query('COMMIT');
+      otherOpen = false;
+      for (const client of [db, other]) {
+        const grants = await client.query(`SELECT has_schema_privilege('partsmarket_app','catalog','USAGE') AS usage,
+          has_table_privilege('partsmarket_app','catalog.parts','SELECT,INSERT,UPDATE') AS parts`);
+        assert.deepEqual(grants.rows, [{ usage: true, parts: true }]);
+      }
+    } finally {
+      if (firstOpen) await db.query('ROLLBACK');
+      if (pending) await pending;
+      if (otherOpen) await other.query('ROLLBACK');
+      if (otherConnected) await other.end();
+      if (otherCreated) await admin.query(`DROP DATABASE "${otherDatabase}" WITH (FORCE)`);
+    }
+  });
+
   it('allows required HTTP DML while denying schema changes, audit mutation and physical staff deletion', async () => {
     await db.query('BEGIN');
     try {
@@ -99,9 +163,12 @@ describe('local owner bootstrap and restricted HTTP database role', { concurrenc
       };
       await denied('CREATE TABLE staff.runtime_forbidden (id integer)');
       await denied('CREATE TABLE public.runtime_forbidden (id integer)');
+      await denied('CREATE TABLE catalog.runtime_forbidden (id integer)');
       await denied('CREATE TEMPORARY TABLE runtime_forbidden (id integer)');
       await denied('DELETE FROM staff.users');
       await denied('DELETE FROM staff.groups');
+      await denied('DELETE FROM catalog.parts');
+      await denied('DELETE FROM catalog.brands');
       await denied("UPDATE staff.audit_events SET event_code = 'tampered'");
       await denied('DELETE FROM staff.audit_events');
       await denied('SELECT * FROM public.partsmarket_migrations');

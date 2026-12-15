@@ -1,7 +1,7 @@
 'use strict';
 
 const supplierFields = [
-  ['brand', 'Бренд', true], ['article', 'Артикул / код', true], ['name', 'Название', true],
+  ['brand', 'Бренд', true], ['article', 'Артикул / код', true], ['article_with_separators', 'Код с разделителями', false], ['name', 'Название', true],
   ['purchase_price', 'Цена поставщика до скидок и доставки', true], ['rrp', 'Рекомендованная розничная цена'],
   ['stock', 'Остаток'], ['currency', 'Валюта'], ['category', 'Категория поставщика'], ['packaging', 'Упаковка'],
 ];
@@ -14,7 +14,8 @@ const supplierAuthMethods = [['unknown', 'Неизвестно'], ['none', 'Бе
 function supplierLocation() {
   const [path, query] = location.hash.slice(1).split('?');
   const parts = (path || 'suppliers').split('/');
-  return { supplierId: parts[1] || '', kind: parts[2] || '', id: parts[3] || '', rows: parts[4] === 'rows', runId: new URLSearchParams(query || '').get('run') || '' };
+  const params = new URLSearchParams(query || '');
+  return { supplierId: parts[1] || '', kind: parts[2] || '', id: parts[3] || '', rows: parts[4] === 'rows', runId: params.get('run') || '' };
 }
 const supplierPath = (id) => `#suppliers/${encodeURIComponent(id)}`;
 const supplierSourcePath = (sid, id) => `${supplierPath(sid)}/source/${encodeURIComponent(id)}`;
@@ -301,9 +302,10 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
   if ((data.errors || []).length) area.append(section(`Отклонённые строки (${run.rejected_rows})`, el('div', {},
     data.errors.length < run.rejected_rows ? el('p', { class: 'muted' }, `Показаны первые ${data.errors.length}.`) : null,
     table(['Строка', 'Причина', 'Исходные значения'], data.errors.map(row => [row.row_number, row.error, supplierDetails(row.raw_fields)])))));
-  if ((data.preview || []).length) area.append(section('Предварительный просмотр строк', table(['Строка', 'Бренд', 'Артикул', 'Название', 'Цена поставщика / РРЦ', 'Остаток', 'Исходные значения'], data.preview.map(row => {
+  if ((data.preview || []).length) area.append(section('Предварительный просмотр строк', table(['Строка', 'Бренд', 'Артикул', 'Код с разделителями', 'Название', 'Цена поставщика / РРЦ', 'Остаток', 'Исходные значения'], data.preview.map(row => {
     const d = row.data || {};
-    return [row.row_number, d.brand || '—', d.article || '—', d.name || '—', `${d.purchase_price ?? '—'} / ${d.rrp ?? '—'} ${d.currency || ''}`, supplierStock(d.stock, source), supplierDetails(row.raw_fields)];
+    return [row.row_number, d.brand || '—', el('span', { class: 'supplier-article' }, d.article || '—'),
+      el('span', { class: 'supplier-article' }, d.article_with_separators || '—'), d.name || '—', `${d.purchase_price ?? '—'} / ${d.rrp ?? '—'} ${d.currency || ''}`, supplierStock(d.stock, source), supplierDetails(row.raw_fields)];
   }))));
   if (has('suppliers.import') && run.status === 'ready') {
     const accepted = run.new_rows + run.updated_rows;
@@ -387,11 +389,13 @@ async function supplierRowsPanel(source) {
     const request = ++requestNumber, data = await api(`/api/supplier-sources/${source.id}/rows?${new URLSearchParams({ ...filters, page: String(page) })}`);
     if (request !== requestNumber) return;
     drawControls(data);
-    results.replaceChildren(table(['Бренд / артикул', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Упаковка', 'Добавлена / обновлена', ''], (data.rows || []).map(row => {
+    results.replaceChildren(table(['Бренд / артикул', 'Код с разделителями', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Упаковка', 'Добавлена / обновлена', ''], (data.rows || []).map(row => {
       const d = row.data || row;
-      return [el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')), el('div', {}, d.name || '—', el('div', { class: 'muted' }, d.category || 'Категория не передана')),
+      return [el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')),
+        el('span', { class: 'supplier-article' }, d.article_with_separators || '—'), el('div', {}, d.name || '—', el('div', { class: 'muted' }, d.category || 'Категория не передана')),
         d.purchase_price == null ? '—' : `${d.purchase_price} ${d.currency || ''}`, d.rrp == null ? '—' : `${d.rrp} ${d.currency || ''}`, supplierStock(d.stock, source), d.packaging || '—',
-        el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))), supplierDetails(row.raw_fields)];
+        el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))),
+        supplierDetails(row.raw_fields)];
     })), supplierPager(data, load));
   }
   await load(); host.append(section('Позиции прайса', el('div', {}, form, el('p', { class: 'help' }, 'Это строки поставщика. Ведущие нули артикула сохранены; бренд, категория и исходные поля доступны без изменения.'), results))); return host;

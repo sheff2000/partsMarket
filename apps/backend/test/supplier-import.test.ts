@@ -258,6 +258,126 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.equal(detail.profiles.length, 2);
   });
 
+  it('optionally maps separator codes in CSV, XLS and XLSX and can recheck a saved file without changing row identity', async () => {
+    const code = ' \t00012-AB / 07.\u00a0 ';
+    for (const type of ['csv', 'xls', 'xlsx'] as const) {
+      const sourceId = await source(await supplier());
+      const original = encode([[...headers, 'Code with separators'], [...line('00123'), code], [...line('00009'), '']], type);
+      const uploaded = ok(await browser.upload(sourceId, original, `optional-code.${type}`));
+      const ignored = await validate(uploaded.id);
+      assert.equal(ignored.status, 'ready');
+      ok(await apply(uploaded.id, 2));
+      const before = await rows(sourceId);
+      assert.ok(before.rows.every((row: Json) => row.data.article_with_separators === null));
+      assert.equal(before.rows.find((row: Json) => row.data.article === '00123').raw_fields[8], code);
+      assert.ok(before.rows.every((row: Json) => !Object.hasOwn(row, 'catalog_link')));
+
+      const rechecked = summary(await browser.request(`/api/supplier-imports/${uploaded.id}/recheck`, 'POST', {}));
+      const mapped = await validate(rechecked.id, { profile_name: 'Separator code', mapping: { ...defaultMapping, article_with_separators: 8 } });
+      assert.equal(mapped.status, 'ready');
+      assert.equal(mapped.new_rows, 0);
+      assert.equal(mapped.updated_rows, 2);
+      const preview = ok(await browser.request(`/api/supplier-imports/${rechecked.id}`)).preview;
+      assert.equal(preview.find((row: Json) => row.data.article === '00123').data.article_with_separators, code);
+      ok(await apply(rechecked.id, 2));
+      const after = await rows(sourceId);
+      assert.deepEqual(after.rows.map((row: Json) => [row.id, row.identity, row.article_search]).sort(),
+        before.rows.map((row: Json) => [row.id, row.identity, row.article_search]).sort());
+      assert.equal(after.rows.find((row: Json) => row.data.article === '00123').data.article_with_separators, code);
+      assert.equal(after.rows.find((row: Json) => row.data.article === '00009').data.article_with_separators, null);
+      const detail = ok(await browser.request(`/api/supplier-sources/${sourceId}`));
+      assert.equal(detail.profiles.find((entry: Json) => entry.name === 'Separator code').config.mapping.article_with_separators, 8);
+
+      const unmapped = summary(await browser.request(`/api/supplier-imports/${rechecked.id}/recheck`, 'POST', {}));
+      const cleared = await validate(unmapped.id);
+      assert.equal(cleared.new_rows, 0);
+      assert.equal(cleared.updated_rows, 2);
+      ok(await apply(unmapped.id, 2));
+      const current = await rows(sourceId);
+      assert.ok(current.rows.every((row: Json) => row.data.article_with_separators === null));
+      assert.deepEqual(current.rows.map((row: Json) => row.id).sort(), before.rows.map((row: Json) => row.id).sort());
+      assert.equal((await db.query('SELECT count(DISTINCT file_id) FROM supply.imports WHERE source_id=$1', [sourceId])).rows[0].count, '1');
+    }
+  });
+
+  it('updates or remaps only the separator-code value and still rejects duplicate main brand/article keys', async () => {
+    const sourceId = await source(await supplier());
+    const mapping = { ...defaultMapping, article_with_separators: 8 };
+    const first = ok(await browser.upload(sourceId, encode([[...headers, 'Separator code'], [...line('00123'), '00-123']])));
+    assert.equal((await validate(first.id, { mapping })).status, 'ready');
+    ok(await apply(first.id, 1));
+    const before = (await rows(sourceId)).rows[0];
+
+    const changed = ok(await browser.upload(sourceId, encode([
+      [...headers, 'Old code column', 'New code column'], [...line('00123'), 'ignored', ' 00 123 '],
+    ])));
+    const checked = await validate(changed.id, { mapping: { ...defaultMapping, article_with_separators: 9 } });
+    assert.equal(checked.status, 'ready');
+    assert.equal(checked.new_rows, 0);
+    assert.equal(checked.updated_rows, 1);
+    ok(await apply(changed.id, 1));
+    const after = (await rows(sourceId)).rows[0];
+    assert.equal(after.id, before.id);
+    assert.equal(after.identity, before.identity);
+    assert.equal(after.article_search, before.article_search);
+    assert.equal(after.data.article, '00123');
+    assert.equal(after.data.article_with_separators, ' 00 123 ');
+    assert.equal((await rows(sourceId, 'article=00-')).total, 0);
+    assert.equal((await rows(sourceId, 'article=00123')).total, 1);
+
+    const duplicate = ok(await browser.upload(sourceId, encode([
+      [...headers, 'Separator code'], [...line('00123'), '00-123'], [...line('00123'), '00 123'],
+    ])));
+    const rejected = await validate(duplicate.id, { mapping });
+    assert.equal(rejected.status, 'invalid');
+    assert.equal(rejected.rejected_rows, 2);
+    denied(await apply(duplicate.id, 2));
+    assert.equal((await rows(sourceId)).rows[0].data.article_with_separators, ' 00 123 ');
+  });
+
+  it('preserves numeric zero masks for separator codes and rejects mapped unsafe/formula values without overwriting prior offers', async () => {
+    const sourceId = await source(await supplier());
+    const mapping = { ...defaultMapping, article_with_separators: 8 };
+    const baseline = ok(await browser.upload(sourceId, encode([[...headers, 'Separator code'], [...line('00004', '20'), 'OLD-00004']])));
+    assert.equal((await validate(baseline.id, { mapping })).status, 'ready');
+    ok(await apply(baseline.id, 1));
+
+    const workbook = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([
+      [...headers, 'Separator code'], [...line('00001'), ''], [...line('00004', '99'), ''],
+      [...line('00005'), ''], [...line('00006'), ''],
+    ]);
+    sheet.I2 = { t: 'n', v: 123, z: '000000' };
+    sheet.I3 = { t: 'n', v: 9007199254740992 };
+    sheet.I4 = { t: 'n', v: 123, f: '1+122' };
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Sheet1');
+    const original = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const uploaded = ok(await browser.upload(sourceId, original, 'numeric-code.xlsx'));
+    const checked = await validate(uploaded.id, { mapping });
+    assert.equal(checked.status, 'ready');
+    assert.equal(checked.total_rows, 4);
+    assert.equal(checked.rejected_rows, 2);
+    const detail = ok(await browser.request(`/api/supplier-imports/${uploaded.id}`));
+    assert.equal(detail.errors.length, 2);
+    assert.ok(detail.errors.every((row: Json) => row.error.includes('article_with_separators')));
+    ok(await apply(uploaded.id, 4));
+    const current = await rows(sourceId);
+    assert.equal(current.total, 3);
+    assert.equal(current.rows.find((row: Json) => row.data.article === '00001').data.article_with_separators, '000123');
+    assert.equal(current.rows.find((row: Json) => row.data.article === '00006').data.article_with_separators, null);
+    const old = current.rows.find((row: Json) => row.data.article === '00004');
+    assert.equal(old.data.article_with_separators, 'OLD-00004');
+    assert.equal(old.data.purchase_price, '20');
+
+    const rechecked = summary(await browser.request(`/api/supplier-imports/${uploaded.id}/recheck`, 'POST', {}));
+    const ignored = await validate(rechecked.id);
+    assert.equal(ignored.status, 'ready');
+    assert.equal(ignored.rejected_rows, 0);
+    assert.equal(ignored.total_rows, 4);
+    ok(await apply(rechecked.id, 4));
+    assert.ok((await rows(sourceId)).rows.every((row: Json) => row.data.article_with_separators === null));
+  });
+
   it('saves valid rows from a mixed file and reports rows with missing required values', async () => {
     const s = await source(await supplier());
     await imported(s, [line('00001', '10', '2'), line('00002', '20', '3')]);

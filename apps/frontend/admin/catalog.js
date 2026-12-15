@@ -1,0 +1,214 @@
+'use strict';
+
+let catalogMutationPending = false;
+
+function catalogLocation() {
+  const [path, query = ''] = location.hash.slice(1).split('?');
+  const pieces = (path || 'catalog').split('/');
+  return { kind: pieces[1] === 'brands' ? 'brands' : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
+}
+function catalogPath(kind = 'parts', id = '', params = null) {
+  const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
+  const query = params?.toString();
+  return query ? `${path}?${query}` : path;
+}
+function catalogLink(text, href, extra = {}) { return el('a', { href, ...extra }, text); }
+async function catalogNavigate(hash, message = '') {
+  if (location.hash !== hash) history.pushState(null, '', hash);
+  await renderPage(message);
+}
+function catalogError(error) {
+  notice(errorText(error), 'error');
+  if (error.status !== 409) return;
+  const target = document.getElementById('notice');
+  if (!target) return;
+  target.append(el('p', { class: 'catalog-conflict-help' }, 'Введённые значения сохранены в форме. Запрос не повторялся. ',
+    catalogLink('Загрузить актуальные данные', location.hash, { onClick: async event => {
+      event.preventDefault(); await renderPage();
+    } }), '. Несохранённый ввод при этом будет заменён.'));
+}
+async function catalogSubmit(host, action) {
+  if (catalogMutationPending) return;
+  catalogMutationPending = true;
+  const buttons = [...document.querySelectorAll('.catalog-write')];
+  if (host.tagName === 'BUTTON' && !buttons.includes(host)) buttons.push(host);
+  const disabled = buttons.map(button => button.disabled);
+  buttons.forEach(button => { button.disabled = true; });
+  const hash = location.hash;
+  try { await action(hash); }
+  catch (error) { if (location.hash === hash) catalogError(error); }
+  finally {
+    catalogMutationPending = false;
+    buttons.forEach((button, index) => { button.disabled = disabled[index]; });
+  }
+}
+function catalogField(label, name, value = '', options = {}) {
+  return inputField(label, name, value, { id: `catalog-${name}`, ...options });
+}
+function catalogSelect(label, name, choices, value = '') {
+  const input = el('select', { name, id: `catalog-${name}` }, choices.map(([key, text]) =>
+    el('option', { value: key, selected: key === value }, text)));
+  return el('div', { class: 'field' }, el('label', { htmlFor: input.id }, label), input);
+}
+function catalogParams(params, names) {
+  const result = new URLSearchParams();
+  for (const name of names) if (params.get(name)) result.set(name, params.get(name));
+  return result;
+}
+function catalogPager(data, params, kind) {
+  const page = Number(data.page || 1), size = Number(data.page_size || 50), total = Number(data.total || 0);
+  const pages = Math.max(1, Math.ceil(total / size));
+  function pageLink(number, text, disabled) {
+    const query = new URLSearchParams(params); query.set('page', String(number));
+    return disabled ? el('span', { class: 'catalog-page-disabled', 'aria-disabled': 'true' }, text)
+      : catalogLink(text, catalogPath(kind, '', query), { class: 'catalog-action-link' });
+  }
+  return el('div', { class: 'toolbar catalog-pager' }, el('span', { class: 'muted' }, `Всего: ${total}. Страница ${page} из ${pages}.`),
+    el('div', { class: 'actions' }, pageLink(page - 1, 'Назад', page <= 1), pageLink(page + 1, 'Далее', page >= pages)));
+}
+function catalogTabs(kind) {
+  return el('div', { class: 'catalog-tabs', 'aria-label': 'Разделы каталога' },
+    catalogLink('Запчасти', '#catalog', { class: kind === 'parts' ? 'active' : '' }),
+    catalogLink('Бренды запчастей', '#catalog/brands', { class: kind === 'brands' ? 'active' : '' }));
+}
+
+async function catalogBrandPicker(selectedBrand = null, { required = false, all = false, quickAdd = false } = {}) {
+  const first = await api('/api/catalog/brands?page=1&page_size=100');
+  let chosen = selectedBrand, available = new Map();
+  const select = el('select', { name: 'brand_id', id: 'catalog-brand_id', required });
+  const hint = el('p', { class: 'help', 'aria-live': 'polite' });
+  const query = el('input', { type: 'search', id: 'catalog-brand-search', placeholder: 'Часть названия бренда', maxLength: 200 });
+  function options(data) {
+    const value = select.value || chosen?.id || '';
+    const brands = [...(data.brands || [])];
+    if (chosen && !brands.some(brand => brand.id === chosen.id)) brands.unshift(chosen);
+    available = new Map(brands.map(brand => [brand.id, brand]));
+    select.replaceChildren(el('option', { value: '' }, all ? 'Все бренды' : 'Выберите бренд'),
+      ...brands.map(brand => el('option', { value: brand.id, selected: brand.id === value }, brand.name)));
+    chosen = available.get(select.value) || null;
+    hint.textContent = Number(data.total || 0) > Number(data.page_size || 100)
+      ? `Найдено брендов: ${data.total}. Уточните название, чтобы найти нужный бренд.` : `Найдено брендов: ${data.total || 0}.`;
+  }
+  select.addEventListener('change', () => { chosen = available.get(select.value) || null; });
+  const search = el('button', { type: 'button', onClick: async () => {
+    search.disabled = true;
+    try { options(await api(`/api/catalog/brands?${new URLSearchParams({ name: query.value, page: '1', page_size: '100' })}`)); }
+    catch (error) { catalogError(error); }
+    finally { search.disabled = false; }
+  } }, 'Найти бренд');
+  query.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); search.click(); } });
+  options(first);
+  const picker = el('fieldset', { class: 'catalog-brand-picker' }, el('legend', {}, 'Бренд запчасти'),
+    el('div', { class: 'catalog-brand-search' }, el('div', { class: 'field' }, el('label', { htmlFor: query.id }, 'Поиск по справочнику'), query), search),
+    el('div', { class: 'field' }, el('label', { htmlFor: select.id }, all ? 'Фильтр по бренду' : 'Бренд'), select), hint);
+  if (quickAdd && has('catalog.manage')) {
+    const name = el('input', { id: 'catalog-new-brand-name', maxLength: 200, placeholder: 'Название нового бренда' });
+    const add = el('button', { type: 'button', class: 'catalog-write', onClick: () => catalogSubmit(add, async hash => {
+      if (!/[^ \t\n\r\f\v]/.test(name.value)) throw new Error('Введите название нового бренда.');
+      const result = await api('/api/catalog/brands', { method: 'POST', body: { name: name.value } });
+      if (location.hash !== hash) return;
+      const brand = result.brand;
+      available.set(brand.id, brand); chosen = brand;
+      select.append(el('option', { value: brand.id }, brand.name)); select.value = brand.id;
+      name.value = ''; hint.textContent = `Выбран новый бренд: ${brand.name}.`;
+      notice('Бренд создан и выбран. Остальные поля формы сохранены.', 'success');
+    }) }, 'Добавить и выбрать');
+    name.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } });
+    picker.append(el('div', { class: 'catalog-brand-quick-add' },
+      el('div', { class: 'field' }, el('label', { htmlFor: name.id }, 'Быстро добавить бренд'), name), add));
+  }
+  return picker;
+}
+
+async function catalogPage() {
+  const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
+  if (route.kind === 'brands') area.append(route.id ? await catalogBrandPage(route.id) : await catalogBrandsPage(route.params));
+  else if (route.id === 'new') {
+    if (!has('catalog.manage')) throw new Error('Нет разрешения на создание запчастей.');
+    area.append(heading('Новая запчасть', 'Выберите бренд, укажите название и номер. Варианты записи можно добавить сразу.'), await catalogPartEditor());
+  } else if (route.id) area.append(await catalogPartPage(route.id));
+  else area.append(await catalogPartsPage(route.params));
+  return area;
+}
+async function catalogPartsPage(rawParams) {
+  const params = catalogParams(rawParams, ['name', 'brand_id', 'number', 'number_mode', 'page']);
+  const query = new URLSearchParams(params); query.set('page_size', '50');
+  const [data, selected] = await Promise.all([api(`/api/catalog/parts?${query}`),
+    params.get('brand_id') ? api(`/api/catalog/brands/${encodeURIComponent(params.get('brand_id'))}`) : Promise.resolve({ brand: null })]);
+  const picker = await catalogBrandPicker(selected.brand, { all: true });
+  const filters = el('form', { class: 'catalog-filters', onSubmit: event => {
+    event.preventDefault(); const values = formValues(filters), next = new URLSearchParams();
+    for (const name of ['name', 'number', 'brand_id', 'number_mode']) if (values[name]) next.set(name, values[name]);
+    catalogNavigate(catalogPath('parts', '', next));
+  } }, el('div', { class: 'fields' }, catalogField('Название содержит', 'name', params.get('name'), { type: 'search', maxLength: 500 }),
+    catalogField('Артикул', 'number', params.get('number'), { type: 'search', maxLength: 200 }),
+    catalogSelect('Сравнение артикула', 'number_mode', [['strict', 'Точный номер или вариант записи'], ['candidate', 'Упрощённый поиск']], params.get('number_mode') || 'strict')),
+    picker, el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
+  return el('div', {}, section('Поиск запчастей', filters), section('Запчасти', el('div', {},
+    table(['Запчасть', 'Бренд', 'Основной артикул', 'Изменена'], (data.parts || []).map(part => [
+      catalogLink(part.name, catalogPath('parts', part.id)), part.brand_name, el('span', { class: 'catalog-number' }, part.primary_number), date(part.updated_at),
+    ])), catalogPager(data, params, 'parts')), has('catalog.manage') ? catalogLink('Создать запчасть', catalogPath('parts', 'new'), { class: 'catalog-action-link primary' }) : null));
+}
+async function catalogBrandsPage(rawParams) {
+  const params = catalogParams(rawParams, ['name', 'page']), query = new URLSearchParams(params); query.set('page_size', '50');
+  const data = await api(`/api/catalog/brands?${query}`);
+  const filters = el('form', { onSubmit: event => {
+    event.preventDefault(); const next = new URLSearchParams(), value = formValues(filters).name;
+    if (value) next.set('name', value); catalogNavigate(catalogPath('brands', '', next));
+  } }, catalogField('Название бренда содержит', 'name', params.get('name'), { type: 'search', maxLength: 200 }),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить', '#catalog/brands')));
+  return el('div', {}, section('Поиск брендов', filters), section('Бренды запчастей', el('div', {},
+    table(['Бренд', ''], (data.brands || []).map(brand => [catalogLink(brand.name, catalogPath('brands', brand.id)),
+      catalogLink('Запчасти бренда', catalogPath('parts', '', new URLSearchParams({ brand_id: brand.id })))])), catalogPager(data, params, 'brands')),
+    has('catalog.manage') ? catalogLink('Добавить бренд', catalogPath('brands', 'new'), { class: 'catalog-action-link primary' }) : null));
+}
+async function catalogBrandPage(id) {
+  if (id === 'new' && !has('catalog.manage')) throw new Error('Нет разрешения на создание брендов.');
+  const brand = id === 'new' ? null : (await api(`/api/catalog/brands/${encodeURIComponent(id)}`)).brand;
+  const area = el('div', {}, catalogLink('← К брендам', '#catalog/brands'), heading(brand ? brand.name : 'Новый бренд', 'Бренд запчасти в нашем справочнике.'));
+  if (!has('catalog.manage')) {
+    area.append(section(brand.name, catalogLink('Открыть запчасти бренда', catalogPath('parts', '', new URLSearchParams({ brand_id: brand.id }))))); return area;
+  }
+  const form = el('form', { onSubmit: event => { event.preventDefault(); catalogSubmit(form, async hash => {
+    const result = await api(brand ? `/api/catalog/brands/${brand.id}` : '/api/catalog/brands', { method: brand ? 'PUT' : 'POST',
+      body: { name: formValues(form).name, ...(brand ? { revision: brand.revision } : {}) } });
+    if (location.hash === hash) await catalogNavigate(catalogPath('brands', result.brand.id), brand ? 'Бренд сохранён.' : 'Бренд создан.');
+  }); } }, catalogField('Название бренда', 'name', brand?.name, { required: true, maxLength: 200 }),
+    el('p', { class: 'help' }, 'Регистр и крайние ASCII-пробелы не создают новое имя бренда. Бренд запчасти отличается от марки автомобиля.'),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary catalog-write' }, brand ? 'Сохранить бренд' : 'Создать бренд'), catalogLink('Отмена', '#catalog/brands')));
+  area.append(section(brand ? 'Название бренда' : 'Добавить бренд', form)); return area;
+}
+function catalogVariants(value) {
+  return String(value || '').split(/\r\n|\n|\r/).filter(line => /[^ \t\f\v]/.test(line));
+}
+async function catalogPartEditor(part = null) {
+  const picker = await catalogBrandPicker(part ? { id: part.brand_id, name: part.brand_name } : null, { required: true, quickAdd: true });
+  const primary = (part?.numbers || []).find(number => number.id === part.primary_number_id);
+  const variants = (part?.numbers || []).filter(number => number.id !== part.primary_number_id).map(number => number.number).join('\n');
+  const form = el('form', { class: 'catalog-part-form', onSubmit: event => { event.preventDefault(); catalogSubmit(form, async hash => {
+    const values = formValues(form), body = { brand_id: values.brand_id, name: values.name, number: values.number,
+      variants: catalogVariants(values.variants), ...(part ? { revision: part.revision } : {}) };
+    const result = await api(part ? `/api/catalog/parts/${part.id}` : '/api/catalog/parts', { method: part ? 'PUT' : 'POST', body });
+    if (location.hash === hash) await catalogNavigate(catalogPath('parts', result.part.id), part ? 'Запчасть сохранена.' : 'Запчасть создана.');
+  }); } }, picker, el('div', { class: 'fields' }, catalogField('Название запчасти', 'name', part?.name, { required: true, maxLength: 500 }),
+    catalogField('Основной артикул', 'number', primary?.number, { required: true, maxLength: 200, autoComplete: 'off', spellcheck: false })),
+    catalogField('Варианты записи артикула (необязательно)', 'variants', variants, { tag: 'textarea', rows: 4, spellcheck: false, class: 'catalog-variants' }),
+    el('p', { class: 'help' }, 'Один вариант на строку, без повторения основного номера. Пустые строки пропускаются; остальные значения сохраняются с ведущими нулями, пробелами и разделителями.'),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary catalog-write' }, part ? 'Сохранить запчасть' : 'Создать запчасть'),
+      catalogLink('К списку запчастей', '#catalog')));
+  return section(part ? 'Данные запчасти' : 'Создать запчасть', form);
+}
+async function catalogPartPage(id) {
+  const part = (await api(`/api/catalog/parts/${encodeURIComponent(id)}`)).part;
+  const primary = (part.numbers || []).find(number => number.id === part.primary_number_id);
+  const area = el('div', {}, el('div', { class: 'catalog-breadcrumbs' }, catalogLink('← К запчастям', '#catalog'), catalogLink(part.brand_name, catalogPath('brands', part.brand_id))),
+    heading(part.name, `${part.brand_name} · ${primary?.number || ''}`),
+    el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
+      el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
+  if (has('catalog.manage')) area.append(await catalogPartEditor(part));
+  else area.append(section('Номера запчасти', table(['Номер', 'Роль'], (part.numbers || []).map(number => [
+    el('span', { class: 'catalog-number' }, number.number), number.id === part.primary_number_id ? 'Основной' : 'Вариант записи',
+  ]))));
+  return area;
+}

@@ -119,3 +119,29 @@ nav[aria-label="Разделы админ-панели"] .supplier-sidebar a{fon
 @media (max-width: 850px) {
   .supplier-nav-heading { flex-shrink: 0; }
 }
+
+.catalog-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 22px;border-bottom:1px solid #dce2e7;padding-bottom:12px}
+.catalog-tabs a{padding:8px 12px;border-radius:7px;text-decoration:none}
+.catalog-tabs a.active{background:#e5f2ed;color:#126348;font-weight:650}
+.catalog-action-link,.catalog-page-disabled{display:inline-block;padding:.55rem .85rem;border:1px solid #bac5d0;border-radius:7px;text-decoration:none;background:#fff}
+.catalog-action-link.primary{color:#fff;background:#14644b;border-color:#14644b}
+.catalog-page-disabled{color:#84919a;background:#f3f5f7}
+.catalog-brand-picker{margin:16px 0;min-width:0}
+.catalog-brand-search{display:flex;gap:10px;align-items:flex-end;margin-bottom:14px}
+.catalog-brand-search>.field{flex:1;min-width:0;margin:0}
+.catalog-brand-search>button{flex-shrink:0}
+.catalog-pager{margin-top:20px;margin-bottom:0}
+.catalog-number{font-family:ui-monospace,monospace;white-space:pre;overflow-wrap:normal}
+.catalog-meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin-bottom:14px;color:#647684;font-size:13px}
+.catalog-breadcrumbs{display:flex;flex-wrap:wrap;gap:10px 22px;margin-bottom:18px}
+.catalog-conflict-help{margin:10px 0 0}
+.catalog-area .table-scroll{max-width:100%}
+.catalog-area td:first-child{max-width:420px;overflow-wrap:anywhere}
+.catalog-filters>.actions{margin-top:18px;align-items:center}
+@media(max-width:500px){.catalog-brand-search{align-items:stretch;flex-direction:column}.catalog-meta{gap:8px}.catalog-area .actions>button{max-width:100%;white-space:normal}}
+.catalog-brand-quick-add{display:flex;align-items:flex-end;gap:10px;padding-top:14px;margin-top:14px;border-top:1px solid #e5e9ed}
+.catalog-brand-quick-add>.field{flex:1;min-width:0;margin:0}
+.catalog-brand-quick-add>button{flex-shrink:0}
+.catalog-part-form>.fields{margin-bottom:16px}
+.catalog-variants{font-family:ui-monospace,monospace;white-space:pre;min-height:110px}
+@media(max-width:500px){.catalog-brand-quick-add{align-items:stretch;flex-direction:column}}

@@ -48,6 +48,58 @@ describe('bounded supplier file parsing and conservative identity', { concurrenc
     assert.match(prepared[1]!.error ?? '', /идентификатор/);
   });
 
+  it('preserves optional separator codes exactly in each format and leaves empty or unmapped codes null', async () => {
+    const code = ' \t00012-AB / 07.\u00a0 ';
+    const values = [[...rows[0]!, 'Code with separators'], [...rows[1]!, code], [...rows[2]!, '']];
+    const mapped = profile({ mapping: { ...profile().mapping, article_with_separators: 6 } });
+    for (const type of ['csv', 'xls', 'xlsx'] as const) {
+      const content = type === 'csv' ? Buffer.from(values.map(row => row.join(',')).join('\n')) : workbook(XLSX.utils.aoa_to_sheet(values), type);
+      const parsed = await parseFile(content, `separator-codes.${type}`, mapped);
+      assert.equal(parsed.error, undefined);
+      const ready = prepareRows(parsed.rows, mapped, 'composite', null);
+      const ignored = prepareRows(parsed.rows, profile(), 'composite', null);
+      assert.ok(ready.every(row => row.error === null));
+      assert.equal(ready[0]!.data.article_with_separators, code);
+      assert.equal(ready[0]!.raw_fields[6], code);
+      assert.equal(ready[1]!.data.article_with_separators, null);
+      assert.ok(ignored.every(row => row.data.article_with_separators === null));
+      assert.equal(ready[0]!.identity, ignored[0]!.identity);
+      assert.equal(ready[0]!.article_search, ignored[0]!.article_search);
+    }
+  });
+
+  it('uses numeric zero masks for mapped separator codes and rejects unsafe values, formulas and Excel errors only when mapped', async () => {
+    const values = [['Brand', 'Article', 'Name', 'Price', 'Stock', 'Currency', 'Code with separators'],
+      ...['001', '002', '003', '004'].map(article => ['ACME', article, 'Synthetic', '1', '0', 'USD', ''])];
+    const sheet = XLSX.utils.aoa_to_sheet(values);
+    sheet.G2 = { t: 'n', v: 123, z: '000000' };
+    sheet.G3 = { t: 'n', v: 9007199254740992 };
+    sheet.G4 = { t: 'n', v: 123, f: '1+122' };
+    sheet.G5 = { t: 'e', v: 7 };
+    const config = profile({ mapping: { ...profile().mapping, article_with_separators: 6 } });
+    const parsed = await parseFile(workbook(sheet), 'separator-cells.xlsx', config);
+    assert.equal(parsed.error, undefined);
+    const ready = prepareRows(parsed.rows, config, 'composite', null);
+    assert.equal(ready[0]!.data.article_with_separators, '000123');
+    assert.equal(ready[0]!.raw_fields[6], '123');
+    assert.equal(ready[0]!.error, null);
+    assert.match(ready[1]!.error ?? '', /Небезопасный числовой идентификатор article_with_separators/);
+    assert.match(ready[2]!.error ?? '', /Формула\/ошибка в колонке article_with_separators/);
+    assert.match(ready[3]!.error ?? '', /Формула\/ошибка в колонке article_with_separators/);
+    assert.ok(prepareRows(parsed.rows, profile(), 'composite', null).every(row => row.error === null));
+  });
+
+  it('does not use separator codes for identity, article search or duplicate resolution', async () => {
+    const config = profile({ mapping: { ...profile().mapping, article_with_separators: 6 } });
+    const content = Buffer.from('Brand,Article,Name,Price,Stock,Currency,Code\nACME,00123,Part,1,0,USD,00-123\nACME,00123,Part,1,0,USD,00 123');
+    const parsed = await parseFile(content, 'separator-duplicates.csv', config);
+    const ready = prepareRows(parsed.rows, config, 'composite', null);
+    assert.equal(ready[0]!.identity, ready[1]!.identity);
+    assert.equal(ready[0]!.article_search, '00123');
+    assert.equal(ready[1]!.article_search, '00123');
+    assert.ok(ready.every(row => row.error?.includes('Неоднозначный повтор ключа')));
+  });
+
   it('rejects mapped formulas even when a cached value exists, without evaluating them', async () => {
     const sheet = XLSX.utils.aoa_to_sheet(rows);
     sheet.D2 = { t: 'n', v: 12, f: '1+11' };

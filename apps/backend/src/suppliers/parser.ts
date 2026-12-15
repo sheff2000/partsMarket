@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 export const currencies = ['USD', 'EUR', 'UAH'] as const;
 export const requiredPriceFields = ['brand', 'article', 'name', 'purchase_price'] as const;
-export const fields = ['supplier_id','brand','article','name','purchase_price','rrp','stock','currency','category','warehouse','packaging'] as const;
+export const fields = ['supplier_id','brand','article','article_with_separators','name','purchase_price','rrp','stock','currency','category','warehouse','packaging'] as const;
 export const profileSchema = z.strictObject({
  profile_name:z.string().trim().min(1).max(100),sheet:z.string().min(1).max(200),header_row:z.number().int().min(1).max(100),
  mapping:z.partialRecord(z.enum(fields),z.number().int().min(0).max(127)),
@@ -48,7 +48,7 @@ export function prepareRows(rows:ParsedRow[],profile:Profile,identityMode:string
    if(i>=row.raw_fields.length)errors.push(`Нет колонки: ${field}.`);
    data[field]=row.raw_fields[i] === '' ? null : row.raw_fields[i] ?? null;
    if(row.formula_columns.includes(i)) errors.push(`Формула/ошибка в колонке ${field}; нужен буквальный результат.`);
-   if(['article','supplier_id','brand','warehouse','packaging'].includes(field)&&row.types[i]==='n') {
+   if(['article','article_with_separators','supplier_id','brand','warehouse','packaging'].includes(field)&&row.types[i]==='n') {
     // A formatted numeric identifier is preserved including a leading-zero mask; unsafe long numbers are rejected.
     data[field]=row.formatted[i] ?? row.raw_fields[i] ?? null;
     if(!Number.isSafeInteger(Number(row.raw_fields[i])))errors.push(`Небезопасный числовой идентификатор ${field}; передайте текстом.`);
@@ -64,6 +64,7 @@ export function prepareRows(rows:ParsedRow[],profile:Profile,identityMode:string
    }
    if (!currencies.some(currency => currency === data.currency)) errors.push('Укажите валюту USD, EUR или UAH.');
   }
+  // article_with_separators is optional source data, never an identity or search key.
   const keyFields=identityMode==='supplier_id'?['supplier_id']:['brand','article'];
   for(const f of keyFields)if(!data[f]?.trim())errors.push(`Для идентичности обязательно поле ${f}.`);
   // Include both source's fixed warehouse and row-level warehouse/packaging context.

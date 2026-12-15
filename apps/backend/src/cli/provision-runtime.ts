@@ -7,6 +7,10 @@ import { createClient } from '../db/client.js';
 /** Call inside the provisioning transaction, using migration-owner credentials. */
 export async function provisionRuntimeRole(client: pg.Client, password: string): Promise<void> {
   if (!/^[a-f0-9]{48}$/.test(password)) throw new Error('Invalid generated runtime password format.');
+  // pg_authid is shared by every database. Database-local advisory locks cannot
+  // serialize ALTER ROLE from different test/application databases. The local
+  // Docker migration owner is a superuser; retain this lock until COMMIT/ROLLBACK.
+  await client.query('LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE');
   const role = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'partsmarket_app'");
   if (!role.rowCount) await client.query('CREATE ROLE partsmarket_app');
   const ownership = await client.query(`SELECT 1 FROM pg_shdepend d
@@ -48,6 +52,11 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT ON supply.source_state, supply.eligible_draft_rows TO partsmarket_app;
     GRANT USAGE ON SEQUENCE supply.warehouse_code_seq TO partsmarket_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON supply.import_rows TO partsmarket_app;
+    REVOKE ALL ON SCHEMA catalog FROM partsmarket_app;
+    GRANT USAGE ON SCHEMA catalog TO partsmarket_app;
+    REVOKE ALL ON ALL TABLES IN SCHEMA catalog FROM partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE ON catalog.brands, catalog.parts TO partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON catalog.part_numbers TO partsmarket_app;
   `);
 }
 

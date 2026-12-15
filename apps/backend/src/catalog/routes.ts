@@ -1,0 +1,131 @@
+import { insertPart, updatePart, DuplicatePartNumberError } from './store.js';
+import type { Request, Response } from 'express';
+import type pg from 'pg';
+import { z } from 'zod';
+
+type Actor = { id: string; sessionId: string; permissions: string[]; login: string; display_name: string; superAdmin: boolean };
+type Action = (c: pg.PoolClient, req: Request, res: Response, actor: Actor) => Promise<unknown>;
+type Route = (method: 'get' | 'post' | 'put' | 'delete', path: string, permission: string, action: Action) => void;
+type Fail = (status: number, message?: string) => never;
+type Audit = (c: pg.PoolClient, actor: Actor, event: string, resource: string, id: string,
+  outcome?: string, details?: Record<string, string>) => Promise<void>;
+const uuid = z.uuid();
+const revision = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => BigInt(v) <= 9223372036854775807n);
+const text = (max: number) => z.string().max(max).refine(v => v.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').length > 0);
+const paging = { page: z.coerce.number().int().min(1).max(1_000_000).default(1), page_size: z.coerce.number().int().min(1).max(100).default(50) };
+const partFields = { brand_id: uuid, name: text(500), number: text(200), variants: z.array(text(200)).max(99) };
+
+export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
+  function write(method: 'post' | 'put' | 'delete', path: string, action: Action) {
+    route(method, '/api/catalog' + path, 'catalog.manage', async (c, req, res, actor) => {
+      if (!actor.permissions.includes('catalog.read')) fail(403);
+      try { return await action(c, req, res, actor); }
+      catch (error) {
+        if (error instanceof DuplicatePartNumberError) fail(400, 'Основной номер и варианты не должны повторяться без учёта регистра и крайних пробелов.');
+        throw error;
+      }
+    });
+  }
+  const checkRevision = (actual: string, supplied: string) => {
+    if (actual !== supplied) fail(409, 'Запись изменена другим действием. Перезагрузите данные перед сохранением.');
+  };
+  async function lockBrands(c: pg.PoolClient, ids: string[]) {
+    // Every catalog writer takes brand locks before part/number locks.
+    const result = await c.query('SELECT id FROM catalog.brands WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE', [[...new Set(ids)]]);
+    if (result.rowCount !== new Set(ids).size) fail(400, 'Выбранный бренд не найден.');
+  }
+  async function lockPart(c: pg.PoolClient, id: string, supplied: string, newBrand?: string) {
+    const hint = (await c.query('SELECT brand_id FROM catalog.parts WHERE id=$1', [id])).rows[0];
+    if (!hint) fail(404, 'Деталь не найдена.');
+    await lockBrands(c, [hint.brand_id, ...(newBrand ? [newBrand] : [])]);
+    const row = (await c.query('SELECT * FROM catalog.parts WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!row) fail(404, 'Деталь не найдена.');
+    checkRevision(row.revision, supplied);
+    if (row.brand_id !== hint.brand_id) fail(409, 'Бренд детали изменился. Перезагрузите данные.');
+    return row;
+  }
+  async function detail(c: pg.PoolClient, id: string) {
+    const row = (await c.query(`SELECT p.*,b.name AS brand_name,b.revision AS brand_revision,
+      u.display_name AS creator_name,
+      COALESCE((SELECT json_agg(json_build_object('id',n.id,'number',n.number,
+        'strict_key',n.strict_key,'search_key',n.search_key,'is_primary',n.id=p.primary_number_id)
+        ORDER BY (n.id=p.primary_number_id) DESC,n.strict_key,n.id)
+        FROM catalog.part_numbers n WHERE n.part_id=p.id),'[]') AS numbers
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
+      JOIN staff.users u ON u.id=p.created_by WHERE p.id=$1`, [id])).rows[0];
+    if (!row) fail(404, 'Деталь не найдена.');
+    return { part: row };
+  }
+  async function record(c: pg.PoolClient, actor: Actor, event: string, id: string, details: Record<string, string> = {}) {
+    await audit(c, actor, event, 'catalog.parts', id, 'success', details);
+    return detail(c, id);
+  }
+
+  route('get', '/api/catalog/brands', 'catalog.read', async (c, req) => {
+    const q = z.strictObject({ name: z.string().max(200).default(''), ...paging }).parse(req.query);
+    const params = [q.name];
+    const total = (await c.query('SELECT count(*)::int AS total FROM catalog.brands WHERE strpos(lower(name),lower($1))>0', params)).rows[0].total;
+    const brands = (await c.query(`SELECT id,name,revision FROM catalog.brands WHERE strpos(lower(name),lower($1))>0
+      ORDER BY catalog.strict_key(name) COLLATE "C",id LIMIT $2 OFFSET $3`, [...params, q.page_size, (q.page - 1) * q.page_size])).rows;
+    return { brands, total, page: q.page, page_size: q.page_size };
+  });
+  route('get', '/api/catalog/brands/:id', 'catalog.read', async (c, req) => {
+    const brand = (await c.query('SELECT * FROM catalog.brands WHERE id=$1', [uuid.parse(req.params.id)])).rows[0];
+    if (!brand) fail(404, 'Бренд не найден.');
+    return { brand };
+  });
+  write('post', '/brands', async (c, req, _res, actor) => {
+    const d = z.strictObject({ name: text(200) }).parse(req.body);
+    const brand = (await c.query('INSERT INTO catalog.brands(name) VALUES($1) RETURNING *', [d.name])).rows[0];
+    await audit(c, actor, 'catalog.brand.created', 'catalog.brands', brand.id, 'success', { name: brand.name });
+    return { brand };
+  });
+  write('put', '/brands/:id', async (c, req, _res, actor) => {
+    const id = uuid.parse(req.params.id), d = z.strictObject({ name: text(200), revision }).parse(req.body);
+    const before = (await c.query('SELECT * FROM catalog.brands WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!before) fail(404, 'Бренд не найден.');
+    checkRevision(before.revision, d.revision);
+    const brand = (await c.query('UPDATE catalog.brands SET name=$2 WHERE id=$1 RETURNING *', [id, d.name])).rows[0];
+    await audit(c, actor, 'catalog.brand.updated', 'catalog.brands', id, 'success', { before: before.name, after: d.name });
+    return { brand };
+  });
+
+  route('get', '/api/catalog/parts', 'catalog.read', async (c, req) => {
+    const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
+      number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
+    const params: (string | number)[] = [], conditions: string[] = [];
+    const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
+    if (q.brand_id) conditions.push(`p.brand_id=${bind(q.brand_id)}`);
+    for (const fragment of q.name.trim().split(/\s+/).filter(Boolean)) conditions.push(`strpos(lower(p.name),lower(${bind(fragment)}))>0`);
+    if (q.number) {
+      const placeholder = bind(q.number);
+      const key = q.number_mode === 'candidate' ? `translate(catalog.strict_key(${placeholder}),E'- \\t\\n\\r\\f\\013','')` : `catalog.strict_key(${placeholder})`;
+      conditions.push(`EXISTS(SELECT 1 FROM catalog.part_numbers n WHERE n.part_id=p.id
+        AND n.${q.number_mode === 'candidate' ? 'search_key' : 'strict_key'}=${key} COLLATE "C" AND length(${key})>0)`);
+    }
+    const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
+    const total = (await c.query(`SELECT count(*)::int AS total FROM catalog.parts p ${where}`, params)).rows[0].total;
+    const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
+      p.revision,p.updated_at,b.name AS brand_name,n.number AS primary_number
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
+      JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${where}
+      ORDER BY p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+    return { parts, total, page: q.page, page_size: q.page_size };
+  });
+  route('get', '/api/catalog/parts/:id', 'catalog.read', (c, req) => detail(c, uuid.parse(req.params.id)));
+  write('post', '/parts', async (c, req, _res, actor) => {
+    const d = z.strictObject({ ...partFields, variants: partFields.variants.default([]) }).parse(req.body);
+    await lockBrands(c, [d.brand_id]);
+    const id = await insertPart(c, d, actor.id);
+    return record(c, actor, 'catalog.part.created', id, { brand_id: d.brand_id, name: d.name, number: d.number, variants: JSON.stringify(d.variants) });
+  });
+  write('put', '/parts/:id', async (c, req, _res, actor) => {
+    const id = uuid.parse(req.params.id), d = z.strictObject({ ...partFields, revision }).parse(req.body);
+    const old = await lockPart(c, id, d.revision, d.brand_id);
+    const numbers = await updatePart(c, old, d);
+    return record(c, actor, 'catalog.part.updated', id, {
+      before: JSON.stringify({ name: old.name, brand_id: old.brand_id, numbers: numbers.map(n => n.number) }),
+      after: JSON.stringify({ name: d.name, brand_id: d.brand_id, number: d.number, variants: d.variants }),
+    });
+  });
+}

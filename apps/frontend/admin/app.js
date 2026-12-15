@@ -14,6 +14,7 @@ const routes = [
   ['users', 'Пользователи', 'staff.users.manage', 'Профили сотрудников, состояние и пароли.'],
   ['groups', 'Группы и доступ', 'staff.groups.manage', 'Состав групп и разрешения системы.'],
   ['suppliers', 'Поставщики и прайсы', 'suppliers.read', 'Источники поставщиков, загрузки и черновой ассортимент.'],
+  ['catalog', 'Каталог запчастей', 'catalog.read', 'Бренды, запчасти, основные артикулы и варианты записи.'],
   ['sessions', 'Сессии и ссылки', 'staff.sessions.manage', 'Активность, отзыв доступа и одноразовые ссылки.'],
   ['audit', 'Журнал действий', 'staff.audit.read', 'История входов и административных изменений.'],
 ];
@@ -26,6 +27,8 @@ const permissionLabels = {
   'suppliers.read': 'Просмотр поставщиков и прайсов',
   'suppliers.manage': 'Управление поставщиками и источниками',
   'suppliers.import': 'Загрузка и сохранение позиций прайсов',
+  'catalog.read': 'Просмотр каталога запчастей',
+  'catalog.manage': 'Создание и редактирование каталога запчастей',
 };
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -145,11 +148,11 @@ async function renderPage(successMessage = '') {
   if (!route || (route[2] && !has(route[2]))) {
     content.append(heading('Раздел недоступен', 'У вашей учётной записи нет разрешения для этого раздела.')); return;
   }
-  if (currentPage !== 'suppliers' || !supplierLocation().supplierId) content.append(heading(route[1], route[3]));
+  if ((currentPage !== 'suppliers' || !supplierLocation().supplierId) && (currentPage !== 'catalog' || !catalogLocation().id)) content.append(heading(route[1], route[3]));
   const body = el('div', {}, el('p', { class: 'muted' }, 'Загрузка…')); content.append(body);
   if (successMessage) notice(successMessage, 'success');
   try {
-    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage, suppliers: suppliersPage })[currentPage]();
+    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage, suppliers: suppliersPage, catalog: catalogPage })[currentPage]();
     if (version === pageVersion) body.replaceChildren(result);
   } catch (error) { if (version === pageVersion) { body.replaceChildren(); notice(errorText(error), 'error'); } }
 }

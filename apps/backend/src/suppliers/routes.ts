@@ -276,7 +276,7 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   const where = conditions.join(' AND ');
   const table = q.eligible === 'true' ? 'supply.eligible_draft_rows' : 'supply.draft_rows';
   const total = Number((await c.query(`SELECT count(*) FROM ${table} WHERE ${where}`,params)).rows[0].count);
-  const rows=(await c.query(`SELECT * FROM ${table} WHERE ${where} ORDER BY id LIMIT 50 OFFSET $${params.length+1}`,[...params,(page-1)*50])).rows;
+  const rows=(await c.query(`SELECT d.* FROM ${table} d WHERE ${where} ORDER BY id LIMIT 50 OFFSET $${params.length+1}`,[...params,(page-1)*50])).rows;
   return {rows,total,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,brands:(await c.query('SELECT DISTINCT brand FROM supply.draft_rows WHERE source_id=$1 AND brand IS NOT NULL ORDER BY brand LIMIT 1000',[s.id])).rows.map(r=>r.brand),categories:(await c.query('SELECT DISTINCT category FROM supply.draft_rows WHERE source_id=$1 AND category IS NOT NULL ORDER BY category LIMIT 1000',[s.id])).rows.map(r=>r.category)};
  });
 }
