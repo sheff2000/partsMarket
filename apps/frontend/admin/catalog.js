@@ -232,7 +232,8 @@ async function catalogSupplierRows(partId, overview) {
         : 'Запчасть пока не связана ни с одной строкой прайса.'),
       summary.link_count ? el('p', { class: 'help' }, `Доступны для обработки: ${summary.eligible_link_count} из ${summary.link_count} строк. Связи отключённых прайсов также учитываются; остатки показаны в предложениях ниже.`) : null,
       summary.link_count ? el('button', { type: 'button', onClick: () => host.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 'Посмотреть связанные строки') : null)));
-    host.replaceChildren(table(['Поставщик / прайс', 'Текущая строка поставщика', 'Склад', 'Цена / остаток', 'Доступность', 'Связь', 'Данные при связывании'], (data.rows || []).map(row => {
+    host.replaceChildren(el('p', { class: 'help' }, 'Закупочная цена взята из прайса поставщика и показана в его валюте. Дополнительные скидки и стоимость доставки здесь не рассчитываются.'),
+      table(['Поставщик / прайс', 'Текущая строка поставщика', 'Склад', 'Закупочная цена / остаток', 'Доступность', 'Связь', 'Данные при связывании'], (data.rows || []).map(row => {
       const values = row.data || {}, path = supplierSourcePath(row.supplier_id, row.source_id);
       const basis = row.basis || {}, blocked = { supplier: 'Поставщик отключён', warehouse: 'Склад отключён', source: 'Прайс отключён' };
       return [el('div', {}, supplierLink(row.supplier_name || 'Поставщик', supplierPath(row.supplier_id)),
