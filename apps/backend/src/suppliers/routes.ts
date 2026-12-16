@@ -2,6 +2,7 @@ import type {Request,Response} from 'express';
 import type pg from 'pg';
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
+import {rowFilterSchema,rowConditions} from './row-filters.js';
 import {parseFile,prepareRows,profileSchema,normalize,decimal,currencies,requiredPriceFields} from './parser.js';
 type Actor={id:string;sessionId:string;permissions:string[];login:string;display_name:string;superAdmin:boolean};
 type Action=(c:pg.PoolClient,req:Request,res:Response,a:Actor)=>Promise<unknown>;
@@ -255,28 +256,29 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   await c.query('UPDATE supply.sources SET revision=revision+1,last_success_at=clock_timestamp(),last_import_id=$2,supplier_data_at=$3 WHERE id=$1',[s.id,r.id,r.supplier_data_at]);
   await audit(c,a,'supply.import.published','import',r.id);return result(c,r.id);
  });
- route('get','/api/supplier-sources/:id/rows','suppliers.read',async(c,req)=>{
+ route('get','/api/supplier-sources/:id/rows','suppliers.read',async(c,req,_res,actor)=>{
   const s = await source(c, uuid.parse(req.params.id));
-  const q = z.strictObject({
-   brand: z.string().max(4096).optional(), category: z.string().max(4096).optional(),
-   article: z.string().max(4096).optional(), name: z.string().max(200).optional(),
-   active: z.enum(['all','true','false']).default('all'), eligible: z.enum(['true','false']).default('false'),
-   page: z.string().optional(),
-  }).parse(req.query);
-  const page = pageNumber(q.page);
-  const params:unknown[]=[s.id];const conditions=['source_id=$1'];for(const key of ['brand','category'] as const)if(q[key]){params.push(q[key]);conditions.push(`${key}=$${params.length}`);}
-  if(q.article){params.push(normalize(q.article).replace(/[\\%_]/g,'\\$&')+'%');conditions.push(`article_search LIKE $${params.length} ESCAPE '\\'`);}
-  const nameFragments = (q.name ?? '').split(/\s+/u).filter(Boolean);
-  for (const fragment of new Set(nameFragments)) {
-   params.push(`%${fragment.replace(/[\\%_]/g, '\\$&')}%`);
-   conditions.push(`(data->>'name') COLLATE "und-x-icu" ILIKE $${params.length} ESCAPE '\\'`);
+  const q = rowFilterSchema.extend({page:z.string().optional()}).parse(req.query);
+  const canReadCatalog=actor.permissions.includes('catalog.read');
+  if(q.link_state!=='all'&&!canReadCatalog)fail(403);
+  const page=pageNumber(q.page), {values:params,where}=rowConditions(s.id,q);
+  const state=(await c.query('SELECT * FROM supply.source_state WHERE id=$1',[s.id])).rows[0];
+  const total=Number((await c.query(`SELECT count(*) FROM supply.draft_rows d WHERE ${where}`,params)).rows[0].count);
+  const rows=(await c.query(`SELECT d.* FROM supply.draft_rows d WHERE ${where} ORDER BY d.id LIMIT 50 OFFSET $${params.length+1}`,[...params,(page-1)*50])).rows;
+  if(canReadCatalog&&rows.length){
+   const links=(await c.query(`WITH selected AS (
+     SELECT l.* FROM supply.part_links l WHERE l.draft_row_id=ANY($1::uuid[])
+    ), counts AS (
+     SELECT l.part_id,count(DISTINCT d.source_id) FILTER(WHERE d.source_id<>$2)::int AS other_sources_count
+     FROM supply.part_links l JOIN supply.draft_rows d ON d.id=l.draft_row_id
+     WHERE l.part_id IN(SELECT part_id FROM selected) GROUP BY l.part_id
+    ) SELECT l.draft_row_id,l.part_id,p.name AS part_name,b.name AS part_brand_name,n.number AS part_number,
+      COALESCE(counts.other_sources_count,0) AS other_sources_count
+     FROM selected l JOIN catalog.parts p ON p.id=l.part_id JOIN catalog.brands b ON b.id=p.brand_id
+     JOIN catalog.part_numbers n ON n.id=p.primary_number_id LEFT JOIN counts ON counts.part_id=l.part_id`,[rows.map(row=>row.id),s.id])).rows;
+   const byId=new Map(links.map(link=>[link.draft_row_id,link]));
+   for(const row of rows)Object.assign(row,byId.get(row.id)??{part_id:null,other_sources_count:0});
   }
-  if(q.active!=='all'){params.push(q.active==='true');conditions.push(`active=$${params.length}`);}
-  const state = (await c.query('SELECT * FROM supply.source_state WHERE id=$1',[s.id])).rows[0];
-  const where = conditions.join(' AND ');
-  const table = q.eligible === 'true' ? 'supply.eligible_draft_rows' : 'supply.draft_rows';
-  const total = Number((await c.query(`SELECT count(*) FROM ${table} WHERE ${where}`,params)).rows[0].count);
-  const rows=(await c.query(`SELECT d.* FROM ${table} d WHERE ${where} ORDER BY id LIMIT 50 OFFSET $${params.length+1}`,[...params,(page-1)*50])).rows;
   return {rows,total,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,brands:(await c.query('SELECT DISTINCT brand FROM supply.draft_rows WHERE source_id=$1 AND brand IS NOT NULL ORDER BY brand LIMIT 1000',[s.id])).rows.map(r=>r.brand),categories:(await c.query('SELECT DISTINCT category FROM supply.draft_rows WHERE source_id=$1 AND category IS NOT NULL ORDER BY category LIMIT 1000',[s.id])).rows.map(r=>r.category)};
  });
 }

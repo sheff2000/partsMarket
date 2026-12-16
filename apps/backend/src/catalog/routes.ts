@@ -2,6 +2,7 @@ import { insertPart, updatePart, DuplicatePartNumberError } from './store.js';
 import type { Request, Response } from 'express';
 import type pg from 'pg';
 import { z } from 'zod';
+import { partLinkSummaries } from '../suppliers/link-summary.js';
 
 type Actor = { id: string; sessionId: string; permissions: string[]; login: string; display_name: string; superAdmin: boolean };
 type Action = (c: pg.PoolClient, req: Request, res: Response, actor: Actor) => Promise<unknown>;
@@ -90,7 +91,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     return { brand };
   });
 
-  route('get', '/api/catalog/parts', 'catalog.read', async (c, req) => {
+  route('get', '/api/catalog/parts', 'catalog.read', async (c, req, _res, actor) => {
     const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
@@ -110,6 +111,10 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${where}
       ORDER BY p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+    if (actor.permissions.includes('suppliers.read')) {
+      const summaries = await partLinkSummaries(c, parts.map(part => part.id));
+      for (const part of parts) Object.assign(part, summaries.get(part.id));
+    }
     return { parts, total, page: q.page, page_size: q.page_size };
   });
   route('get', '/api/catalog/parts/:id', 'catalog.read', (c, req) => detail(c, uuid.parse(req.params.id)));

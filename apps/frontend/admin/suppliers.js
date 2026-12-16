@@ -15,7 +15,7 @@ function supplierLocation() {
   const [path, query] = location.hash.slice(1).split('?');
   const parts = (path || 'suppliers').split('/');
   const params = new URLSearchParams(query || '');
-  return { supplierId: parts[1] || '', kind: parts[2] || '', id: parts[3] || '', rows: parts[4] === 'rows', runId: params.get('run') || '' };
+  return { supplierId: parts[1] || '', kind: parts[2] || '', id: parts[3] || '', rows: parts[4] === 'rows', runId: params.get('run') || '', rowId: params.get('row') || '', params };
 }
 const supplierPath = (id) => `#suppliers/${encodeURIComponent(id)}`;
 const supplierSourcePath = (sid, id) => `${supplierPath(sid)}/source/${encodeURIComponent(id)}`;
@@ -376,27 +376,273 @@ async function supplierRowsPage(detail, source) {
     el('div', { class: 'supplier-page-actions' }, supplierLink('К прайсу и загрузкам', supplierSourcePath(supplier.id, source.id), 'supplier-action-link')),
     await supplierRowsPanel(source));
 }
+const supplierLinkOutcomes = {
+  linked: 'Связана с существующей деталью', created: 'Создана деталь и установлена связь',
+  already_linked: 'Связь уже существует', not_found: 'Точное совпадение не найдено',
+  unknown_brand: 'Бренд не найден', conflict: 'Противоречивые совпадения', candidate: 'Есть похожие номера — нужен выбор',
+  changed: 'Исходная строка изменилась', unavailable: 'Строка недоступна', invalid: 'Некорректные данные',
+  failed: 'Ошибка обработки', pending: 'Ожидает обработки',
+};
+const supplierJobStatuses = { queued: 'В очереди', running: 'Выполняется', completed: 'Завершено', cancelled: 'Отменено', failed: 'Ошибка' };
+function supplierCanLink() { return ['suppliers.read', 'suppliers.import', 'catalog.read', 'catalog.manage'].every(has); }
+function supplierPartLabel(part) {
+  return [part.brand_name || part.part_brand_name, part.primary_number || part.number || part.part_number, part.name || part.part_name].filter(Boolean).join(' · ');
+}
+function supplierLinkResult(result) {
+  const success = ['linked', 'created', 'already_linked'].includes(result.outcome);
+  notice(result.reason || supplierLinkOutcomes[result.outcome] || 'Действие выполнено.', success ? 'success' : 'error');
+  return success;
+}
+async function supplierRowCatalogEditor(host, rowId, refresh) {
+  const info = await api(`/api/supplier-rows/${rowId}/catalog`), row = info.row, data = row.data || row;
+  const content = el('div', { class: 'supplier-link-editor' }, el('p', {}, `${data.brand || 'Бренд не указан'} · ${data.article || 'Артикул не указан'}`),
+    el('p', {}, data.name || 'Название не указано'));
+  const editor = section('Связь строки с каталогом', content, supplierButton('Закрыть', () => host.replaceChildren()));
+  host.replaceChildren(editor);
+  editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const actions = el('div', { class: 'actions' });
+  async function mutate(button, path, method, extra = {}) {
+    button.disabled = true;
+    try {
+      const result = await api(`/api/supplier-rows/${rowId}/${path}`, { method, body: { expected: info.expected, ...extra } });
+      if (path === 'part-link' && method === 'DELETE') {
+        if (result.outcome === 'linked') { notice('Связь снята.', 'success'); host.replaceChildren(); await refresh(); }
+        else supplierLinkResult(result);
+      }
+      else if (supplierLinkResult(result)) { host.replaceChildren(); await refresh(); }
+    } finally { button.disabled = false; }
+  }
+  if (info.link) {
+    content.append(el('p', {}, 'Строка уже связана: ', catalogLink(supplierPartLabel(info.link) || 'Открыть деталь', catalogPath('parts', info.link.part_id))));
+    if (supplierCanLink()) {
+      const unlink = supplierButton('Снять связь', () => mutate(unlink, 'part-link', 'DELETE', { part_id: info.link.part_id }));
+      actions.append(unlink);
+    }
+    content.append(actions); return;
+  }
+  const choices = el('div');
+  function partChoices(title, parts) {
+    if (!parts?.length) return;
+    choices.append(el('h3', {}, title), table(['Деталь', ''], parts.map(part => [
+      catalogLink(supplierPartLabel(part), catalogPath('parts', part.id)),
+      supplierCanLink() ? (() => { const select = supplierButton('Связать', () => mutate(select, 'part-link', 'POST', { part_id: part.id })); return select; })() : null,
+    ])));
+  }
+  partChoices('Точные совпадения', info.exact_parts);
+  partChoices('Похожие номера — выберите явно', info.candidates);
+  content.append(choices);
+  if (!supplierCanLink()) return;
+  const selectedBrand = info.brand || null, picker = await catalogBrandPicker(selectedBrand, { required: true, quickAdd: true });
+  const create = el('form', { onSubmit: event => { event.preventDefault(); submit(create, async () => {
+    await mutate(createButton, 'catalog-part', 'POST', { brand_id: formValues(create).brand_id });
+  }); } }, picker,
+    el('p', { class: 'help' }, 'Основной номер и название берутся из строки прайса. Код с разделителями добавится вариантом. Существующая деталь не изменяется.'));
+  const createButton = el('button', { type: 'submit', class: 'primary' }, 'Создать или связать');
+  create.append(el('div', { class: 'actions' }, createButton));
+  content.append(el('h3', {}, 'Создание по данным строки'), create);
+  const found = el('div'), search = el('form', { onSubmit: event => { event.preventDefault(); submit(search, async () => {
+    const values = formValues(search), params = new URLSearchParams({ page: '1', page_size: '50' });
+    if (values.search_name) params.set('name', values.search_name);
+    if (values.search_number) params.set('number', values.search_number);
+    if (values.search_brand === 'same' && info.brand) params.set('brand_id', info.brand.id);
+    const result = await api(`/api/catalog/parts?${params}`);
+    found.replaceChildren(table(['Деталь', ''], (result.parts || []).map(part => {
+      const select = supplierButton('Связать', () => mutate(select, 'part-link', 'POST', { part_id: part.id }));
+      return [catalogLink(supplierPartLabel(part), catalogPath('parts', part.id)), select];
+    })), el('p', { class: 'help' }, `Найдено: ${result.total || 0}. Показаны первые 50; уточните поиск при необходимости.`));
+  }); } }, el('div', { class: 'fields' }, inputField('Артикул в каталоге', 'search_number', data.article || '', { maxLength: 200 }),
+    inputField('Название содержит', 'search_name', '', { maxLength: 500 }),
+    supplierSelect('Бренд поиска', 'search_brand', [['all', 'Все бренды'], ...(info.brand ? [['same', info.brand.name]] : [])], info.brand ? 'same' : 'all')),
+    el('button', { type: 'submit' }, 'Найти в каталоге'));
+  content.append(el('h3', {}, 'Выбрать другую деталь вручную'), search, found);
+}
+async function supplierCatalogJobsPanel(source, refreshRows, stateChanged) {
+  const host = el('div', { class: 'supplier-jobs' }), list = el('div'), report = el('div'), status = el('div'), connection = el('div');
+  const resultsTitle = el('summary', {}, 'Подробные результаты');
+  const results = el('details', { class: 'supplier-job-results' }, resultsTitle, report);
+  const history = el('details', { class: 'supplier-job-history' }, el('summary', {}, 'Предыдущие запуски'), list);
+  let selectedId = '', generation = 0, timer = null, activeId = '';
+  host.append(section('Массовая обработка каталога', el('div', {}, status, connection, results, history)));
+  function busy(id) { activeId = id; stateChanged(Boolean(id)); }
+  function schedule(action, delay = 1500) {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (host.isConnected) void action(); }, delay);
+  }
+  function unavailable(error, retry) {
+    connection.replaceChildren(el('div', { class: 'notice error', role: 'alert' },
+      el('strong', {}, 'Не удалось обновить состояние обработки.'),
+      el('p', {}, 'Показаны последние полученные данные. Это не означает, что задание завершилось. Автоматическая проверка будет повторена.'),
+      el('p', {}, errorText(error)), supplierButton('Проверить состояние сейчас', retry)));
+    schedule(retry, 5000);
+  }
+  function drawStatus(data) {
+    const job = data.job, counts = data.counts || {}, total = Number(data.total || 0), pending = Number(counts.pending || 0);
+    const active = ['queued', 'running'].includes(job.status), processed = total - pending;
+    const failed = Number(counts.failed || 0), skipped = ['not_found', 'unknown_brand', 'conflict', 'candidate', 'changed', 'unavailable', 'invalid'].reduce((n, key) => n + Number(counts[key] || 0), 0);
+    const title = job.status === 'queued' ? 'Задание принято — ожидает обработки'
+      : job.status === 'running' ? 'Обработка выполняется'
+      : job.status === 'completed' ? (failed ? 'Обработка завершена с ошибками' : 'Обработка завершена')
+      : job.status === 'cancelled' ? 'Обработка остановлена' : 'Обработка прервана из-за ошибки';
+    const scope = Object.entries(job.filters || {}).filter(([key, value]) => value && !['all', 'false'].includes(value));
+    const labels = { brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь', active: 'активность', eligible: 'доступность' };
+    function counter(label, value) { return el('div', { class: 'supplier-job-counter' }, el('strong', {}, String(value)), el('span', {}, label)); }
+    const card = el('div', { class: `supplier-job-status ${active ? 'is-active' : job.status === 'completed' && !failed ? 'is-complete' : 'is-stopped'}`, 'data-status': job.status },
+      el('h3', { role: 'status', 'aria-live': 'polite' }, active ? el('span', { class: 'supplier-job-spinner', 'aria-hidden': 'true' }) : null, title),
+      el('p', {}, `${job.mode === 'create' ? 'Связать или создать' : 'Связать найденные'} · Запуск: ${date(job.created_at)}`),
+      el('p', { class: 'help' }, scope.length ? `Фильтры запуска: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : 'Область запуска: весь прайс.'),
+      el('p', { class: 'supplier-job-progress', role: 'status', 'aria-live': 'polite' }, `Обработано ${processed} из ${total} строк (${total ? Math.floor(processed * 100 / total) : active ? 0 : 100}%). ${active ? `Осталось: ${pending}.` : `Не обработано: ${pending}.`}`),
+      el('progress', { value: processed, max: total || 1, 'aria-label': 'Прогресс обработки' }),
+      el('div', { class: 'supplier-job-counters' }, counter('Создано деталей', counts.created || 0),
+        counter('Связано строк', Number(counts.linked || 0) + Number(counts.created || 0)), counter('Уже были связаны', counts.already_linked || 0),
+        counter('Пропущено', skipped), counter('Ошибок', failed)),
+      skipped ? el('p', { class: 'help' }, Object.entries(counts).filter(([key, n]) => !['pending', 'linked', 'created', 'already_linked', 'failed'].includes(key) && Number(n) > 0)
+        .map(([key, n]) => `${supplierLinkOutcomes[key] || key}: ${n}`).join(' · ')) : null,
+      el('p', { class: 'help' }, active ? 'Обработка идёт на сервере. Можно закрыть страницу и вернуться позже; состояние обновляется автоматически.'
+        : 'Запуск завершён. Итог сохранён; причины по каждой строке доступны в подробных результатах ниже.'),
+      el('p', { class: 'help' }, `Состояние проверено: ${date(new Date().toISOString())}. Последнее изменение задания: ${date(job.updated_at)}.`),
+      job.error ? el('p', { class: 'notice error' }, job.error) : null,
+      el('div', { class: 'actions' }, supplierButton('Показать подробные результаты', () => { results.open = true; results.scrollIntoView({ behavior: 'smooth', block: 'start' }); }),
+        supplierButton('Обновить состояние', () => detail(job.id)),
+        active && supplierCanLink() ? supplierButton('Остановить обработку', async () => {
+          await api(`/api/catalog-jobs/${job.id}/cancel`, { method: 'POST', body: {} }); await detail(job.id); await refreshRows();
+        }) : null));
+    status.replaceChildren(card); resultsTitle.textContent = `Подробные результаты (${total} строк)`;
+    return active;
+  }
+  async function detail(id, page = 1, outcome = '') {
+    clearTimeout(timer); selectedId = id;
+    const current = ++generation;
+    const previousStatus = status.querySelector('[data-status]')?.dataset.status;
+    try {
+      const data = await api(`/api/catalog-jobs/${id}?${new URLSearchParams({ page: String(page), ...(outcome ? { outcome } : {}) })}`);
+      if (current !== generation) return;
+      connection.replaceChildren(); results.hidden = false; const active = drawStatus(data);
+      if (active) busy(id); else if (activeId === id) busy('');
+      const choices = [['', 'Все результаты'], ...Object.entries(supplierLinkOutcomes).map(([key, label]) => [key, key === 'pending' && !active ? 'Не обработано' : label])];
+      const filter = supplierSelect('Результат обработки', 'job_outcome', choices, outcome);
+      filter.querySelector('select').addEventListener('change', event => { void detail(id, 1, event.target.value); });
+      const tableBody = table(['Строка', 'Результат', 'Причина / деталь'], (data.items || []).map(item => {
+        const expected = item.expected || {}, value = [expected.brand, expected.article, expected.name].filter(Boolean).join(' · ');
+        return [supplierLink(value || shortId(item.draft_row_id), `${supplierSourcePath(source.supplier_id, source.id)}/rows?row=${encodeURIComponent(item.draft_row_id)}`),
+          item.outcome === 'pending' && !active ? 'Не обработано' : supplierLinkOutcomes[item.outcome] || item.outcome,
+          el('div', {}, item.reason || '—', item.part_id ? el('div', {}, catalogLink('Открыть деталь', catalogPath('parts', item.part_id))) : null)];
+      }));
+      report.replaceChildren(filter, tableBody, supplierPager({ ...data, total: data.items_total ?? 0 }, next => detail(id, next, outcome)));
+      if (active) schedule(() => detail(id, page, outcome));
+      else {
+        await load(false);
+        if (['queued', 'running'].includes(previousStatus)) await refreshRows();
+        if (activeId) schedule(() => load(false));
+      }
+    } catch (error) {
+      if (current !== generation) return;
+      unavailable(error, () => detail(id, page, outcome));
+    }
+  }
+  async function load(selectLatest = false) {
+    try {
+      const data = await api(`/api/supplier-sources/${source.id}/catalog-jobs`), jobs = data.jobs || [];
+      connection.replaceChildren();
+      const active = jobs.find(job => ['queued', 'running'].includes(job.status)); busy(active?.id || '');
+      list.replaceChildren(jobs.length ? table(['Запущено', 'Режим', 'Состояние', ''], jobs.map(job => [date(job.created_at),
+        job.mode === 'create' ? 'Связать или создать' : 'Связать найденные', supplierJobStatuses[job.status] || job.status,
+        supplierButton('Открыть результаты', () => { results.open = true; return detail(job.id); })])) : el('p', { class: 'muted' }, 'Массовая обработка ещё не запускалась.'));
+      if (!selectedId || selectLatest) {
+        if (jobs.length) await detail((active || jobs[0]).id);
+        else { status.replaceChildren(el('p', { class: 'muted' }, 'После запуска здесь появятся состояние обработки и итоговые результаты.')); results.hidden = true; }
+      } else if (active && active.id !== selectedId) {
+        connection.replaceChildren(el('div', { class: 'notice' }, 'Есть выполняющееся задание для этого прайса. ', supplierButton('Показать выполняющееся задание', () => detail(active.id))));
+        schedule(() => load(false));
+      }
+    } catch (error) {
+      stateChanged(true); unavailable(error, () => load(true));
+    }
+  }
+  host.showJob = async id => {
+    results.hidden = false; busy(id); await load(false); await detail(id);
+    if (!['queued', 'running'].includes(status.querySelector('[data-status]')?.dataset.status)) await refreshRows();
+    host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  host.starting = () => {
+    status.replaceChildren(el('div', { class: 'supplier-job-status is-active', role: 'status', 'aria-live': 'polite' },
+      el('h3', {}, el('span', { class: 'supplier-job-spinner', 'aria-hidden': 'true' }), 'Запускаем обработку…'),
+      el('p', {}, 'Сервер формирует выбранный набор строк. Дождитесь подтверждения запуска.')));
+    host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  host.checkLatest = () => load(true);
+  await load(true); return host;
+}
 async function supplierRowsPanel(source) {
-  const host = el('div'), results = el('div'), controls = el('div'); let requestNumber = 0, filters = { brand: '', category: '', article: '', name: '' };
-  const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => { filters = formValues(form); await load(1); }); } }, controls, el('button', { type: 'submit' }, 'Применить фильтры'));
+  const canRead = has('catalog.read'), canWrite = supplierCanLink(), params = supplierLocation().params;
+  const host = el('div'), results = el('div'), controls = el('div'), editor = el('div'), bulk = el('div');
+  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, loading = false, jobActive = false;
+  function syncBulkButtons() { bulk.querySelectorAll('button').forEach(button => { button.disabled = loading || jobActive || !total; }); }
+  let filters = { brand: params.get('brand') || '', category: params.get('category') || '', article: params.get('article') || '', name: params.get('name') || '', ...(canRead ? { link_state: params.get('link_state') || 'all' } : {}) };
+  const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => { filters = formValues(form); await load(1, true); }); } }, controls, el('button', { type: 'submit' }, 'Применить фильтры'));
+  const jobArea = canRead ? await supplierCatalogJobsPanel(source, () => load(pageNumber), active => { jobActive = active; syncBulkButtons(); }) : null;
   function drawControls(data) {
     controls.replaceChildren(el('div', { class: 'fields' }, supplierSelect('Бренд из прайса', 'brand', [['', 'Все бренды'], ...(data.brands || []).map(x => [x, x])], filters.brand),
       supplierSelect('Категория из прайса', 'category', [['', 'Все категории'], ...(data.categories || []).map(x => [x, x])], filters.category),
       inputField('Артикул начинается с', 'article', filters.article, { maxLength: 200 }),
-      inputField('Поиск по названию', 'name', filters.name, { type: 'search', placeholder: 'Например, бампе перед', maxLength: 200 })));
+      inputField('Поиск по названию', 'name', filters.name, { type: 'search', placeholder: 'Например, бампе перед', maxLength: 200 }),
+      canRead ? supplierSelect('Связь с каталогом', 'link_state', [['all', 'Все строки'], ['linked', 'Связанные'], ['unlinked', 'Без связи']], filters.link_state) : null));
+    if (canWrite) {
+      const scope = Object.entries(filters).filter(([key, value]) => value && !(key === 'link_state' && value === 'all'));
+      bulk.replaceChildren(el('p', {}, `Будут обработаны все ${total} строк по применённым фильтрам, включая другие страницы.`),
+        el('p', { class: 'help' }, scope.length ? `Применено: ${scope.map(([key, value]) => `${({ brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь' })[key] || key}: ${value}`).join(' · ')}` : 'Фильтры не заданы: выбран весь прайс.'),
+        el('div', { class: 'actions' }, ...[['link', 'Связать найденные'], ['create', 'Связать или создать']].map(([mode, label]) => {
+          const button = supplierButton(label, async () => {
+            if (loading || jobActive) return;
+            loading = true; bulk.querySelectorAll('button').forEach(b => { b.disabled = true; });
+            jobArea.starting();
+            try {
+              const result = await api(`/api/supplier-sources/${source.id}/catalog-jobs`, { method: 'POST', body: { mode, filters: { ...filters } } });
+              await jobArea.showJob(result.job.id);
+            } catch (error) {
+              await jobArea.checkLatest(); throw error;
+            } finally { loading = false; syncBulkButtons(); }
+          }, { disabled: !total || loading || jobActive, class: mode === 'create' ? 'primary' : '' }); return button;
+        })), el('p', { class: 'help' }, 'Уже связанные строки сохраняют связь. Неизвестные бренды и неоднозначные совпадения попадут в отчёт.'));
+    }
   }
-  async function load(page = 1) {
+  async function open(rowId) { await supplierRowCatalogEditor(editor, rowId, () => load(pageNumber)); }
+  async function create(row) {
+    const info = await api(`/api/supplier-rows/${row.id}/catalog`);
+    if (!info.brand) return open(row.id);
+    const result = await api(`/api/supplier-rows/${row.id}/catalog-part`, { method: 'POST', body: { expected: info.expected } });
+    if (supplierLinkResult(result)) await load(pageNumber); else await open(row.id);
+  }
+  async function load(page = 1, saveLocation = false) {
     const request = ++requestNumber, data = await api(`/api/supplier-sources/${source.id}/rows?${new URLSearchParams({ ...filters, page: String(page) })}`);
     if (request !== requestNumber) return;
-    drawControls(data);
-    results.replaceChildren(table(['Бренд / артикул', 'Код с разделителями', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Упаковка', 'Добавлена / обновлена', ''], (data.rows || []).map(row => {
-      const d = row.data || row;
-      return [el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')),
+    pageNumber = Number(data.page || page); total = Number(data.total || 0); drawControls(data);
+    if (saveLocation) {
+      const query = new URLSearchParams(filters); query.set('page', String(pageNumber));
+      history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`);
+    }
+    const rows = data.rows || [], grid = table([...(canRead ? ['Каталог'] : []), 'Бренд / артикул', 'Код с разделителями', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Упаковка', 'Добавлена / обновлена', ''], rows.map(row => {
+      const d = row.data || row, link = row.part_id ? el('div', {}, badge('Связана', true), el('div', {}, catalogLink(row.part_name || 'Открыть деталь', catalogPath('parts', row.part_id))),
+        el('div', { class: 'muted' }, `${row.part_brand_name || ''} · ${row.part_number || ''}`), el('div', { class: 'help' }, `Других прайсов: ${row.other_sources_count || 0}`)) : el('div', {}, badge('Без связи'));
+      if (canWrite) link.append(el('div', { class: 'actions supplier-row-actions' }, supplierButton(row.part_id ? 'Изменить связь' : 'Выбрать деталь', () => open(row.id)),
+        !row.part_id ? supplierButton('Создать и связать', async () => {
+          const buttons = [...grid.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
+          try { await create(row); } finally { buttons.forEach(b => { b.disabled = false; }); }
+        }) : null));
+      return [...(canRead ? [link] : []), el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')),
         el('span', { class: 'supplier-article' }, d.article_with_separators || '—'), el('div', {}, d.name || '—', el('div', { class: 'muted' }, d.category || 'Категория не передана')),
         d.purchase_price == null ? '—' : `${d.purchase_price} ${d.currency || ''}`, d.rrp == null ? '—' : `${d.rrp} ${d.currency || ''}`, supplierStock(d.stock, source), d.packaging || '—',
-        el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))),
-        supplierDetails(row.raw_fields)];
-    })), supplierPager(data, load));
+        el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))), supplierDetails(row.raw_fields)];
+    }));
+    if (canRead) grid.querySelectorAll('tbody > tr').forEach((tr, index) => {
+      tr.classList.add(rows[index].part_id ? 'supplier-row-linked' : 'supplier-row-unlinked'); tr.id = `supplier-row-${rows[index].id}`;
+    });
+    results.replaceChildren(grid, supplierPager(data, next => load(next, true)));
   }
-  await load(); host.append(section('Позиции прайса', el('div', {}, form, el('p', { class: 'help' }, 'Это строки поставщика. Ведущие нули артикула сохранены; бренд, категория и исходные поля доступны без изменения.'), results))); return host;
+  host.append(section('Фильтры позиций прайса', form), canWrite ? section('Обработка выбранного набора', bulk) : null, jobArea,
+    section('Позиции прайса', el('div', {},
+    canRead ? el('p', { class: 'help supplier-link-legend' }, 'Зелёные строки — связаны с каталогом. Светлые строки «Без связи» — ещё не связаны.') : null,
+    results)), editor);
+  await load(pageNumber);
+  if (canRead && supplierLocation().rowId) await open(supplierLocation().rowId);
+  return host;
 }

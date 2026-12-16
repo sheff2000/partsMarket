@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { hashPassword } from './password.js';
 import { registerSuppliers } from './suppliers/routes.js';
 import { registerCatalog } from './catalog/routes.js';
+import { registerSupplierCatalog } from './suppliers/catalog-routes.js';
 
 const uuid = z.uuid();
 const ids = z.array(uuid).max(200).transform(v => [...new Set(v)]);
@@ -98,7 +99,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     } finally { c.release(); }
   }, express.raw({ type: 'application/octet-stream', limit: '20mb' }));
   type Action = (c: pg.PoolClient, req: Request, res: Response, a: Actor) => Promise<unknown>;
-  function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true, retries = 0) {
+  function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true, retries = 0, retryUnique = false) {
     app[method](path, async (req, res) => {
       const c = await pool.connect();
       let actor: Actor | null = null;
@@ -120,7 +121,8 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
             return;
           } catch (error) {
             await c.query('ROLLBACK');
-            const retryable = ['40P01', '40001'].includes((error as { code?: string }).code ?? '');
+            const code = (error as { code?: string }).code ?? '';
+            const retryable = ['40P01', '40001'].includes(code) || (retryUnique && code === '23505');
             if (retryable && attempt < retries) continue;
             if (retryable && retries) fail(409, 'Параллельное изменение. Перезагрузите данные и повторите действие.');
             if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
@@ -246,6 +248,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   route('get', '/api/audit', 'staff.audit.read', async (c) => ({ events: (await c.query(`SELECT e.*,a.login AS actor_login,t.login AS target_login FROM staff.audit_events e LEFT JOIN staff.users a ON a.id=e.actor_user_id LEFT JOIN staff.users t ON t.id::text=CASE WHEN e.resource_type IN ('users','staff.user') THEN e.resource_id ELSE e.details->>'target_user_id' END ORDER BY e.id DESC LIMIT 500`)).rows }));
   registerSuppliers((method, path, permission, action) => route(method, path, permission, action, false, false), fail, audit);
   registerCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
+  registerSupplierCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2, true), fail);
   const frontend = fileURLToPath(new URL('../../frontend/admin/', import.meta.url));
   app.get(['/admin/', '/admin/login-link'], (_req, res) => res.sendFile(frontend + 'index.html'));
   app.use('/admin', express.static(frontend, { index: false }));

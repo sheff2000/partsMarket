@@ -131,6 +131,7 @@ async function catalogPage() {
   return area;
 }
 async function catalogPartsPage(rawParams) {
+  const canReadLinks = has('suppliers.read');
   const params = catalogParams(rawParams, ['name', 'brand_id', 'number', 'number_mode', 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
   const [data, selected] = await Promise.all([api(`/api/catalog/parts?${query}`),
@@ -146,8 +147,10 @@ async function catalogPartsPage(rawParams) {
     picker, el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
   return el('div', {}, section('Поиск запчастей', filters), section('Запчасти', el('div', {},
-    table(['Запчасть', 'Бренд', 'Основной артикул', 'Изменена'], (data.parts || []).map(part => [
-      catalogLink(part.name, catalogPath('parts', part.id)), part.brand_name, el('span', { class: 'catalog-number' }, part.primary_number), date(part.updated_at),
+    table(['Запчасть', 'Бренд', 'Основной артикул', ...(canReadLinks ? ['Связи с прайсами'] : []), 'Изменена'], (data.parts || []).map(part => [
+      catalogLink(part.name, catalogPath('parts', part.id)), part.brand_name, el('span', { class: 'catalog-number' }, part.primary_number),
+      ...(canReadLinks ? [el('div', {}, badge(part.link_count ? 'Есть связи' : 'Нет связей', Boolean(part.link_count)),
+        part.link_count ? el('div', { class: 'muted' }, `Строк: ${part.link_count} · прайсов: ${part.linked_sources_count}`) : null)] : []), date(part.updated_at),
     ])), catalogPager(data, params, 'parts')), has('catalog.manage') ? catalogLink('Создать запчасть', catalogPath('parts', 'new'), { class: 'catalog-action-link primary' }) : null));
 }
 async function catalogBrandsPage(rawParams) {
@@ -193,6 +196,7 @@ async function catalogPartEditor(part = null) {
     if (location.hash === hash) await catalogNavigate(catalogPath('parts', result.part.id), part ? 'Запчасть сохранена.' : 'Запчасть создана.');
   }); } }, picker, el('div', { class: 'fields' }, catalogField('Название запчасти', 'name', part?.name, { required: true, maxLength: 500 }),
     catalogField('Основной артикул', 'number', primary?.number, { required: true, maxLength: 200, autoComplete: 'off', spellcheck: false })),
+    part ? el('p', { class: 'help' }, 'Изменение бренда или основного артикула снимет связи с прайсами. Изменения вариантов номера сохраняют связи.') : null,
     catalogField('Варианты записи артикула (необязательно)', 'variants', variants, { tag: 'textarea', rows: 4, spellcheck: false, class: 'catalog-variants' }),
     el('p', { class: 'help' }, 'Один вариант на строку, без повторения основного номера. Пустые строки пропускаются; остальные значения сохраняются с ведущими нулями, пробелами и разделителями.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary catalog-write' }, part ? 'Сохранить запчасть' : 'Создать запчасть'),
@@ -206,9 +210,47 @@ async function catalogPartPage(id) {
     heading(part.name, `${part.brand_name} · ${primary?.number || ''}`),
     el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
       el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
+  const linkOverview = el('div');
+  if (has('suppliers.read')) area.append(linkOverview);
   if (has('catalog.manage')) area.append(await catalogPartEditor(part));
   else area.append(section('Номера запчасти', table(['Номер', 'Роль'], (part.numbers || []).map(number => [
     el('span', { class: 'catalog-number' }, number.number), number.id === part.primary_number_id ? 'Основной' : 'Вариант записи',
   ]))));
+  if (has('suppliers.read')) area.append(await catalogSupplierRows(part.id, linkOverview));
   return area;
+}
+
+async function catalogSupplierRows(partId, overview) {
+  const host = el('div');
+  async function load(page = 1) {
+    const data = await api(`/api/catalog/parts/${encodeURIComponent(partId)}/supplier-rows?${new URLSearchParams({ page: String(page), page_size: '50' })}`);
+    const summary = data.summary;
+    overview.replaceChildren(section('Связи с прайсами', el('div', {},
+      badge(summary.link_count ? 'Есть связи' : 'Нет связей', Boolean(summary.link_count)),
+      el('p', {}, summary.link_count
+        ? `Связанных строк: ${summary.link_count} · прайсов: ${summary.linked_sources_count} · поставщиков: ${summary.linked_suppliers_count}.`
+        : 'Запчасть пока не связана ни с одной строкой прайса.'),
+      summary.link_count ? el('p', { class: 'help' }, `Доступны для обработки: ${summary.eligible_link_count} из ${summary.link_count} строк. Связи отключённых прайсов также учитываются; остатки показаны в предложениях ниже.`) : null,
+      summary.link_count ? el('button', { type: 'button', onClick: () => host.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 'Посмотреть связанные строки') : null)));
+    host.replaceChildren(table(['Поставщик / прайс', 'Текущая строка поставщика', 'Склад', 'Цена / остаток', 'Доступность', 'Связь', 'Данные при связывании'], (data.rows || []).map(row => {
+      const values = row.data || {}, path = supplierSourcePath(row.supplier_id, row.source_id);
+      const basis = row.basis || {}, blocked = { supplier: 'Поставщик отключён', warehouse: 'Склад отключён', source: 'Прайс отключён' };
+      return [el('div', {}, supplierLink(row.supplier_name || 'Поставщик', supplierPath(row.supplier_id)),
+        el('div', {}, supplierLink(row.source_name || 'Прайс', `${path}/rows?row=${encodeURIComponent(row.id || row.draft_row_id)}`))),
+        el('div', {}, values.brand || '—', el('div', { class: 'catalog-number' }, values.article || '—'),
+          values.article_with_separators ? el('div', { class: 'catalog-number' }, `С разделителями: ${values.article_with_separators}`) : null,
+          el('div', {}, values.name || '—')),
+        el('div', {}, row.warehouse_name || 'Не задан', row.warehouse_code ? el('div', { class: 'muted' }, row.warehouse_code) : null),
+        el('div', {}, `${values.purchase_price ?? '—'} ${values.currency || ''}`, el('div', { class: 'muted' }, `Остаток: ${supplierStock(values.stock, row)}`),
+          row.stock_note ? el('div', { class: 'help' }, row.stock_note) : null),
+        badge(row.eligible ? 'Доступна для обработки' : blocked[row.blocked_by] || 'Строка неактивна', Boolean(row.eligible)),
+        el('div', {}, ({ manual: 'Вручную', automatic: 'Точное совпадение', created: 'При создании детали' })[row.method] || row.method || '—',
+          el('div', {}, row.linked_by_name || row.linked_by_login || '—'),
+          el('div', { class: 'muted' }, date(row.linked_at))),
+        el('details', {}, el('summary', {}, 'Бренд и коды'), el('div', {}, basis.brand || '—'),
+          el('div', { class: 'catalog-number' }, basis.article || '—'),
+          basis.article_with_separators ? el('div', { class: 'catalog-number' }, `С разделителями: ${basis.article_with_separators}`) : null)];
+    })), supplierPager(data, load));
+  }
+  await load(); return section('Строки прайсов, связанные с деталью', host);
 }

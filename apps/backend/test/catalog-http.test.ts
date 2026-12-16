@@ -406,13 +406,13 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       UNION ALL SELECT 'row',count(*)::int FROM supply.draft_rows ORDER BY kind`)).rows, before.rows);
   });
 
-  it('does not expose removed lifecycle, deletion or supplier-link endpoints', async () => {
+  it('does not expose removed lifecycle, deletion or legacy supplier-link endpoints', async () => {
     const p = await part();
     for (const operation of ['verify', 'unverify', 'archive', 'restore', 'numbers']) {
       status(await owner.request(`/api/catalog/parts/${p.id}/${operation}`, 'POST', {}), 404);
     }
     status(await owner.request(`/api/catalog/parts/${p.id}`, 'DELETE'), 404);
-    status(await owner.request(`/api/catalog/parts/${p.id}/supplier-rows`), 404);
+    assert.equal(ok(await owner.request(`/api/catalog/parts/${p.id}/supplier-rows`)).total, 0);
     status(await owner.request(`/api/supplier-rows/${randomUUID()}/catalog`), 404);
     status(await owner.request(`/api/supplier-rows/${randomUUID()}/catalog-link`, 'PUT', {}), 404);
     status(await owner.request(`/api/supplier-rows/${randomUUID()}/create-part`, 'POST', {}), 404);

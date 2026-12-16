@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import { createRuntimePool } from './db/runtime.js';
+import { startCatalogJobWorker } from './suppliers/catalog-jobs.js';
 
 const port = Number(process.env.ADMIN_PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('ADMIN_PORT must be 1024..65535.');
@@ -16,7 +17,8 @@ try {
   if (role.current_user !== 'partsmarket_app' || role.rolsuper || role.rolcreatedb || role.rolcreaterole) throw new Error('Unsafe HTTP database role.');
   const app = await createApp(pool, { origin, secureCookies });
   const server = app.listen(port, '127.0.0.1', () => console.log(`partsMarket: ${origin}/admin/`));
-  const stop = () => server.close(() => { void pool.end(); });
+  const stopWorker = startCatalogJobWorker(pool);
+  const stop = () => { void stopWorker().then(() => server.close(() => { void pool.end(); })); };
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
 } catch {
   await pool.end();

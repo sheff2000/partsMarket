@@ -135,10 +135,17 @@ describe('isolated catalog identities and number variants on an isolated Postgre
     if (admin) await admin.end();
   });
 
-  it('upgrades 0005 without changing supply data or structure and reapplies as a no-op', async () => {
+  it('upgrades the base catalog without changing supply, then applies integration separately', async () => {
     const before = await supplySnapshot();
-    assert.deepEqual(await applyMigrations(db), ['0006_catalog_parts.sql']);
+    const name = '0006_catalog_parts.sql';
+    const sql = await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
+    await transaction(db, async () => {
+      await db.query(sql);
+      await db.query('INSERT INTO public.partsmarket_migrations(name,checksum) VALUES($1,$2)',
+        [name, createHash('sha256').update(sql).digest('hex')]);
+    });
     assert.deepEqual(await supplySnapshot(), before);
+    assert.deepEqual(await applyMigrations(db), ['0007_supplier_part_links.sql']);
     assert.deepEqual(await applyMigrations(db), []);
   });
 
@@ -151,7 +158,7 @@ describe('isolated catalog identities and number variants on an isolated Postgre
       JOIN pg_class referenced ON referenced.oid=c.confrelid JOIN pg_namespace target ON target.oid=referenced.relnamespace
       WHERE n.nspname='catalog' AND target.nspname='supply'`);
     assert.equal(references.rowCount, 0);
-    assert.equal((await db.query("SELECT to_regclass('supply.part_links') AS links")).rows[0].links, null);
+    assert.equal((await db.query("SELECT to_regclass('supply.part_links') AS links")).rows[0].links, 'supply.part_links');
   });
 
   it('preserves canonical brand spelling and rejects strict duplicate names on insert and update', async () => {
