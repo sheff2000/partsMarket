@@ -200,3 +200,12 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .tax-assignment .help[role=status]{margin:0;color:#14644b}
 .catalog-area h2{overflow-wrap:anywhere;min-width:0}
 @media(max-width:500px){.tax-picker>.field{flex-basis:100%}.tax-row .actions{gap:10px}}
+.part-content{overflow-wrap:anywhere}
+.part-content article{padding:14px 0;border-top:1px solid #e5e9ed}
+.part-content article .toolbar{margin:0;gap:10px}
+.part-content article .actions,.part-content article>button,.part-content .content-copy,.part-content .field,.part-content>div>h3{margin-top:12px}
+.part-content .field,.part-content fieldset{min-width:0}
+.content-copy{white-space:pre-wrap}
+.content-copy p{margin:6px 0}
+.content-editor form{margin-top:16px;padding:18px;background:#f6f9f8;border-radius:8px;border-left:3px solid #14644b}
+.part-content [inert]{opacity:.65}

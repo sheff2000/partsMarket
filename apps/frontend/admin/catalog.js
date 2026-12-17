@@ -195,8 +195,8 @@ async function catalogPartEditor(part = null) {
   const primary = (part?.numbers || []).find(number => number.id === part.primary_number_id);
   const variants = (part?.numbers || []).filter(number => number.id !== part.primary_number_id).map(number => number.number).join('\n');
   const form = el('form', { class: 'catalog-part-form', onSubmit: event => { event.preventDefault(); catalogSubmit(form, async hash => {
-    if (part && document.querySelector('.tax-assignment[data-dirty], .tax-assignment .tax-editor') &&
-        !confirm('В блоке классификации есть несохранённые изменения. Сохранить только данные запчасти и сбросить эти изменения?')) return;
+    if (part && document.querySelector('.tax-assignment[data-dirty], .tax-assignment .tax-editor, .part-content form') &&
+        !confirm('В других блоках открыта форма или есть несохранённые изменения. Сохранить только данные запчасти и сбросить эти изменения?')) return;
     const values = formValues(form), body = { brand_id: values.brand_id, name: values.name, number: values.number,
       variants: catalogVariants(values.variants), ...(part ? { revision: part.revision } : {}) };
     const result = await api(part ? `/api/catalog/parts/${part.id}` : '/api/catalog/parts', { method: part ? 'PUT' : 'POST', body });
@@ -223,7 +223,7 @@ async function catalogPartPage(id) {
   else area.append(section('Номера запчасти', table(['Номер', 'Роль'], (part.numbers || []).map(number => [
     el('span', { class: 'catalog-number' }, number.number), number.id === part.primary_number_id ? 'Основной' : 'Вариант записи',
   ]))));
-  area.append(await taxonomyPartBlock(part));
+  area.append(await partContentBlock(part), await taxonomyPartBlock(part));
   if (has('suppliers.read')) area.append(await catalogSupplierRows(part.id, linkOverview));
   return area;
 }

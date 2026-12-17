@@ -539,4 +539,84 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await save(p, { number: 'CHANGED' });
     status(await classify(p, result.revision, null, []), 409);
   });
+
+  const contentPath = (p: Json) => '/api/content/parts/' + p.id;
+  const basis = (p: Json) => ({ part_revision: p.revision, brand_revision: p.brand_revision });
+  const observation = (p: Json, url = 'https://example.org/catalog/A-01') => ({
+    ...basis(p), url, source_name: 'Catalogue', original_name: 'Oil filter', findings: 'Synthetic observation',
+  });
+  const translation = (p: Json, sources: Json[] = []) => ({
+    ...basis(p), revision: '0', name: 'Фільтр', short_description: 'Фільтр оливи', description: '',
+    aliases: ['Оливний фільтр'], sources: sources.map(({ id, revision }) => ({ id, revision })),
+  });
+  async function confirmed(p: Json) {
+    const url = contentPath(p) + '/sources';
+    const row = ok(await owner.request(url, 'POST', observation(p))).sources[0];
+    return ok(await owner.request(url + '/' + row.id + '/review', 'POST',
+      { ...basis(p), revision: row.revision, decision: 'accepted', review_note: 'Matched' })).sources[0];
+  }
+
+  it('restricts editorial access and rejects unsafe or duplicate web sources', async () => {
+    const p = await part(), path = contentPath(p), endpoint = path + '/sources';
+    const reader = (await employee(['admin.access','catalog.read'])).browser;
+    const unrelated = (await employee(['admin.access','catalog.manage'])).browser;
+    status(await unrelated.request(path), 403);
+    status(await unrelated.request(endpoint, 'POST', observation(p)), 403);
+    status(await reader.request(endpoint, 'POST', observation(p)), 403);
+    status(await owner.request(endpoint, 'POST', observation(p), { csrf: false }), 403);
+    assert.deepEqual(ok(await reader.request(path)), { sources: [], texts: [] });
+    for (const url of ['javascript:alert(1)', 'file:///tmp/x', 'https://foo:bar@example.org/', 'ftp://example.org', 'bad']) {
+      status(await owner.request(endpoint, 'POST', observation(p, url)), 400);
+    }
+    status(await owner.request(endpoint, 'POST', { ...observation(p), decision: 'accepted' }), 400);
+    const row = ok(await owner.request(endpoint, 'POST', observation(p))).sources[0];
+    assert.equal(row.decision, 'pending');
+    assert.equal(row.recorded_by, ownerId);
+    status(await owner.request(endpoint, 'POST', observation(p)), 409);
+    status(await owner.request(path + '/texts/uk', 'PUT', translation(p,[row])), 400);
+    const rejection = { ...basis(p), revision: row.revision, decision: 'rejected', review_note: '' };
+    status(await owner.request(endpoint + '/' + row.id + '/review', 'POST', rejection), 400);
+    const state = ok(await owner.request(endpoint + '/' + row.id + '/review', 'POST', { ...rejection, review_note: 'Wrong part' }));
+    assert.equal(state.sources[0].decision, 'rejected');
+    status(await owner.request(path + '/texts/uk', 'PUT', translation(p,state.sources)), 400);
+  });
+
+  it('keeps reviewed language versions separate and invalidates only texts using an edited source', async () => {
+    const p = await part(), path = contentPath(p), source = await confirmed(p);
+    const uk = path + '/texts/uk', ru = path + '/texts/ru';
+    const initial = ok(await owner.request(uk, 'PUT', translation(p,[source]))).texts[0];
+    assert.equal(initial.status, 'draft');
+    const approved = ok(await owner.request(uk + '/review', 'POST', { ...basis(p), revision: initial.revision })).texts[0];
+    assert.equal(approved.status, 'reviewed');
+    assert.equal(approved.reviewed_by, ownerId);
+    const second = ok(await owner.request(ru, 'PUT', { ...translation(p), name: 'Фильтр' })).texts.find((t: Json) => t.language === 'ru');
+    status(await owner.request(ru + '/review', 'POST', { ...basis(p), revision: second.revision }), 400);
+    status(await owner.request(uk, 'PUT', translation(p,[source])), 409);
+    const edit = { ...observation(p), revision: source.revision, original_name: 'Different' };
+    const changed = ok(await owner.request(path + '/sources/' + source.id, 'PUT', edit));
+    assert.equal(changed.sources[0].decision, 'pending');
+    assert.deepEqual(changed.texts.map((t: Json) => t.status), ['draft','stale']);
+    status(await owner.request(path + '/sources/' + source.id, 'PUT', edit), 409);
+    status(await owner.request(uk + '/review', 'POST', { ...basis(p), revision: approved.revision }), 409);
+    status(await owner.request(uk, 'PUT', { ...translation(p,[source]), revision: approved.revision }), 409);
+    assert.equal((await detail(p.id)).revision, p.revision);
+    assert.equal((await db.query("SELECT id FROM staff.audit_events WHERE event_code='content.text.reviewed' AND resource_id=$1", [p.id])).rowCount, 1);
+  });
+
+  it('blocks cross-part evidence, stale identity, concurrent draft overwrite and forged review', async () => {
+    const p = await part(), q = await part(), path = contentPath(p), source = await confirmed(p);
+    status(await owner.request(contentPath(q) + '/texts/uk', 'PUT', translation(q,[source])), 400);
+    status(await owner.request(path + '/texts/en', 'PUT', { ...translation(p), reviewed_by: ownerId }), 400);
+    const attempts = await Promise.all([1,2].map(() => owner.request(path + '/texts/uk', 'PUT', translation(p,[source]))));
+    assert.deepEqual(attempts.map(r => r.status).sort(), [200,409]);
+    const renamed = await save(p, { name: 'Changed working name' });
+    assert.equal(ok(await owner.request(path)).sources[0].stale, false);
+    const edited = await save(renamed, { number: 'A-02' });
+    const state = ok(await owner.request(path));
+    assert.equal(state.sources[0].stale, true);
+    assert.equal(state.texts[0].status, 'stale');
+    status(await owner.request(path + '/sources', 'POST', observation(p, 'https://example.org/changed')), 409);
+    status(await owner.request(path + '/sources/' + source.id + '/review', 'POST',
+      { ...basis(edited), revision: source.revision, decision: 'accepted', review_note: 'OK' }), 409);
+  });
 });
