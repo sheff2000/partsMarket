@@ -5,7 +5,7 @@ let catalogMutationPending = false;
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const pieces = (path || 'catalog').split('/');
-  return { kind: ['brands', 'types', 'categories'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
+  return { kind: ['brands', 'types', 'categories', 'research'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
 }
 function catalogPath(kind = 'parts', id = '', params = null) {
   const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
@@ -71,7 +71,8 @@ function catalogTabs(kind) {
     catalogLink('Запчасти', '#catalog', { class: kind === 'parts' ? 'active' : '' }),
     catalogLink('Бренды запчастей', '#catalog/brands', { class: kind === 'brands' ? 'active' : '' }),
     catalogLink('Типы запчастей', '#catalog/types', { class: kind === 'types' ? 'active' : '' }),
-    catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }));
+    catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
+    catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
 
 async function catalogBrandPicker(selectedBrand = null, { required = false, all = false, quickAdd = false } = {}) {
@@ -124,7 +125,8 @@ async function catalogBrandPicker(selectedBrand = null, { required = false, all 
 
 async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
-  if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
+  if (route.kind === 'research') area.append(await researchSettings());
+  else if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
   else if (route.kind === 'brands') area.append(route.id ? await catalogBrandPage(route.id) : await catalogBrandsPage(route.params));
   else if (route.id === 'new') {
     if (!has('catalog.manage')) throw new Error('Нет разрешения на создание запчастей.');
@@ -223,7 +225,9 @@ async function catalogPartPage(id) {
   else area.append(section('Номера запчасти', table(['Номер', 'Роль'], (part.numbers || []).map(number => [
     el('span', { class: 'catalog-number' }, number.number), number.id === part.primary_number_id ? 'Основной' : 'Вариант записи',
   ]))));
-  area.append(await partContentBlock(part), await taxonomyPartBlock(part));
+  const actions = {};
+  const [content, taxonomy] = await Promise.all([partContentBlock(part, actions), taxonomyPartBlock(part, actions)]);
+  area.append(await researchPanel(part, actions), content, taxonomy);
   if (has('suppliers.read')) area.append(await catalogSupplierRows(part.id, linkOverview));
   return area;
 }

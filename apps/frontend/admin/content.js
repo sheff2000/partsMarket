@@ -7,7 +7,7 @@ function sourceLink(source) {
     source.source_name, ' · ', new URL(source.url).hostname, ' ↗');
 }
 
-async function partContentBlock(part) {
+async function partContentBlock(part, actions) {
   const endpoint = '/api/content/parts/' + part.id;
   const basis = { part_revision: part.revision, brand_revision: part.brand_revision };
   const manage = has('catalog.manage');
@@ -118,6 +118,14 @@ async function partContentBlock(part) {
             : el('p', { class: 'help' }, 'Для проверки нужны название, краткое описание и подтверждённый источник.') : null);
       }));
   }
+  actions.text = editText;
+  actions.source = source => {
+    const known = data.sources.find(s => s.url === source.url);
+    if (known) {
+      if (!confirm('Ссылка уже сохранена. Открыть существующие сведения для сверки?')) return;
+      editSource(known);
+    } else editSource(source);
+  };
   host.append(status, overview, editor);
   render();
   return section('Источники и тексты', host);

@@ -26,6 +26,29 @@ let connected = false;
 let ownerId: string;
 let passwordHash: string;
 let owner: Browser;
+const researchRequests: Json[] = [];
+let researchKey = '';
+const mockResearch = {
+  credentials: { read: async () => researchKey, save: async (value: string) => { researchKey = value; } },
+  request: async (url: string | URL | Request, init?: RequestInit) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + researchKey);
+    const body = JSON.parse(String(init?.body));
+    researchRequests.push(body);
+    await delay(250);
+    const result = {
+      sources: [{ url: researchRequests.length === 3 ? 'https://fabricated.example/' : 'https://example.org/part',
+        source_name: 'Test source', original_name: 'Filter', findings: 'Test data' }], uncertainty: '',
+      ...(body.text.format.name === 'part_text' ? { name: 'Фільтр', aliases: [], short_description: 'Опис', description: '' }
+        : { part_type: 'Фильтр', category_paths: [['Двигатель','Фильтры']] }),
+    };
+    return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
+      { type: 'web_search_call', status: 'completed', action: { sources: [{ url: 'https://example.org/part' }] } },
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] },
+    ] });
+  },
+};
+
 
 class Browser {
   cookies = new Map<string, string>();
@@ -145,7 +168,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ownerId = (await db.query(`INSERT INTO staff.users(login,display_name,password_hash)
       VALUES('catalog_owner','Synthetic catalog owner',$1) RETURNING id`, [passwordHash])).rows[0].id;
     await db.query("INSERT INTO staff.user_groups(user_id,group_id) SELECT $1,id FROM staff.groups WHERE code='super_admin'", [ownerId]);
-    server = (await createApp(pool)).listen(0, '127.0.0.1');
+    server = (await createApp(pool, { research: mockResearch })).listen(0, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
@@ -618,5 +641,72 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(path + '/sources', 'POST', observation(p, 'https://example.org/changed')), 409);
     status(await owner.request(path + '/sources/' + source.id + '/review', 'POST',
       { ...basis(edited), revision: source.revision, decision: 'accepted', review_note: 'OK' }), 409);
+  });
+
+  it('runs web research per block without writing to the catalog, redacts secrets and enforces quotas', async () => {
+    const p = await part(), path = '/api/research/parts/' + p.id, adminPath = '/api/research/settings';
+    const operator = (await employee(['admin.access','catalog.read','catalog.manage'])).browser;
+    const reader = (await employee(['admin.access','catalog.read'])).browser;
+    const config = ok(await owner.request(adminPath));
+    assert.equal(config.enabled, false);
+    const key = 'sk-' + randomBytes(24).toString('hex');
+    const body = { key, revision: config.revision, model: 'gpt-5.4-mini', enabled: true, daily_limit: 3 };
+    status(await operator.request(adminPath, 'PUT', body), 403);
+    status(await owner.request(adminPath, 'PUT', body, { csrf: false }), 403);
+    const launch = { ...basis(p), block: 'text', language: 'uk', settings_revision: config.revision };
+    status(await owner.request(path, 'POST', launch), 400);
+    ok(await owner.request(adminPath, 'PUT', body));
+    status(await owner.request(adminPath, 'PUT', body), 409);
+    const active = ok(await owner.request(adminPath));
+    assert.equal(active.configured, true);
+    assert.equal(JSON.stringify(active).includes(key), false);
+    launch.settings_revision = active.revision;
+    status(await reader.request(path, 'POST', launch), 403);
+    status(await owner.request(path, 'POST', { ...launch, extra: 'ignored?' }), 400);
+    const job = ok(await operator.request(path, 'POST', launch));
+    status(await owner.request(path, 'POST', launch), 409);
+    const finish = async (id: string) => {
+      for (let i=0; i<100; i++) {
+        const row = ok(await owner.request(path)).runs.find((r: Json) => r.id === id);
+        if (row.status !== 'running') return row;
+        await delay(30);
+      }
+      throw new Error('Research mock timed out');
+    };
+    const result = await finish(job.id);
+    assert.equal(result.status, 'completed', result.error);
+    assert.equal(result.result.name, 'Фільтр');
+    assert.equal(result.result.sources[0].url, 'https://example.org/part');
+    assert.equal(result.usage.web_calls, 1);
+    assert.equal(result.usage.input_tokens, 120);
+    assert.equal(JSON.stringify(result).includes(key), false);
+    const request = researchRequests[0]!;
+    assert.equal(request.tool_choice, 'required');
+    assert.equal(request.store, false);
+    assert.deepEqual(request.tools, [{ type: 'web_search' }]);
+    assert.deepEqual(JSON.parse(request.input), { brand: p.brand_name, part_number: '00123', language: 'uk' });
+    assert.equal(request.text.format.strict, true);
+    assert.equal(request.text.format.schema.additionalProperties, false);
+    assert.equal(request.text.format.schema.properties.part_type, undefined);
+    const tax = ok(await owner.request(path, 'POST', { ...launch, block: 'classification' }));
+    const recommendation = await finish(tax.id);
+    assert.equal(recommendation.result.part_type, 'Фильтр');
+    assert.equal(recommendation.language, 'ru');
+    assert.equal(ok(await owner.request('/api/taxonomy/parts/' + p.id)).revision, '0');
+    assert.deepEqual(ok(await owner.request(contentPath(p))), { sources: [], texts: [] });
+    assert.equal((await detail(p.id)).revision, p.revision);
+    status(await reader.request(path + '/' + job.id + '/dismiss', 'POST', {}), 403);
+    ok(await owner.request(path + '/' + job.id + '/dismiss', 'POST', {}));
+    assert.ok(ok(await owner.request(path)).runs.find((r: Json) => r.id === job.id).dismissed_at);
+    const untrusted = await finish(ok(await owner.request(path, 'POST', launch)).id);
+    assert.equal(untrusted.status, 'failed');
+    assert.equal(untrusted.result, null);
+    assert.match(untrusted.error, /Ссылка/);
+    status(await owner.request(path, 'POST', launch), 429);
+    assert.equal(ok(await owner.request(adminPath)).used, 3);
+    assert.equal((await db.query("SELECT id FROM staff.audit_events WHERE details::text LIKE $1", ['%' + key + '%'])).rowCount, 0);
+    await save(p, { number: 'DIFFERENT' });
+    assert.ok(ok(await owner.request(path)).runs.every((r: Json) => r.stale));
+    status(await owner.request(path, 'POST', launch), 409);
   });
 });

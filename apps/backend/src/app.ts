@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { hashPassword } from './password.js';
 import { registerSuppliers } from './suppliers/routes.js';
+import { registerResearch, type ResearchOptions } from './enrichment/routes.js';
 import { registerContent } from './content/routes.js';
 import { registerTaxonomy } from './taxonomy/routes.js';
 import { registerCatalog } from './catalog/routes.js';
@@ -57,7 +58,7 @@ async function issueSession(c: pg.PoolClient, req: Request, id: string, linkId?:
   return raw;
 }
 
-export async function createApp(pool: pg.Pool, options: { origin?: string; secureCookies?: boolean } = {}) {
+export async function createApp(pool: pg.Pool, options: { origin?: string; secureCookies?: boolean; research?: ResearchOptions } = {}) {
   const app = express();
   app.disable('x-powered-by');
   const secure = options.secureCookies ?? false;
@@ -116,8 +117,10 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
               actor = await session(c, req);
               if (permission && !actor.permissions.includes(permission)) fail(403);
             }
+            delete res.locals.afterCommit;
             const payload = await action(c, req, res, actor!);
             await c.query('COMMIT');
+            if (res.locals.afterCommit) void res.locals.afterCommit().catch(() => console.error('Could not record research result.'));
             if (payload && typeof payload === 'object' && 'download' in payload) res.send(payload.download);
             else res.json(payload ?? { ok: true });
             return;
@@ -249,6 +252,8 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   });
   route('get', '/api/audit', 'staff.audit.read', async (c) => ({ events: (await c.query(`SELECT e.*,a.login AS actor_login,t.login AS target_login FROM staff.audit_events e LEFT JOIN staff.users a ON a.id=e.actor_user_id LEFT JOIN staff.users t ON t.id::text=CASE WHEN e.resource_type IN ('users','staff.user') THEN e.resource_id ELSE e.details->>'target_user_id' END ORDER BY e.id DESC LIMIT 500`)).rows }));
   registerSuppliers((method, path, permission, action) => route(method, path, permission, action, false, false), fail, audit);
+  registerResearch((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, pool,
+    options.research ?? { credentials: { read: async () => '' } });
   registerContent((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerTaxonomy((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);

@@ -1,3 +1,4 @@
+import { localCredentials } from './enrichment/credentials.js';
 import { createApp } from './app.js';
 import { createRuntimePool } from './db/runtime.js';
 import { startCatalogJobWorker } from './suppliers/catalog-jobs.js';
@@ -15,7 +16,7 @@ try {
   const check = await pool.query(`SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole FROM pg_roles r WHERE r.rolname=current_user`);
   const role = check.rows[0];
   if (role.current_user !== 'partsmarket_app' || role.rolsuper || role.rolcreatedb || role.rolcreaterole) throw new Error('Unsafe HTTP database role.');
-  const app = await createApp(pool, { origin, secureCookies });
+  const app = await createApp(pool, { origin, secureCookies, research: { credentials: localCredentials() } });
   const server = app.listen(port, '127.0.0.1', () => console.log(`partsMarket: ${origin}/admin/`));
   const stopWorker = startCatalogJobWorker(pool);
   const stop = () => { void stopWorker().then(() => server.close(() => { void pool.end(); })); };

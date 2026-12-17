@@ -113,7 +113,7 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
   return form;
 }
 
-async function taxonomyPartBlock(part) {
+async function taxonomyPartBlock(part, actions) {
   const endpoint = '/api/taxonomy/parts/' + part.id;
   let [data, saved] = await Promise.all([api('/api/taxonomy'), api(endpoint)]);
   const host = el('div', { class: 'tax-assignment' });
@@ -156,17 +156,24 @@ async function taxonomyPartBlock(part) {
         el('div', { class: 'actions' }, suggested.map(id => el('button', { type: 'button', onClick: () => add(id) }, '+ ', paths.get(id))))));
       filterOptions();
     }
-    function create(kind) {
+    function create(kind, name = '', parent = null, intermediate = false) {
+      if (quick.childElementCount && !confirm('Заменить открытую форму создания?')) return;
       const cancel = el('button', { type: 'button', onClick: () => quick.replaceChildren() }, 'Отмена');
-      const editor = taxonomyEditor(kind, data, null, null, async row => {
+      const editor = taxonomyEditor(kind, data, null, parent, async row => {
         data = await api('/api/taxonomy');
-        if (kind === 'types') typeId = row.id; else selected.add(row.id);
-        host.dataset.dirty = 'true';
+        if (kind === 'types') typeId = row.id; else if (!intermediate) selected.add(row.id);
+        if (!intermediate) host.dataset.dirty = 'true';
         render();
-        host.querySelector('[role=status]').textContent = 'Запись справочника создана. Сохраните классификацию для привязки к детали.';
+        host.querySelector('[role=status]').textContent = intermediate
+          ? 'Родительская категория создана. Выберите путь в предложении ИИ ещё раз для следующего уровня.'
+          : 'Запись справочника создана. Сохраните классификацию для привязки к детали.';
       }, cancel);
+      if (intermediate) editor.querySelector('[type=submit]').textContent = 'Создать родительскую категорию';
       quick.replaceChildren(el('fieldset', {}, el('legend', {}, kind === 'types' ? 'Новый тип' : 'Новая категория'),
-        el('p', { class: 'muted' }, 'Запись справочника создаётся сразу. Привязка сохраняется отдельно.'), editor));
+        el('p', { class: 'muted' }, intermediate ? 'Промежуточный уровень создаётся без привязки к детали.' :
+          'Запись справочника создаётся сразу. Привязка сохраняется отдельно.'), editor));
+      editor.querySelector('input').value = name;
+      editor.querySelector('input').dispatchEvent(new Event('input'));
       editor.querySelector('input').focus();
     }
     const typeField = catalogSelect('Тип запчасти', 'assignment_type', [['', 'Без типа'], ...data.types.map(t => [t.id, t.name])], typeId || '');
@@ -183,6 +190,25 @@ async function taxonomyPartBlock(part) {
         ...available.map(c => el('option', { value: c.id }, c.path)));
       categorySelect.disabled = !available.length;
     }
+    actions.classification = (kind, path) => {
+      const equal = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      if (kind === 'types') {
+        const match = data.types.find(t => equal(t.name, path[0]));
+        if (!match) return create(kind, path[0]);
+        typeId = match.id;
+        typeSelect.value = typeId;
+        refresh(); changed();
+      } else {
+        let parent = null;
+        for (const [index, name] of path.entries()) {
+          const match = data.categories.find(c => c.parent_id === parent && equal(c.name, name));
+          if (!match) return create(kind, name, parent, index < path.length - 1);
+          parent = match.id;
+        }
+        if (parent) add(parent);
+      }
+      host.scrollIntoView({ block: 'center' });
+    };
     host.replaceChildren(el('div', { class: 'tax-picker' }, typeField, el('button', { type: 'button', onClick: () => create('types') }, '+ Создать тип')),
       el('h3', {}, 'Категории'), choices, recommendations,
       el('div', { class: 'tax-picker' }, el('div', { class: 'field' }, search, categorySelect),
