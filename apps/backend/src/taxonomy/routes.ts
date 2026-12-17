@@ -107,8 +107,8 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     if (!before) fail(404, 'Запчасть не найдена.');
     check(before.part_revision, d.part_revision);
     check(before.revision, d.revision);
-    await c.query(`INSERT INTO taxonomy.part_type_assignments AS a(part_id,type_id,created_by) VALUES($1,$2,$3)
-      ON CONFLICT(part_id) DO UPDATE SET type_id=EXCLUDED.type_id,revision=a.revision+1,
+    await c.query(`INSERT INTO taxonomy.part_type_assignments AS a(part_id,type_id,created_by,updated_at) VALUES($1,$2,$3,clock_timestamp())
+      ON CONFLICT(part_id) DO UPDATE SET type_id=EXCLUDED.type_id,updated_at=clock_timestamp(),revision=a.revision+1,
         created_by=CASE WHEN a.type_id IS DISTINCT FROM EXCLUDED.type_id THEN EXCLUDED.created_by ELSE a.created_by END,
         created_at=CASE WHEN a.type_id IS DISTINCT FROM EXCLUDED.type_id THEN EXCLUDED.created_at ELSE a.created_at END`,
       [id, d.type_id, actor.id]);

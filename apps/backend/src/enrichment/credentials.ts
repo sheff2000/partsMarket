@@ -7,9 +7,10 @@ export interface Credentials {
 }
 
 // The local admin server uses a private file outside web root. Tests inject an in-memory store.
-export function localCredentials(): Credentials {
-  if (process.env.OPENAI_API_KEY) return { read: async () => process.env.OPENAI_API_KEY! };
-  const file = new URL('../../../../data/openai.key', import.meta.url);
+export function localCredentials(provider: 'openai' | 'anthropic' = 'openai'): Credentials {
+  const env = provider === 'anthropic' ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY;
+  if (env) return { read: async () => env };
+  const file = new URL('../../../../data/' + provider + '.key', import.meta.url);
   return {
     async read() {
       try { return (await readFile(file, 'utf8')).trim(); }

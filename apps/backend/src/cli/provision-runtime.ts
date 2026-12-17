@@ -71,6 +71,7 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT, INSERT, UPDATE ON evidence.part_sources, content.part_texts TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON content.text_sources TO partsmarket_app;
     GRANT USAGE ON SCHEMA enrichment TO partsmarket_app;
+    GRANT SELECT ON enrichment.progress TO partsmarket_app;
     GRANT SELECT, UPDATE ON enrichment.settings TO partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON enrichment.runs TO partsmarket_app;
   `);

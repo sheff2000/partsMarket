@@ -94,6 +94,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
   route('get', '/api/catalog/parts', 'catalog.read', async (c, req, _res, actor) => {
     const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
       type_id: uuid.optional(), category_id: uuid.optional(),
+      progress: z.enum(['working','running','review','draft','ready','stale','failed','done','empty']).optional(),
       classification: z.enum(['none','no_type','no_categories']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
@@ -116,15 +117,24 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       conditions.push(`EXISTS(SELECT 1 FROM catalog.part_numbers n WHERE n.part_id=p.id
         AND n.${q.number_mode === 'candidate' ? 'search_key' : 'strict_key'}=${key} COLLATE "C" AND length(${key})>0)`);
     }
+    if (q.progress) {
+      const filters: Record<string, string> = {
+        working: "progress.state NOT IN ('empty','ready')", draft: 'progress.has_draft',
+        ready: 'progress.texts_ready', review: 'progress.needs_review', stale: 'progress.stale',
+      };
+      conditions.push(filters[q.progress] ?? 'progress.state=' + bind(q.progress));
+    }
+    const progressJoin = ' JOIN enrichment.progress progress ON progress.part_id=p.id ';
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-    const total = (await c.query(`SELECT count(*)::int AS total FROM catalog.parts p ${where}`, params)).rows[0].total;
+    const total = (await c.query(`SELECT count(*)::int AS total FROM catalog.parts p ${q.progress ? progressJoin : ''} ${where}`, params)).rows[0].total;
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
-      p.revision,p.updated_at,b.name AS brand_name,n.number AS primary_number,
+      p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
+      progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
-      JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${where}
-      ORDER BY p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+      JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${progressJoin} ${where}
+      ORDER BY ${q.progress ? 'progress.last_at DESC NULLS LAST,' : ''}p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
     if (actor.permissions.includes('suppliers.read')) {
       const summaries = await partLinkSummaries(c, parts.map(part => part.id));
       for (const part of parts) Object.assign(part, summaries.get(part.id));

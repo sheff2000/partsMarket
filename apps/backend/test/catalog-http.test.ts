@@ -27,16 +27,27 @@ let ownerId: string;
 let passwordHash: string;
 let owner: Browser;
 const researchRequests: Json[] = [];
-let researchKey = '';
+let researchKey = '', claudeKey = '';
 const mockResearch = {
+  anthropic: { read: async () => claudeKey, save: async (key:string)=>{claudeKey=key;} },
   credentials: { read: async () => researchKey, save: async (value: string) => { researchKey = value; } },
   request: async (url: string | URL | Request, init?: RequestInit) => {
+    if (url === 'https://api.anthropic.com/v1/messages') {
+      assert.equal(new Headers(init?.headers).get('x-api-key'),claudeKey);
+      assert.equal(new Headers(init?.headers).get('authorization'),null);
+      const source={source_name:'Каталог',original_name:'Filter',findings:'Фильтр',url:'https://example.org/filter'};
+      const result={name:'Фильтр',aliases:[],short_description:'Описание',description:'',uncertainty:'',
+        sources:[source,{...source,url:'https://invented.example/'}]};
+      return Response.json({stop_reason:'end_turn',usage:{input_tokens:100,output_tokens:50},content:[
+        {type:'web_search_tool_result',content:[{type:'web_search_result',url:source.url}]},
+        {type:'text',text:JSON.stringify(result)}]});
+    }
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + researchKey);
     const body = JSON.parse(String(init?.body));
     researchRequests.push(body);
     await delay(250);
-    const result = {
+    const result = !body.tools ? {name:'Фільтр',aliases:[],short_description:'Опис',description:''} : {
       sources: [{ url: researchRequests.length === 3 ? 'https://fabricated.example/' : 'https://example.org/part',
         source_name: 'Test source', original_name: 'Filter', findings: 'Test data' }], uncertainty: '',
       ...(body.text.format.name === 'part_text' ? { name: 'Фільтр', aliases: [], short_description: 'Опис', description: '' }
@@ -596,12 +607,13 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(row.decision, 'pending');
     assert.equal(row.recorded_by, ownerId);
     status(await owner.request(endpoint, 'POST', observation(p)), 409);
-    status(await owner.request(path + '/texts/uk', 'PUT', translation(p,[row])), 400);
+    status(await owner.request(path + '/texts/uk', 'PUT', translation(p,[row])), 200);
+    status(await owner.request(path + '/texts/uk/review', 'POST', { ...basis(p),revision:'1' }), 400);
     const rejection = { ...basis(p), revision: row.revision, decision: 'rejected', review_note: '' };
     status(await owner.request(endpoint + '/' + row.id + '/review', 'POST', rejection), 400);
     const state = ok(await owner.request(endpoint + '/' + row.id + '/review', 'POST', { ...rejection, review_note: 'Wrong part' }));
     assert.equal(state.sources[0].decision, 'rejected');
-    status(await owner.request(path + '/texts/uk', 'PUT', translation(p,state.sources)), 400);
+    status(await owner.request(path + '/texts/uk', 'PUT', { ...translation(p,state.sources),revision:'1' }), 400);
   });
 
   it('keeps reviewed language versions separate and invalidates only texts using an edited source', async () => {
@@ -643,7 +655,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       { ...basis(edited), revision: source.revision, decision: 'accepted', review_note: 'OK' }), 409);
   });
 
-  it('runs web research per block without writing to the catalog, redacts secrets and enforces quotas', async () => {
+  it('runs web research per block without changing identity, redacts secrets and enforces quotas', async () => {
     const p = await part(), path = '/api/research/parts/' + p.id, adminPath = '/api/research/settings';
     const operator = (await employee(['admin.access','catalog.read','catalog.manage'])).browser;
     const reader = (await employee(['admin.access','catalog.read'])).browser;
@@ -653,7 +665,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const body = { key, revision: config.revision, model: 'gpt-5.4-mini', enabled: true, daily_limit: 3 };
     status(await operator.request(adminPath, 'PUT', body), 403);
     status(await owner.request(adminPath, 'PUT', body, { csrf: false }), 403);
-    const launch = { ...basis(p), block: 'text', language: 'uk', settings_revision: config.revision };
+    const launch = { ...basis(p), block: 'text', settings_revision: config.revision };
     status(await owner.request(path, 'POST', launch), 400);
     ok(await owner.request(adminPath, 'PUT', body));
     status(await owner.request(adminPath, 'PUT', body), 409);
@@ -684,7 +696,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(request.tool_choice, 'required');
     assert.equal(request.store, false);
     assert.deepEqual(request.tools, [{ type: 'web_search' }]);
-    assert.deepEqual(JSON.parse(request.input), { brand: p.brand_name, part_number: '00123', language: 'uk' });
+    assert.deepEqual(JSON.parse(request.input), { brand: p.brand_name, part_number: '00123', language: 'ru' });
     assert.equal(request.text.format.strict, true);
     assert.equal(request.text.format.schema.additionalProperties, false);
     assert.equal(request.text.format.schema.properties.part_type, undefined);
@@ -693,7 +705,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(recommendation.result.part_type, 'Фильтр');
     assert.equal(recommendation.language, 'ru');
     assert.equal(ok(await owner.request('/api/taxonomy/parts/' + p.id)).revision, '0');
-    assert.deepEqual(ok(await owner.request(contentPath(p))), { sources: [], texts: [] });
+    const auto = ok(await owner.request(contentPath(p)));
+    assert.equal(auto.sources.length, 1);
+    assert.equal(auto.sources[0].decision, 'pending');
+    assert.equal(auto.texts[0].status, 'draft');
+    assert.equal(auto.texts[0].language, 'ru');
     assert.equal((await detail(p.id)).revision, p.revision);
     status(await reader.request(path + '/' + job.id + '/dismiss', 'POST', {}), 403);
     ok(await owner.request(path + '/' + job.id + '/dismiss', 'POST', {}));
@@ -708,5 +724,74 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await save(p, { number: 'DIFFERENT' });
     assert.ok(ok(await owner.request(path)).runs.every((r: Json) => r.stale));
     status(await owner.request(path, 'POST', launch), 409);
+  });
+
+  it('queues missing descriptions only, approves selected evidence and translates saved Russian text', async () => {
+    const settings = '/api/research/settings';
+    const cfg = ok(await owner.request(settings));
+    ok(await owner.request(settings,'PUT',{ model:cfg.model,enabled:true,daily_limit:25,revision:cfg.revision }));
+    const current = ok(await owner.request(settings));
+    const a=await part(), b=await part(), path='/api/research/parts/'+a.id;
+    const body={ block:'text',settings_revision:current.revision,parts:[a,b].map(p=>({id:p.id,...basis(p)})) };
+    const added=ok(await owner.request('/api/research/batch','POST',body));
+    assert.equal(added.count,2);
+    const waitForQueue=async () => {
+      for (let i=0;i<100;i++) {
+        if (!(await db.query("SELECT FROM enrichment.runs WHERE status='running'")).rowCount) return;
+        await delay(40);
+      }
+      assert.fail('Queue did not finish');
+    };
+    await waitForQueue();
+    assert.equal(ok(await owner.request('/api/research/batch','POST',body)).skipped.length,2);
+    const saved=ok(await owner.request(contentPath(a)));
+    assert.equal(saved.texts.length,1);
+    assert.equal(saved.sources.length,1);
+    const review=ok(await owner.request(contentPath(a)+'/texts/ru','PUT',{
+      ...translation(a,saved.sources),name:'Масляный фильтр',revision:saved.texts[0].revision,finish:true,
+    }));
+    assert.equal(review.texts[0].status,'reviewed');
+    assert.equal(review.sources[0].decision,'accepted');
+    const request={...basis(a),settings_revision:current.revision,block:'translation',input_revision:review.texts[0].revision,target_revision:'0'};
+    ok(await owner.request(path,'POST',request));
+    await waitForQueue();
+    const translated=ok(await owner.request(contentPath(a)));
+    assert.equal(translated.texts.length,2);
+    assert.equal(translated.texts[1].status,'draft');
+    assert.equal(researchRequests.at(-1)?.tools,undefined);
+    assert.equal(JSON.parse(researchRequests.at(-1)?.input).name,'Масляный фильтр');
+    status(await owner.request(path,'POST',request),409);
+    ok(await owner.request(contentPath(a)+'/texts/uk','PUT',{ ...translation(a,translated.sources),revision:translated.texts[1].revision,finish:true }));
+    assert.equal((await list({brand_id:a.brand_id,progress:'ready'})).total,1);
+    assert.equal((await list({brand_id:b.brand_id,progress:'working'})).total,1);
+    assert.equal((await list({brand_id:b.brand_id,progress:'draft'})).total,1);
+    assert.equal((await list({brand_id:b.brand_id,progress:'review'})).total,1);
+    assert.equal((await list({brand_id:b.brand_id})).parts[0].source_count,1);
+    await save(a,{name:'Renamed'});
+    assert.equal(ok(await owner.request(contentPath(a))).texts.length,2);
+    assert.equal((await list({brand_id:a.brand_id,progress:'ready'})).total,1);
+  });
+
+  it('separates provider keys and keeps valid Claude sources when an unrelated link is returned', async () => {
+    const path='/api/research/settings';
+    const current=ok(await owner.request(path));
+    const body={model:'claude-sonnet-5-5',revision:current.revision,enabled:true,daily_limit:25};
+    status(await owner.request(path,'PUT',{...body,key:'sk-'+randomBytes(20).toString('hex')}),400);
+    ok(await owner.request(path,'PUT',{...body,key:'sk-ant-'+randomBytes(20).toString('hex')}));
+    const active=ok(await owner.request(path));
+    assert.ok(active.providers.openai.configured && active.providers.anthropic.configured);
+    const p=await part();
+    const url='/api/research/parts/'+p.id;
+    ok(await owner.request(url,'POST',{...basis(p),block:'text',settings_revision:active.revision}));
+    for(let i=0;i<60;i++){
+      const row=ok(await owner.request(url)).runs[0];
+      if(row.status==='running'){await delay(40);continue;}
+      assert.equal(row.status,'completed',row.error);
+      assert.equal(row.result.sources.length,1);
+      assert.match(row.result.uncertainty,/исключена/);
+      assert.equal(ok(await owner.request(contentPath(p))).sources.length,1);
+      return;
+    }
+    assert.fail('Claude run did not complete');
   });
 });

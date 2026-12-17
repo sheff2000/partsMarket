@@ -145,7 +145,7 @@ describe('isolated catalog identities and number variants on an isolated Postgre
         [name, createHash('sha256').update(sql).digest('hex')]);
     });
     assert.deepEqual(await supplySnapshot(), before);
-    assert.deepEqual(await applyMigrations(db), ['0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql']);
+    assert.deepEqual(await applyMigrations(db), ['0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql', '0011_research_workflow.sql']);
     assert.deepEqual(await applyMigrations(db), []);
   });
 

@@ -5,7 +5,7 @@ import type { Route, Fail, Audit } from '../catalog/routes.js';
 const uuid = z.uuid().transform(v => v.toLowerCase());
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const basis = { part_revision: revision, brand_revision: revision };
-const language = z.enum(['uk', 'ru', 'en']);
+const language = z.enum(['uk', 'ru']);
 const text = (max: number) => z.string().trim().max(max).refine(v => !v.includes('\0'));
 export const webUrl = z.url({ protocol: /^https?$/, normalize: true }).max(2048).refine(value => {
   if (!URL.canParse(value)) return false;
@@ -20,6 +20,7 @@ const review = z.strictObject({
 });
 const draft = z.strictObject({
   ...basis, revision: z.union([revision, z.literal('0')]),
+  finish: z.boolean().default(false),
   name: text(500), aliases: z.array(text(200).refine(Boolean)).max(50),
   short_description: text(1000), description: text(6000),
   sources: z.array(z.strictObject({ id: uuid, revision })).max(100),
@@ -42,9 +43,9 @@ async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
     LEFT JOIN staff.users reviewer ON reviewer.id=t.reviewed_by WHERE t.part_id=$1 ORDER BY t.language`, [id])).rows;
   const byId = new Map(sources.map(s => [s.id, s]));
   for (const row of texts) {
-    row.stale = row.sources.some((ref: Reference) => {
+    row.stale = (row.language === 'uk' && row.translated_from && row.translated_from !== texts.find(t => t.language === 'ru')?.revision) || row.sources.some((ref: Reference) => {
       const s = byId.get(ref.id);
-      return !s || s.stale || s.revision !== ref.revision || s.decision !== 'accepted';
+      return !s || s.stale || s.revision !== ref.revision || s.decision === 'rejected' || (row.reviewed_by && s.decision !== 'accepted');
     });
     row.status = row.stale ? 'stale' : row.reviewed_by ? 'reviewed' : 'draft';
   }
@@ -129,11 +130,20 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
     const ids = d.sources.map(ref => ref.id);
     if (new Set(ids).size !== ids.length) fail(400, 'Источник выбран дважды.');
     if (new Set(d.aliases.map(alias => alias.toLowerCase())).size !== d.aliases.length) fail(400, 'Синонимы повторяются.');
+    if (d.finish && (!d.name || !d.short_description || !d.sources.length))
+      fail(400, 'Для готового текста нужны название, краткое описание и хотя бы один проверенный источник.');
     for (const ref of d.sources) {
       const source = state.sources.find(row => row.id === ref.id);
       if (!source) fail(400, 'Источник не принадлежит этой детали.');
       check(source.revision, ref.revision);
-      if (source.stale || source.decision !== 'accepted') fail(400, 'Выберите проверенные источники для текущего артикула.');
+      if (source.stale || source.decision === 'rejected') fail(400, 'Выберите актуальные источники для текущего артикула.');
+      if (d.finish && source.decision === 'pending') {
+        const updated = await c.query(`UPDATE evidence.part_sources SET decision='accepted',reviewed_by=$2,
+          reviewed_at=clock_timestamp(),revision=revision+1 WHERE id=$1 RETURNING revision`, [source.id,actor.id]);
+        ref.revision = updated.rows[0].revision;
+        await audit(c, actor, 'evidence.source.reviewed', 'evidence.part_sources', source.id, 'success',
+          { part_id: id, previous: 'pending', decision: 'accepted', language: lang });
+      }
     }
     await c.query(`INSERT INTO content.part_texts AS t(part_id,language,name,aliases,short_description,description,updated_by)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(part_id,language) DO UPDATE SET name=$3,aliases=$4,
@@ -142,6 +152,10 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
     await c.query('DELETE FROM content.text_sources WHERE part_id=$1 AND language=$2', [id,lang]);
     await c.query(`INSERT INTO content.text_sources(part_id,language,source_id,source_revision)
       SELECT $1,$2,* FROM unnest($3::uuid[],$4::bigint[])`, [id,lang,ids,d.sources.map(ref => ref.revision)]);
+    if (lang === 'uk') await c.query(`UPDATE content.part_texts SET translated_from=(SELECT revision FROM content.part_texts
+      WHERE part_id=$1 AND language='ru') WHERE part_id=$1 AND language='uk'`,[id]);
+    if (d.finish) await c.query(`UPDATE content.part_texts SET reviewed_by=$3,reviewed_at=clock_timestamp()
+      WHERE part_id=$1 AND language=$2`, [id,lang,actor.id]);
     const result = await readContent(c, id, key);
     await audit(c, actor, 'content.text.saved', 'content.part_texts', id, 'success',
       { language: lang, before: JSON.stringify(before ?? null), after: JSON.stringify(result.texts.find(t => t.language === lang)) });
@@ -151,11 +165,13 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
   write('post', '/texts/:language/review', async (c, req, _res, actor) => {
     const id = uuid.parse(req.params.id), lang = language.parse(req.params.language);
     const d = z.strictObject({ ...basis, revision }).parse(req.body), key = await lock(c, id, d);
-    const row = (await readContent(c, id, key)).texts.find(t => t.language === lang);
+    const state = await readContent(c, id, key);
+    const row = state.texts.find(t => t.language === lang);
     if (!row) fail(404, 'Текст не найден.');
     check(row.revision, d.revision);
     if (row.stale) fail(409, 'Источники изменились. Сверьте и сохраните текст заново.');
-    if (!row.name || !row.short_description || !row.sources.length) fail(400, 'Нужны название, краткое описание и проверенный источник.');
+    if (!row.name || !row.short_description || !row.sources.length ||
+        row.sources.some((ref: Reference) => state.sources.find(s => s.id===ref.id)?.decision !== 'accepted')) fail(400, 'Нужны название, краткое описание и проверенный источник.');
     await c.query(`UPDATE content.part_texts SET reviewed_by=$3,reviewed_at=clock_timestamp(),revision=revision+1
       WHERE part_id=$1 AND language=$2`, [id,lang,actor.id]);
     await audit(c, actor, 'content.text.reviewed', 'content.part_texts', id, 'success', { language: lang, revision: d.revision });
