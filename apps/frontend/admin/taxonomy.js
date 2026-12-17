@@ -1,0 +1,195 @@
+'use strict';
+
+function taxonomyFilters(data, params) {
+  return el('div', { class: 'fields tax-fields' },
+    catalogSelect('Тип запчасти', 'type_id', [['', 'Все типы'], ...data.types.map(t => [t.id, t.name])], params.get('type_id')),
+    catalogSelect('Категория и её подкатегории', 'category_id', [['', 'Все категории'], ...data.categories.map(c => [c.id, c.path])], params.get('category_id')),
+    catalogSelect('Заполнение', 'classification', [['', 'Все запчасти'], ['none', 'Без типа и категорий'],
+      ['no_type', 'Без типа'], ['no_categories', 'Без категорий']], params.get('classification')));
+}
+
+function taxonomyMatches(value, query) {
+  const text = value.toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word));
+}
+
+function taxonomySearch(label, onChange) {
+  return el('input', { type: 'search', placeholder: label, 'aria-label': label, onInput: e => onChange(e.target.value) });
+}
+
+async function taxonomyDirectory({ kind, id, params }) {
+  const data = await api('/api/taxonomy');
+  const categories = kind === 'categories', manage = has('catalog.manage');
+  const title = categories ? 'Категории' : 'Типы запчастей';
+  const add = categories ? 'Создать категорию' : 'Создать тип';
+  const listPath = catalogPath(kind);
+  if (id) {
+    if (!manage) throw new Error('Нет разрешения на редактирование каталога.');
+    const entry = data[kind].find(item => item.id === id);
+    if (!entry && id !== 'new') throw new Error('Запись не найдена.');
+    return section(entry ? 'Изменить · ' + (entry.path || entry.name) : add,
+      taxonomyEditor(kind, data, entry, params.get('parent_id'), null, catalogLink('Отмена', listPath)));
+  }
+  const results = el('div', { class: 'tax-list' });
+  const paths = new Map(data.categories.map(c => [c.id, c.path]));
+  function render(query) {
+    const items = data[kind].filter(item => taxonomyMatches(item.path || item.name, query));
+    results.replaceChildren(...items.map(item => {
+      const url = catalogPath(kind, item.id);
+      const filter = new URLSearchParams({ [categories ? 'category_id' : 'type_id']: item.id });
+      const name = query.trim() && categories ? item.path : item.name;
+      const label = el('div', { class: 'tax-label' },
+        categories && !query.trim() && item.depth ? el('span', { class: 'tax-branch', 'aria-hidden': 'true' }, '↳ ') : null,
+        manage ? catalogLink(name, url) : el('strong', {}, name),
+        item.description ? el('div', { class: 'muted' }, item.description) : null,
+        categories ? el('div', { class: 'help' }, 'Порядок: ', item.sort_order)
+          : el('div', { class: 'help' }, item.category_ids.length ? item.category_ids.map(key => paths.get(key)).join(' · ') : 'Без рекомендаций'));
+      if (categories && !query.trim()) label.style.paddingInlineStart = Math.min(item.depth, 8) * 0.9 + 'rem';
+      return el('div', { class: 'tax-row' }, label, el('div', { class: 'actions' },
+        catalogLink('Запчасти', catalogPath('parts', '', filter)),
+        manage && categories ? catalogLink('+ Подкатегория', catalogPath(kind, 'new', new URLSearchParams({ parent_id: item.id }))) : null,
+        manage ? catalogLink('Изменить', url) : null));
+    }));
+    if (!items.length) results.append(el('p', { class: 'muted' }, query ? 'Ничего не найдено.' : 'Справочник пока пуст.'));
+  }
+  render('');
+  return section(title, el('div', {}, el('p', { class: 'muted' }, categories
+    ? 'Перенос категории меняет путь всей ветки. Привязки запчастей сохраняются.'
+    : 'Тип определяет характеристики детали. Рекомендованные категории сотрудник выбирает при заполнении карточки.'),
+    taxonomySearch(categories ? 'Поиск по названию и пути' : 'Поиск по названию типа', render), results),
+    manage ? catalogLink(add, catalogPath(kind, 'new'), { class: 'catalog-action-link primary' }) : null);
+}
+
+// The same form is used on directory pages and inside a part card.
+function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
+  const categories = kind === 'categories';
+  const form = el('form', { class: 'tax-editor', onSubmit: event => {
+    event.preventDefault();
+    catalogSubmit(form, async hash => {
+      const values = formValues(form);
+      const body = { name: values.name, description: values.description,
+        ...(categories ? { parent_id: values.parent_id || null, sort_order: Number(values.sort_order) }
+          : { category_ids: new FormData(form).getAll('recommended') }),
+        ...(entry ? { revision: entry.revision } : {}) };
+      const result = await api('/api/taxonomy/' + kind + (entry ? '/' + entry.id : ''), { method: entry ? 'PUT' : 'POST', body });
+      if (location.hash !== hash) return;
+      if (onCreated) await onCreated(categories ? result.category : result.type);
+      else await catalogNavigate(catalogPath(kind), categories ? 'Категория сохранена.' : 'Тип сохранён.');
+    });
+  } });
+  const name = inputField('Название', 'name', entry?.name, { id: 'tax-name', required: true, maxLength: 200 });
+  const similar = el('div', { class: 'tax-similar', 'aria-live': 'polite' });
+  name.querySelector('input').addEventListener('input', event => {
+    const query = event.target.value.trim();
+    const found = query ? data[kind].filter(item => item.id !== entry?.id && taxonomyMatches(item.name, query)).slice(0, 6) : [];
+    similar.replaceChildren();
+    if (found.length) similar.append(el('strong', {}, 'Похожие записи'), ...found.map(item => el('div', {}, item.path || item.name)));
+  });
+  form.append(name, similar);
+  if (categories) {
+    const excluded = new Set(entry ? [entry.id] : []);
+    // The server returns the tree in depth-first order, parents before children.
+    const parents = data.categories.filter(c => {
+      if (excluded.has(c.parent_id)) excluded.add(c.id);
+      return !excluded.has(c.id);
+    });
+    form.append(el('div', { class: 'fields' },
+      catalogSelect('Родительская категория', 'parent_id', [['', 'Корневой уровень'], ...parents.map(c => [c.id, c.path])], entry?.parent_id || parent || ''),
+      inputField('Порядок среди соседних категорий', 'sort_order', entry?.sort_order ?? 0, { type: 'number', required: true, min: 0, max: 2147483647 })),
+      el('p', { class: 'help' }, 'Меньшие числа идут первыми. При одинаковом порядке категории сортируются по названию.'));
+  } else {
+    const choices = data.categories.map(c => el('label', { class: 'check' },
+      el('input', { type: 'checkbox', name: 'recommended', value: c.id, checked: entry?.category_ids.includes(c.id) || false }), c.path));
+    form.append(el('fieldset', {}, el('legend', {}, 'Рекомендуемые категории'),
+      choices.length ? taxonomySearch('Найти категорию', query => choices.forEach(choice => {
+        choice.hidden = !taxonomyMatches(choice.textContent, query);
+      })) : el('p', { class: 'muted' }, 'Категорий пока нет. Рекомендации можно добавить позже.'),
+      el('div', { class: 'checklist' }, choices),
+      el('p', { class: 'help' }, 'Изменения рекомендаций не меняют уже сохранённые карточки.')));
+  }
+  form.append(inputField('Описание', 'description', entry?.description, { tag: 'textarea', id: 'tax-description', maxLength: 2000 }),
+    el('div', { class: 'actions' }, el('button', { class: 'catalog-write primary', type: 'submit' },
+      onCreated ? 'Создать и выбрать' : 'Сохранить'), cancel));
+  return form;
+}
+
+async function taxonomyPartBlock(part) {
+  const endpoint = '/api/taxonomy/parts/' + part.id;
+  let [data, saved] = await Promise.all([api('/api/taxonomy'), api(endpoint)]);
+  const host = el('div', { class: 'tax-assignment' });
+  const block = section('Классификация запчасти', host);
+  let typeId = saved.type_id, primary = saved.primary_id;
+  const selected = new Set(saved.category_ids);
+  function render() {
+    const paths = new Map(data.categories.map(c => [c.id, c.path]));
+    const type = data.types.find(t => t.id === typeId);
+    if (!has('catalog.manage')) {
+      host.replaceChildren(el('p', {}, type?.name || 'Тип не выбран'),
+        ...[...selected].map(id => el('div', {}, paths.get(id), id === primary ? ' · Основная' : '')));
+      if (!selected.size) host.append('Категории не выбраны.');
+      return;
+    }
+    const choices = el('div'), recommendations = el('div'), quick = el('div');
+    const message = el('div', { class: 'help', role: 'status' });
+    const save = el('button', { type: 'button', class: 'catalog-write primary', onClick: () => catalogSubmit(save, async hash => {
+      const body = { type_id: typeId, category_ids: [...selected], primary_id: primary, revision: saved.revision, part_revision: part.revision };
+      host.inert = true;
+      try {
+        saved = await api(endpoint, { method: 'PUT', body });
+        delete host.dataset.dirty;
+        if (location.hash === hash) message.textContent = 'Классификация сохранена.';
+      } finally { host.inert = false; }
+    }) }, 'Сохранить классификацию');
+    function changed() { host.dataset.dirty = 'true'; message.textContent = 'Изменения классификации ещё не сохранены.'; }
+    function add(id) { selected.add(id); refresh(); changed(); }
+    function refresh() {
+      choices.replaceChildren(...[...selected].map(id => el('div', { class: 'tax-row' }, el('span', {}, paths.get(id)),
+        el('div', { class: 'actions' }, el('label', { class: 'check' }, el('input', {
+          type: 'checkbox', checked: id === primary, onChange: e => { primary = e.target.checked ? id : null; refresh(); changed(); },
+        }), 'Основная'), el('button', { type: 'button', onClick: () => {
+          selected.delete(id); if (primary === id) primary = null; refresh(); changed();
+        } }, 'Убрать')))));
+      if (!selected.size) choices.append(el('p', { class: 'muted' }, 'Категории не выбраны.'));
+      const suggested = data.types.find(t => t.id === typeId)?.category_ids.filter(id => !selected.has(id)) || [];
+      recommendations.replaceChildren();
+      if (suggested.length) recommendations.append(el('fieldset', {}, el('legend', {}, 'Рекомендуемые категории'),
+        el('div', { class: 'actions' }, suggested.map(id => el('button', { type: 'button', onClick: () => add(id) }, '+ ', paths.get(id))))));
+      filterOptions();
+    }
+    function create(kind) {
+      const cancel = el('button', { type: 'button', onClick: () => quick.replaceChildren() }, 'Отмена');
+      const editor = taxonomyEditor(kind, data, null, null, async row => {
+        data = await api('/api/taxonomy');
+        if (kind === 'types') typeId = row.id; else selected.add(row.id);
+        host.dataset.dirty = 'true';
+        render();
+        host.querySelector('[role=status]').textContent = 'Запись справочника создана. Сохраните классификацию для привязки к детали.';
+      }, cancel);
+      quick.replaceChildren(el('fieldset', {}, el('legend', {}, kind === 'types' ? 'Новый тип' : 'Новая категория'),
+        el('p', { class: 'muted' }, 'Запись справочника создаётся сразу. Привязка сохраняется отдельно.'), editor));
+      editor.querySelector('input').focus();
+    }
+    const typeField = catalogSelect('Тип запчасти', 'assignment_type', [['', 'Без типа'], ...data.types.map(t => [t.id, t.name])], typeId || '');
+    const typeSelect = typeField.querySelector('select');
+    if (data.types.length > 10) typeField.insertBefore(taxonomySearch('Поиск типа', query => {
+      for (const option of typeSelect.options) option.hidden = !!option.value && !option.selected && !taxonomyMatches(option.text, query);
+    }), typeSelect);
+    typeSelect.onchange = event => { typeId = event.target.value || null; refresh(); changed(); };
+    const categorySelect = el('select', { 'aria-label': 'Выбрать категорию', onChange: e => { if (e.target.value) add(e.target.value); } });
+    const search = taxonomySearch('Поиск категории по пути', () => filterOptions());
+    function filterOptions() {
+      const available = data.categories.filter(c => !selected.has(c.id) && taxonomyMatches(c.path, search.value));
+      categorySelect.replaceChildren(el('option', { value: '' }, available.length ? 'Добавить категорию…' : 'Нет подходящих категорий'),
+        ...available.map(c => el('option', { value: c.id }, c.path)));
+      categorySelect.disabled = !available.length;
+    }
+    host.replaceChildren(el('div', { class: 'tax-picker' }, typeField, el('button', { type: 'button', onClick: () => create('types') }, '+ Создать тип')),
+      el('h3', {}, 'Категории'), choices, recommendations,
+      el('div', { class: 'tax-picker' }, el('div', { class: 'field' }, search, categorySelect),
+        el('button', { type: 'button', onClick: () => create('categories') }, '+ Создать категорию')),
+      quick, el('div', { class: 'actions' }, save, message));
+    refresh();
+  }
+  render();
+  return block;
+}

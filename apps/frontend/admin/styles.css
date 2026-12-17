@@ -180,3 +180,23 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 @keyframes supplier-job-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.supplier-job-spinner{animation:none}}
 @media(max-width:500px){.supplier-job-status{padding:13px}.supplier-job-status .actions{align-items:stretch;flex-direction:column}.supplier-job-status .actions>button{white-space:normal}.supplier-job-counters{grid-template-columns:repeat(2,minmax(0,1fr))}.supplier-job-status h3{font-size:18px}.supplier-job-counter{min-width:0;overflow-wrap:anywhere}}
+.tax-fields,.tax-list,.tax-editor>.field,.tax-editor .checklist{margin-top:16px}
+.tax-fields .field,.tax-editor .field,.tax-editor fieldset,.tax-assignment fieldset,.tax-picker>*{min-width:0}
+.tax-row,.tax-picker{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.tax-row{border-bottom:1px solid #e5e9ed;padding:12px 0;overflow-wrap:anywhere}
+.tax-row:last-child{border-bottom:0}
+.tax-row .actions,.tax-assignment .actions{align-items:center;gap:14px}
+.tax-row .actions a{font-size:14px}
+.tax-row .actions .check{margin:0}
+.tax-label,.tax-row>span{min-width:0;flex:1 1 240px}
+.tax-label>a{font-weight:600}
+.tax-branch{color:#647684}
+.tax-similar:not(:empty){background:#f1f5f3;padding:12px;margin:12px 0;border-radius:7px;font-size:14px;overflow-wrap:anywhere}
+.tax-editor .check[hidden]{display:none}
+.tax-editor,.tax-assignment,.tax-assignment button{overflow-wrap:anywhere}
+.tax-picker{align-items:flex-end;margin:14px 0 20px}
+.tax-picker>.field{flex:1 1 260px;margin:0}
+.tax-picker>button{max-width:100%}
+.tax-assignment .help[role=status]{margin:0;color:#14644b}
+.catalog-area h2{overflow-wrap:anywhere;min-width:0}
+@media(max-width:500px){.tax-picker>.field{flex-basis:100%}.tax-row .actions{gap:10px}}

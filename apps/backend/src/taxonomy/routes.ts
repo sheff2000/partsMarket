@@ -1,0 +1,125 @@
+import type pg from 'pg';
+import { z } from 'zod';
+import type { Route, Fail, Audit } from '../catalog/routes.js';
+
+const uuid = z.uuid();
+const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
+const ids = z.array(uuid).refine(values => new Set(values.map(v => v.toLowerCase())).size === values.length);
+const entry = {
+  name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).default(''),
+};
+const category = z.strictObject({
+  ...entry, parent_id: uuid.nullable(), sort_order: z.int().min(0).max(2147483647).default(0),
+});
+const partType = z.strictObject({ ...entry, category_ids: ids });
+const assignment = z.strictObject({
+  revision: z.union([z.literal('0'), revision]), part_revision: revision,
+  type_id: uuid.nullable(), category_ids: ids, primary_id: uuid.nullable(),
+}).refine(d => !d.primary_id || d.category_ids.includes(d.primary_id));
+
+async function classification(c: pg.PoolClient, id: string) {
+  return (await c.query(`SELECT p.revision AS part_revision, coalesce(a.revision,0) AS revision, a.type_id,
+    ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=p.id ORDER BY category_id) AS category_ids,
+    (SELECT category_id FROM taxonomy.part_categories WHERE part_id=p.id AND is_primary) AS primary_id
+    FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id WHERE p.id=$1`, [id])).rows[0];
+}
+
+export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
+  const check = (actual: string, expected: string) => {
+    if (actual !== expected) fail(409, 'Данные изменились. Загрузите актуальную версию перед сохранением.');
+  };
+  function write(method: 'post' | 'put', path: string, action: Parameters<Route>[3]) {
+    route(method, '/api/taxonomy' + path, 'catalog.manage', async (c, req, res, actor) => {
+      if (!actor.permissions.includes('catalog.read')) fail(403);
+      try { return await action(c, req, res, actor); }
+      catch (error) {
+        const { code, constraint } = error as pg.DatabaseError;
+        if (constraint === 'categories_acyclic') fail(400, 'Категорию нельзя перенести в собственную ветвь.');
+        if (constraint === 'categories_sibling_name_unique') fail(409, 'На этом уровне уже есть категория с таким названием.');
+        if (constraint === 'part_types_name_unique') fail(409, 'Тип с таким названием уже есть.');
+        if (code === '23503') fail(400, 'Выбранная запись справочника не найдена.');
+        throw error;
+      }
+    });
+  }
+
+  route('get', '/api/taxonomy', 'catalog.read', async c => {
+    const categories = (await c.query(`WITH RECURSIVE tree AS (
+      SELECT c.*, c.name AS path, 0 AS depth FROM taxonomy.categories c WHERE parent_id IS NULL
+      UNION ALL
+      SELECT c.*, t.path || ' / ' || c.name, t.depth+1 FROM taxonomy.categories c JOIN tree t ON t.id=c.parent_id
+    ) SEARCH DEPTH FIRST BY sort_order, name, id SET ordering
+    SELECT id,parent_id,name,description,sort_order,path,depth,revision FROM tree ORDER BY ordering`)).rows;
+    const types = (await c.query(`SELECT id,name,description,revision,
+      ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids
+      FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
+    return { categories, types };
+  });
+
+  for (const method of ['post', 'put'] as const) {
+    const edit = method === 'put';
+    write(method, edit ? '/categories/:id' : '/categories', async (c, req, _res, actor) => {
+      const d = (edit ? category.extend({ revision }) : category).parse(req.body);
+      const id = edit ? uuid.parse(req.params.id) : null;
+      await c.query('SELECT pg_advisory_xact_lock(742001,8)');
+      const before = id ? (await c.query('SELECT * FROM taxonomy.categories WHERE id=$1 FOR UPDATE', [id])).rows[0] : null;
+      if (id && !before) fail(404, 'Категория не найдена.');
+      if (edit) check(before.revision, req.body.revision);
+      const values = [d.name, d.description, d.parent_id, d.sort_order];
+      const row = (await c.query(edit
+        ? 'UPDATE taxonomy.categories SET name=$1,description=$2,parent_id=$3,sort_order=$4 WHERE id=$5 RETURNING *'
+        : 'INSERT INTO taxonomy.categories(name,description,parent_id,sort_order,created_by) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        [...values, id ?? actor.id])).rows[0];
+      await audit(c, actor, edit ? 'taxonomy.category.updated' : 'taxonomy.category.created', 'taxonomy.categories', row.id,
+        'success', { before: JSON.stringify(before), after: JSON.stringify(row) });
+      return { category: row };
+    });
+
+    write(method, edit ? '/types/:id' : '/types', async (c, req, _res, actor) => {
+      const d = (edit ? partType.extend({ revision }) : partType).parse(req.body);
+      const id = edit ? uuid.parse(req.params.id) : null;
+      const before = id ? (await c.query(`SELECT * FROM taxonomy.part_types WHERE id=$1 FOR UPDATE`, [id])).rows[0] : null;
+      if (id && !before) fail(404, 'Тип не найден.');
+      if (edit) check(before.revision, req.body.revision);
+      if (id) before.category_ids = (await c.query('SELECT category_id FROM taxonomy.type_categories WHERE type_id=$1', [id])).rows.map(r => r.category_id);
+      const row = (await c.query(edit
+        ? 'UPDATE taxonomy.part_types SET name=$1,description=$2 WHERE id=$3 RETURNING *'
+        : 'INSERT INTO taxonomy.part_types(name,description,created_by) VALUES($1,$2,$3) RETURNING *',
+        [d.name, d.description, id ?? actor.id])).rows[0];
+      if (id) await c.query('DELETE FROM taxonomy.type_categories WHERE type_id=$1', [id]);
+      await c.query('INSERT INTO taxonomy.type_categories(type_id,category_id) SELECT $1,unnest($2::uuid[])', [row.id, d.category_ids]);
+      row.category_ids = d.category_ids;
+      await audit(c, actor, edit ? 'taxonomy.type.updated' : 'taxonomy.type.created', 'taxonomy.part_types', row.id,
+        'success', { before: JSON.stringify(before), after: JSON.stringify(row) });
+      return { type: row };
+    });
+  }
+
+  route('get', '/api/taxonomy/parts/:id', 'catalog.read', async (c, req) =>
+    await classification(c, uuid.parse(req.params.id)) ?? fail(404, 'Запчасть не найдена.'));
+
+  write('put', '/parts/:id', async (c, req, _res, actor) => {
+    const id = uuid.parse(req.params.id), d = assignment.parse(req.body);
+    // Lock even on first save, when the classification has no row yet.
+    await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE', [id]);
+    const before = await classification(c, id);
+    if (!before) fail(404, 'Запчасть не найдена.');
+    check(before.part_revision, d.part_revision);
+    check(before.revision, d.revision);
+    await c.query(`INSERT INTO taxonomy.part_type_assignments AS a(part_id,type_id,created_by) VALUES($1,$2,$3)
+      ON CONFLICT(part_id) DO UPDATE SET type_id=EXCLUDED.type_id,revision=a.revision+1,
+        created_by=CASE WHEN a.type_id IS DISTINCT FROM EXCLUDED.type_id THEN EXCLUDED.created_by ELSE a.created_by END,
+        created_at=CASE WHEN a.type_id IS DISTINCT FROM EXCLUDED.type_id THEN EXCLUDED.created_at ELSE a.created_at END`,
+      [id, d.type_id, actor.id]);
+    await c.query('DELETE FROM taxonomy.part_categories WHERE part_id=$1 AND NOT (category_id=ANY($2::uuid[]))', [id, d.category_ids]);
+    await c.query('UPDATE taxonomy.part_categories SET is_primary=false WHERE part_id=$1 AND is_primary', [id]);
+    await c.query(`INSERT INTO taxonomy.part_categories(part_id,category_id,created_by)
+      SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING`, [id, d.category_ids, actor.id]);
+    if (d.primary_id) await c.query('UPDATE taxonomy.part_categories SET is_primary=true WHERE part_id=$1 AND category_id=$2', [id, d.primary_id]);
+    const after = await classification(c, id);
+    await audit(c, actor, 'taxonomy.part.updated', 'taxonomy.part_type_assignments', id, 'success',
+      { before: JSON.stringify(before), after: JSON.stringify(after) });
+    return after;
+  });
+}

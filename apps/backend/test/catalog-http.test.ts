@@ -434,4 +434,109 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await db.query('DROP FUNCTION public.reject_catalog_audit()');
     }
   });
+
+  const tax = '/api/taxonomy';
+  async function category(name: string, parent_id: string | null = null, sort_order = 0) {
+    return ok(await owner.request(tax + '/categories', 'POST', { name, parent_id, sort_order })).category;
+  }
+  function move(row: Json, parent_id: string | null, sort_order = 0, name = row.name) {
+    return owner.request(tax + '/categories/' + row.id, 'PUT', { name, parent_id, sort_order, revision: row.revision });
+  }
+  const classify = (p: Json, revision: string, type_id: string | null, category_ids: string[], primary_id: string | null = null) =>
+    owner.request(tax + '/parts/' + p.id, 'PUT', { part_revision: p.revision, revision, type_id, category_ids, primary_id });
+
+  it('guards taxonomy reads and writes and checks CSRF', async () => {
+    status(await new Browser().request(tax), 401);
+    const reader = (await employee(['admin.access', 'catalog.read'])).browser;
+    const noRead = (await employee(['admin.access', 'catalog.manage'])).browser;
+    status(await noRead.request(tax), 403);
+    status(await noRead.request(tax + '/types', 'POST', {}), 403);
+    status(await reader.request(tax), 200);
+    status(await reader.request(tax + '/categories', 'POST', {}), 403);
+    status(await reader.request(tax + '/parts/' + randomUUID(), 'PUT', {}), 403);
+    status(await owner.request(tax + '/categories', 'POST', {}, { csrf: false }), 403);
+  });
+
+  it('orders siblings, moves a whole branch, rejects cycles, duplicate siblings and stale updates', async () => {
+    const a = await category('Root A'), b = await category('Root B');
+    const x = await category('Same', a.id, 10), y = await category('First', a.id, 1);
+    const leaf = await category('Leaf', x.id);
+    await category('Same', b.id);
+    for (const [name, parent_id] of [[' root a ', null], [' SAME ', a.id]]) {
+      status(await owner.request(tax + '/categories', 'POST', { name, parent_id }), 409);
+    }
+    status(await move(a, a.id), 400);
+    status(await move(a, leaf.id), 400);
+    status(await move(x, b.id), 409);
+    status(await move(x, randomUUID()), 400);
+    const tree = async () => ok(await owner.request(tax)).categories as Json[];
+    assert.deepEqual((await tree()).filter(c => c.parent_id === a.id).map(c => c.id), [y.id, x.id]);
+    const first = ok(await move(x, a.id, 0)).category;
+    assert.deepEqual((await tree()).filter(c => c.parent_id === a.id).map(c => c.id), [x.id, y.id]);
+    const changed = ok(await move(first, b.id, 5, 'Moved')).category;
+    assert.equal(changed.id, x.id);
+    status(await move(first, null), 409);
+    assert.equal((await tree()).find(c => c.id === leaf.id)?.path, 'Root B / Moved / Leaf');
+    await assert.rejects(db.query('UPDATE taxonomy.categories SET parent_id=$2 WHERE id=$1', [b.id, leaf.id]), { code: '23514' });
+    assert.equal(ok(await move(changed, null)).category.parent_id, null);
+  });
+
+  it('prevents concurrent opposite moves from forming a cycle', async () => {
+    const a = await category('Race A'), b = await category('Race B');
+    const result = await Promise.all([move(a, b.id), move(b, a.id)]);
+    assert.deepEqual(result.map(r => r.status).sort(), [200, 400]);
+    assert.equal(ok(await owner.request(tax)).categories.filter((c: Json) => [a.id,b.id].includes(c.id)).length, 2);
+  });
+
+  it('keeps recommendations independent, filters a branch once and preserves part and assignment identities', async () => {
+    const p = await part(), root = await category('Engine'), other = await category('Service');
+    const x = await category('Oil filters', root.id), y = await category('Filters', root.id);
+    const body = { name: 'Oil filter', category_ids: [x.id, y.id] };
+    const type = ok(await owner.request(tax + '/types', 'POST', body)).type;
+    status(await owner.request(tax + '/types', 'POST', { ...body, name: ' oil FILTER ' }), 409);
+    const read = async () => ok(await owner.request(tax + '/parts/' + p.id));
+    assert.equal((await read()).revision, '0');
+    const assigned = ok(await classify(p, '0', type.id, [x.id,y.id], x.id));
+    assert.equal(assigned.primary_id, x.id);
+    assert.equal((await detail(p.id)).revision, p.revision);
+    const query = { category_id: root.id, type_id: type.id };
+    assert.equal((await list(query)).total, 1);
+    assert.equal((await list(query)).parts[0].category_count, 2);
+    const update = { name: 'Updated type', category_ids: [other.id], revision: type.revision };
+    ok(await owner.request(tax + '/types/' + type.id, 'PUT', update));
+    status(await owner.request(tax + '/types/' + type.id, 'PUT', update), 409);
+    assert.deepEqual((await read()), assigned);
+    assert.equal((await list({ category_id: other.id })).total, 0);
+    ok(await move(x, other.id));
+    assert.equal((await list({ category_id: other.id })).total, 1);
+    assert.equal((await read()).primary_id, x.id);
+    assert.deepEqual(ok(await owner.request(tax)).types.find((t: Json) => t.id === type.id).category_ids, [other.id]);
+    const swapped = ok(await classify(p, assigned.revision, null, [x.id,y.id], y.id));
+    assert.equal(swapped.primary_id, y.id);
+    assert.equal((await list({ brand_id: p.brand_id, classification: 'no_type' })).total, 1);
+    assert.equal((await list({ brand_id: p.brand_id, classification: 'none' })).total, 0);
+    const typed = ok(await classify(p, swapped.revision, type.id, []));
+    assert.equal((await list({ type_id: type.id, classification: 'no_categories' })).total, 1);
+    ok(await classify(p, typed.revision, null, []));
+    assert.equal((await list({ brand_id: p.brand_id, classification: 'none' })).total, 1);
+    status(await classify(p, '0', null, []), 409);
+    assert.equal((await db.query("SELECT * FROM staff.audit_events WHERE resource_id=$1 AND event_code='taxonomy.part.updated'", [p.id])).rowCount, 4);
+  });
+
+  it('rolls back invalid assignments and protects the first simultaneous edit and a changed part', async () => {
+    const p = await part(), x = await category('Concurrent category'), y = await category('Other category');
+    const both = await Promise.all([classify(p, '0', null, [x.id], x.id), classify(p, '0', null, [y.id], y.id)]);
+    assert.deepEqual(both.map(r => r.status).sort(), [200,409]);
+    const result = both.find(r => r.status === 200)!.data;
+    status(await classify(p, result.revision, null, [x.id,x.id]), 400);
+    status(await classify(p, result.revision, null, [x.id], y.id), 400);
+    status(await classify(p, result.revision, randomUUID(), []), 400);
+    status(await classify(p, result.revision, null, [randomUUID()]), 400);
+    assert.deepEqual(ok(await owner.request(tax + '/parts/' + p.id)), result);
+    await assert.rejects(db.query('DELETE FROM taxonomy.categories WHERE id=$1', [result.primary_id]), { code: '23503' });
+    await assert.rejects(db.query('INSERT INTO taxonomy.part_categories(part_id,category_id,created_by,is_primary) VALUES($1,$2,$3,true)',
+      [p.id, result.primary_id === x.id ? y.id : x.id, ownerId]), { code: '23505' });
+    await save(p, { number: 'CHANGED' });
+    status(await classify(p, result.revision, null, []), 409);
+  });
 });

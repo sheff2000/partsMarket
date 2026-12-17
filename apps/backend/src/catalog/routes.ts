@@ -6,9 +6,9 @@ import { partLinkSummaries } from '../suppliers/link-summary.js';
 
 type Actor = { id: string; sessionId: string; permissions: string[]; login: string; display_name: string; superAdmin: boolean };
 type Action = (c: pg.PoolClient, req: Request, res: Response, actor: Actor) => Promise<unknown>;
-type Route = (method: 'get' | 'post' | 'put' | 'delete', path: string, permission: string, action: Action) => void;
-type Fail = (status: number, message?: string) => never;
-type Audit = (c: pg.PoolClient, actor: Actor, event: string, resource: string, id: string,
+export type Route = (method: 'get' | 'post' | 'put' | 'delete', path: string, permission: string, action: Action) => void;
+export type Fail = (status: number, message?: string) => never;
+export type Audit = (c: pg.PoolClient, actor: Actor, event: string, resource: string, id: string,
   outcome?: string, details?: Record<string, string>) => Promise<void>;
 const uuid = z.uuid();
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => BigInt(v) <= 9223372036854775807n);
@@ -93,10 +93,22 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
 
   route('get', '/api/catalog/parts', 'catalog.read', async (c, req, _res, actor) => {
     const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
+      type_id: uuid.optional(), category_id: uuid.optional(),
+      classification: z.enum(['none','no_type','no_categories']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
     if (q.brand_id) conditions.push(`p.brand_id=${bind(q.brand_id)}`);
+    if (q.type_id) conditions.push(`EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id=${bind(q.type_id)})`);
+    if (q.category_id) conditions.push(`p.id IN (
+      WITH RECURSIVE branch AS (
+        SELECT id FROM taxonomy.categories WHERE id=${bind(q.category_id)}
+        UNION ALL SELECT c.id FROM taxonomy.categories c JOIN branch b ON b.id=c.parent_id
+      ) SELECT pc.part_id FROM taxonomy.part_categories pc JOIN branch b ON b.id=pc.category_id)`);
+    if (q.classification === 'none' || q.classification === 'no_type')
+      conditions.push('NOT EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id IS NOT NULL)');
+    if (q.classification === 'none' || q.classification === 'no_categories')
+      conditions.push('NOT EXISTS(SELECT FROM taxonomy.part_categories pc WHERE pc.part_id=p.id)');
     for (const fragment of q.name.trim().split(/\s+/).filter(Boolean)) conditions.push(`strpos(lower(p.name),lower(${bind(fragment)}))>0`);
     if (q.number) {
       const placeholder = bind(q.number);
@@ -107,7 +119,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const total = (await c.query(`SELECT count(*)::int AS total FROM catalog.parts p ${where}`, params)).rows[0].total;
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
-      p.revision,p.updated_at,b.name AS brand_name,n.number AS primary_number
+      p.revision,p.updated_at,b.name AS brand_name,n.number AS primary_number,
+      (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
+      (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${where}
       ORDER BY p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
