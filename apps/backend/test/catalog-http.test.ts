@@ -631,11 +631,40 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const changed = ok(await owner.request(path + '/sources/' + source.id, 'PUT', edit));
     assert.equal(changed.sources[0].decision, 'pending');
     assert.deepEqual(changed.texts.map((t: Json) => t.status), ['draft','stale']);
+    assert.deepEqual((await list({ brand_id: p.brand_id })).parts[0].text_states, { ru: 'draft', uk: 'stale' });
     status(await owner.request(path + '/sources/' + source.id, 'PUT', edit), 409);
     status(await owner.request(uk + '/review', 'POST', { ...basis(p), revision: approved.revision }), 409);
     status(await owner.request(uk, 'PUT', { ...translation(p,[source]), revision: approved.revision }), 409);
     assert.equal((await detail(p.id)).revision, p.revision);
     assert.equal((await db.query("SELECT id FROM staff.audit_events WHERE event_code='content.text.reviewed' AND resource_id=$1", [p.id])).rowCount, 1);
+  });
+
+  it('resumes personal drafts by part ID and language after a rename, independently of other editors', async () => {
+    const p = await part(), path = contentPath(p), source = await confirmed(p);
+    const other = (await employee(['admin.access','catalog.read','catalog.manage'])).browser;
+    ok(await owner.request(path + '/texts/uk', 'PUT', translation(p,[source])));
+    const renamed = await save(p, { name: 'Новое рабочее название' });
+    const mine = { progress:'mine', brand_id:p.brand_id };
+    assert.equal((await list(mine)).total, 1);
+    const recent = (await list()).recent_drafts;
+    assert.ok(recent.length <= 3);
+    assert.equal(recent[0].id, p.id);
+    assert.equal(recent[0].language, 'uk');
+    assert.equal(recent[0].name, 'Фільтр');
+    assert.equal(recent[0].primary_number, renamed.numbers.find((n: Json) => n.is_primary).number);
+    assert.deepEqual(ok(await other.request('/api/catalog/parts')).recent_drafts, []);
+    assert.equal(ok(await other.request('/api/catalog/parts?progress=mine')).total, 0);
+    ok(await other.request(path + '/texts/uk', 'PUT', { ...translation(renamed,[source]), revision:'1' }));
+    assert.equal((await list(mine)).total, 0);
+    assert.equal(ok(await other.request('/api/catalog/parts?progress=mine')).total, 1);
+    assert.equal((await list({ ...mine,progress:'draft' })).total, 1);
+    ok(await other.request(path + '/texts/uk', 'PUT', { ...translation(renamed,[source]), revision:'2', finish:true }));
+    assert.deepEqual(ok(await other.request('/api/catalog/parts')).recent_drafts, []);
+    assert.equal((await list({ ...mine,progress:'draft' })).total, 0);
+    const partial = (await list({ ...mine,progress:'working' })).parts[0];
+    assert.deepEqual(partial.text_states, { uk:'ready' });
+    assert.equal(partial.has_draft, false);
+    assert.equal(partial.state, 'done');
   });
 
   it('blocks cross-part evidence, stale identity, concurrent draft overwrite and forged review', async () => {
@@ -752,12 +781,14 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     }));
     assert.equal(review.texts[0].status,'reviewed');
     assert.equal(review.sources[0].decision,'accepted');
+    assert.equal((await list({brand_id:a.brand_id,progress:'draft'})).total,0);
     const request={...basis(a),settings_revision:current.revision,block:'translation',input_revision:review.texts[0].revision,target_revision:'0'};
     ok(await owner.request(path,'POST',request));
     await waitForQueue();
     const translated=ok(await owner.request(contentPath(a)));
     assert.equal(translated.texts.length,2);
     assert.equal(translated.texts[1].status,'draft');
+    assert.deepEqual((await list({brand_id:a.brand_id,progress:'mine'})).parts[0].text_states,{ru:'ready',uk:'draft'});
     assert.equal(researchRequests.at(-1)?.tools,undefined);
     assert.equal(JSON.parse(researchRequests.at(-1)?.input).name,'Масляный фильтр');
     status(await owner.request(path,'POST',request),409);

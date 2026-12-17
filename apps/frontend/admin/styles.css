@@ -262,5 +262,14 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .research-settings .fields>*{min-width:0}
 @media(max-width:1100px){.pm-workspace{grid-template-columns:minmax(0,1fr)}.pm-save{position:static}}
 @media(max-width:550px){.pm-tabs button,.pm-views a{padding:6px 8px}.pm-catalog .panel{padding:12px}.pm-sources{padding:12px}.pm-ai-tools .actions,.pm-save .actions{display:grid;width:100%}.pm-catalog td,.pm-catalog th{font-size:12px}.pm-workspace .pm-views{display:grid}.pm-batch{position:static}}
-.pm-progress .pm-state+.pm-state{margin:3px 0 0 4px}
+.pm-states{display:flex;gap:5px;flex-wrap:wrap}
+.pm-states a{text-underline-offset:3px}
+.pm-recent:empty{display:none}
+.pm-recent .toolbar{margin-bottom:10px;font-size:14px}
+.pm-resume{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
+.pm-resume-link{display:grid;gap:3px;min-width:0;background:white;border:1px solid #ccded8;border-left:4px solid #287b64;border-radius:8px;padding:12px 16px;color:#203c39;text-decoration:none}
+.pm-resume-link:hover,.pm-resume-link:focus-visible{border-color:#287b64;background:#f7fcfa}
+.pm-resume-link strong{color:#125e47;overflow-wrap:anywhere}
+.pm-resume-link span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px}
+.pm-resume-link small{color:#526772}
 .pm-list-status{white-space:normal}

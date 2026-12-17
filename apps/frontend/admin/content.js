@@ -4,7 +4,7 @@ const partLanguages = { ru: 'Русский', uk: 'Українська' };
 function sourceLink(source) {
   return el('a', { href: source.url, target: '_blank', rel: 'noopener noreferrer' }, source.source_name, ' ↗');
 }
-async function partContentBlock(part, actions) {
+async function partContentBlock(part, actions, requestedLanguage) {
   const endpoint = '/api/content/parts/' + part.id;
   const basis = { part_revision: part.revision, brand_revision: part.brand_revision };
   const manage = has('catalog.manage');
@@ -12,7 +12,10 @@ async function partContentBlock(part, actions) {
   const host = el('div', { class: 'part-content' });
   const status = el('p', { role:'status',class:'pm-feedback' });
   const byLanguage = key => data.texts.find(t => t.language === key);
-  let lang = !byLanguage('ru') && byLanguage('uk') ? 'uk' : 'ru';
+  const pending = data.texts.filter(t => partLanguages[t.language] && t.status !== 'reviewed')
+    .sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  let lang = Object.hasOwn(partLanguages,requestedLanguage) ? requestedLanguage
+    : pending[0]?.language || (byLanguage('ru') || !byLanguage('uk') ? 'ru' : 'uk');
   const button = (label, onClick, extra = {}) => el('button',{ type:'button', onClick, ...extra },label);
   function mark(event) { event.currentTarget.dataset.dirty = 'true'; }
   const dirty = () => !!host.querySelector('[data-dirty]');
@@ -38,6 +41,11 @@ async function partContentBlock(part, actions) {
     return form;
   }
   function render(suggestion) {
+    if (host.isConnected && catalogLocation().id === part.id) {
+      const params = catalogLocation().params;
+      params.set('lang',lang);
+      history.replaceState(null,'',catalogPath('parts',part.id,params));
+    }
     const row = byLanguage(lang);
     const value = suggestion || row || {};
     const choices = new Map();

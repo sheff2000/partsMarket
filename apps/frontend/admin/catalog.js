@@ -131,7 +131,7 @@ async function catalogPage() {
   else if (route.id === 'new') {
     if (!has('catalog.manage')) throw new Error('Нет разрешения на создание запчастей.');
     area.append(heading('Новая запчасть', 'Выберите бренд, укажите название и номер. Варианты записи можно добавить сразу.'), await catalogPartEditor());
-  } else if (route.id) area.append(await catalogPartPage(route.id));
+  } else if (route.id) area.append(await catalogPartPage(route.id, route.params.get('lang')));
   else area.append(await catalogPartsPage(route.params));
   return area;
 }
@@ -153,7 +153,7 @@ async function catalogPartsPage(rawParams) {
     catalogSelect('Сравнение артикула', 'number_mode', [['strict', 'Точный номер или вариант записи'], ['candidate', 'Упрощённый поиск']], params.get('number_mode') || 'strict')),
     picker, taxonomyFilters(taxonomy, params), el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
-  const sections = { '': 'Все', working: 'В работе', running: 'В очереди', review: 'Проверить ИИ', draft: 'Черновики',
+  const sections = { '': 'Все', working: 'В работе', mine:'Мои черновики', draft:'Черновики', running: 'В очереди', review: 'Проверить ИИ',
     stale: 'Пересмотреть', failed: 'Ошибки', ready: 'Готово', empty: 'Не начато', done: 'Есть данные' };
   const current = params.get('progress') || '';
   const nav = el('div', { class: 'pm-views' }, Object.entries(sections).map(([state,label]) => {
@@ -187,24 +187,51 @@ async function catalogPartsPage(rawParams) {
   }
   if (manage) batch.append(count, launch('Подготовить описания','text'), launch('Предложить категории','classification'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
+  function openPart(p, label, lang, className = '') {
+    return catalogLink(label, catalogPath('parts', p.id, lang ? new URLSearchParams({ lang }) : null), {
+      class: className, onClick: () => {
+        try { sessionStorage.setItem('catalog-back', JSON.stringify({ hash:location.hash, top:window.scrollY, id:p.id })); }
+        catch { /* Navigation also works without browser storage. */ }
+      },
+    });
+  }
+  const recent = el('div', { class:'pm-recent' });
+  function renderRecent(drafts) {
+    recent.replaceChildren();
+    if (!drafts?.length) return;
+    recent.append(el('div',{class:'toolbar'},el('h2',{},'Продолжить работу'),
+      catalogLink('Мои черновики →','#catalog?progress=mine')),
+      el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
+        el('strong',{},d.brand_name,' · ',d.primary_number),
+        el('span',{title:d.name},d.name),
+        el('small',{},'Черновик · ',partLanguages[d.language],' · ',date(d.updated_at)),
+      ],d.language,'pm-resume-link'))));
+  }
+  renderRecent(data.recent_drafts);
+  function languageLink(p, lang, label) {
+    const state = p.text_states?.[lang];
+    if (!state) return null;
+    const caption = { draft:'Черновик', stale:'Сверить', ready:'Готово' }[state];
+    return openPart(p, caption+' · '+label,lang,'pm-state '+state);
+  }
   const progress = p => el('div', { class: 'pm-progress', id:'progress-'+p.id },
-    el('span', { class:'pm-state ' + p.state }, p.state==='draft'?'Черновик':sections[p.state]),
-    p.has_draft && p.state!=='draft'?el('span',{class:'pm-state draft'},'Черновик'):null,
-    el('div', { class:'help' }, p.ru_ready ? 'RU ✓' : 'RU —', '  ·  ', p.uk_ready ? 'UA ✓' : 'UA —', '  ·  Источников: ', p.source_count),
+    el('div',{class:'pm-states'},
+      !['draft','stale','ready'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
+        ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
+      languageLink(p,'ru','RU'),languageLink(p,'uk','UA')),
+    el('div', { class:'help' }, 'Источников: ', p.source_count),
     p.last_at ? el('div', { class:'help' }, date(p.last_at)) : null);
   const rows = data.parts.map(p => [
     ...(manage ? [el('input', { type:'checkbox',class:'pm-select',value:p.id,'aria-label':'Выбрать ' + p.name,
       onChange: e => { if (e.target.checked) chosen.add(p.id); else chosen.delete(p.id); sync(); } })] : []),
-    el('div', {}, catalogLink(p.name, catalogPath('parts', p.id), { onClick: () => {
-      sessionStorage.setItem('catalog-back', JSON.stringify({ hash:location.hash, top:window.scrollY, id:p.id }));
-    } }), el('div', { class: 'muted' }, p.type_name || 'Без типа', ' · Категорий: ', p.category_count)),
+    el('div', {}, openPart(p,p.name), el('div', { class: 'muted' }, p.type_name || 'Без типа', ' · Категорий: ', p.category_count)),
     el('div', {}, p.brand_name, el('div', { class:'catalog-number' }, p.primary_number)), progress(p),
     ...(canReadLinks ? [el('div', {}, badge(p.link_count ? 'Есть связи' : 'Нет связей', Boolean(p.link_count)),
       p.link_count ? el('div', { class:'muted' }, 'Строк: ',p.link_count,' · прайсов: ',p.linked_sources_count) : null)] : []),
   ]);
   list.append(table([...(manage ? [all] : []),'Запчасть','Бренд / артикул','Наполнение',...(canReadLinks ? ['Связи с прайсами'] : [])],rows));
   sync();
-  const view = el('div', { class:'pm-catalog' },
+  const view = el('div', { class:'pm-catalog' },recent,
     el('details', { class:'pm-filters',open:filterKeys.some(k => k !== 'progress' && params.get(k)) },
       el('summary', {}, 'Поиск и фильтры'),filters),
     section('Запчасти · ' + data.total, el('div', {},nav,batch,status,list,catalogPager(data,params,'parts')),
@@ -222,6 +249,7 @@ async function catalogPartsPage(rawParams) {
       try {
         const changed = await api('/api/catalog/parts?' + query);
         if (!view.isConnected) return;
+        renderRecent(changed.recent_drafts);
         for (const p of changed.parts) document.getElementById('progress-'+p.id)?.replaceWith(progress(p));
         if (changed.parts.length !== data.parts.length || changed.parts.some((p,i) => p.id!==data.parts[i]?.id)) {
           if (!chosen.size && !view.querySelector('.pm-filters').open) return renderPage();
@@ -293,7 +321,7 @@ async function catalogPartEditor(part = null) {
       catalogLink('К списку запчастей', '#catalog')));
   return section(part ? 'Данные запчасти' : 'Создать запчасть', form);
 }
-async function catalogPartPage(id) {
+async function catalogPartPage(id, language) {
   const part = (await api(`/api/catalog/parts/${encodeURIComponent(id)}`)).part;
   const primary = (part.numbers || []).find(number => number.id === part.primary_number_id);
   const area = el('div', {}, el('div', { class: 'catalog-breadcrumbs' }, catalogLink('← К запчастям', catalogReturn()?.id === part.id ? catalogReturn().hash : '#catalog'), catalogLink(part.brand_name, catalogPath('brands', part.brand_id))),
@@ -301,7 +329,7 @@ async function catalogPartPage(id) {
     el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
       el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
   const linkOverview = el('div'), actions = {};
-  const [content, taxonomy, base] = await Promise.all([partContentBlock(part, actions), taxonomyPartBlock(part, actions),
+  const [content, taxonomy, base] = await Promise.all([partContentBlock(part, actions, language), taxonomyPartBlock(part, actions),
     has('catalog.manage') ? catalogPartEditor(part) : section('Номера запчасти', table(['Номер', 'Роль'], part.numbers.map(n =>
       [n.number, n.is_primary ? 'Основной' : 'Вариант записи'])))]);
   const panels = { content, taxonomy, base };
