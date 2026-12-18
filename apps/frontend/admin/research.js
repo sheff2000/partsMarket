@@ -187,12 +187,9 @@ async function researchPanel(part,actions) {
       if (usable && run.block==='text' && partLanguages[run.language]) info.append(button('Взять этот вариант в редактор',
         ()=>actions.text(run.language,{...result,urls:result.sources.map(s=>s.url)})));
     } else {
-      function proposal(kind,names) {
-        return el('div',{class:'tax-row'},el('strong',{},names.join(' / ')),usable?button(kind==='types'?'Выбрать тип':'Выбрать путь',
-          ()=>{actions.show('taxonomy');actions.classification(kind,names);}):null);
-      }
-      if (result.part_type) info.append(proposal('types',[result.part_type]));
-      for (const names of result.category_paths) info.append(proposal('categories',names));
+      if (result.part_type) info.append(el('strong',{},result.part_type));
+      for (const names of result.category_paths) info.append(el('div',{},names.join(' / ')));
+      if (usable) info.append(button('Проверить тип и рубрики',()=>actions.classification(run)));
     }
     if (run.block!=='specifications') for (const source of result.sources||[]) info.append(el('div',{class:'research-source'},sourceLink(source),el('div',{},source.findings)));
     if (usable && !run.seen_at && !['translation','media'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
@@ -267,7 +264,7 @@ async function researchPanel(part,actions) {
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
       feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
-        lastTax?button('Предложение по категориям',()=>show(lastTax)):null));
+        lastTax?button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(lastTax)):null));
     historyHost.replaceChildren(...(data.runs.length?[history]:[]));
     if (running.length) timer=setTimeout(()=>{if(host.isConnected)update();},3000);
   }

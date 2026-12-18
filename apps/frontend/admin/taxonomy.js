@@ -164,24 +164,19 @@ async function taxonomyPartBlock(part, actions) {
         el('div', { class: 'actions' }, suggested.map(id => el('button', { type: 'button', onClick: () => add(id) }, '+ ', paths.get(id))))));
       filterOptions();
     }
-    function create(kind, name = '', parent = null, intermediate = false) {
+    function create(kind) {
       if (quick.childElementCount && !confirm('Заменить открытую форму создания?')) return;
+      save.hidden=false;
       const cancel = el('button', { type: 'button', onClick: () => quick.replaceChildren() }, 'Отмена');
-      const editor = taxonomyEditor(kind, data, null, parent, async row => {
+      const editor = taxonomyEditor(kind, data, null, null, async row => {
         data = await api('/api/taxonomy');
-        if (kind === 'types') typeId = row.id; else if (!intermediate) selected.add(row.id);
-        if (!intermediate) host.dataset.dirty = 'true';
+        if (kind === 'types') typeId = row.id; else selected.add(row.id);
+        host.dataset.dirty = 'true';
         render();
-        host.querySelector('[role=status]').textContent = intermediate
-          ? 'Родительская категория создана. Выберите путь в предложении ИИ ещё раз для следующего уровня.'
-          : 'Запись справочника создана. Сохраните классификацию для привязки к детали.';
+        host.querySelector('[role=status]').textContent = 'Запись справочника создана. Сохраните классификацию для привязки к детали.';
       }, cancel);
-      if (intermediate) editor.querySelector('[type=submit]').textContent = 'Создать родительскую категорию';
       quick.replaceChildren(el('fieldset', {}, el('legend', {}, kind === 'types' ? 'Новый тип' : 'Новая категория'),
-        el('p', { class: 'muted' }, intermediate ? 'Промежуточный уровень создаётся без привязки к детали.' :
-          'Запись справочника создаётся сразу. Привязка сохраняется отдельно.'), editor));
-      editor.querySelector('input').value = name;
-      editor.querySelector('input').dispatchEvent(new Event('input'));
+        el('p', { class: 'muted' }, 'Запись справочника создаётся сразу. Привязка сохраняется отдельно.'), editor));
       editor.querySelector('input').focus();
     }
     const typeField = catalogSelect('Тип запчасти', 'assignment_type', [['', 'Без типа'], ...data.types.map(t => [t.id, t.name])], typeId || '');
@@ -198,24 +193,80 @@ async function taxonomyPartBlock(part, actions) {
         ...available.map(c => el('option', { value: c.id }, c.path)));
       categorySelect.disabled = !available.length;
     }
-    actions.classification = (kind, path) => {
-      const equal = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-      if (kind === 'types') {
-        const match = data.types.find(t => equal(t.name, path[0]));
-        if (!match) return create(kind, path[0]);
-        typeId = match.id;
-        typeSelect.value = typeId;
-        refresh(); changed();
-      } else {
-        let parent = null;
-        for (const [index, name] of path.entries()) {
-          const match = data.categories.find(c => c.parent_id === parent && equal(c.name, name));
-          if (!match) return create(kind, name, parent, index < path.length - 1);
-          parent = match.id;
+    actions.classification = run => {
+      if (quick.childElementCount && !confirm('Заменить открытую форму создания?')) return;
+      actions.show('taxonomy');
+      const result=run.result;
+      const form=el('form',{class:'tax-editor pm-tax-review'},el('h3',{},'Проверка классификации'),
+        el('p',{class:'help'},'Исправьте названия и снимите лишние отметки. Новые уровни появятся в общем справочнике. К детали добавятся только конечные рубрики.'),
+        result.uncertainty?el('p',{class:'notice'},result.uncertainty):null,
+        el('details',{},el('summary',{},'Источники · ',result.sources.length),
+          result.sources.map(s=>el('p',{},sourceLink(s),' · ',s.findings))));
+      const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
+      const rows=[];
+      const apply=el('button',{type:'submit',class:'primary catalog-write'},'Применить и сохранить');
+      const close=()=>{quick.replaceChildren();save.hidden=false;};
+      function option(isType,names) {
+        const label=isType?'Тип':'Ветка';
+        const check=el('input',{type:'checkbox',checked:!isType || !typeId});
+        const hint=el('span',{class:'help'});
+        const inputs=names.map((name,i)=>el('input',{value:name,required:true,maxLength:200,'aria-label':isType?'Тип':'Уровень '+(i+1)}));
+        const values=()=>inputs.map(input=>input.value.trim());
+        function update() {
+          inputs.forEach(input=>{input.disabled=!check.checked;});
+          if (isType) {
+            const existing=data.types.find(t=>t.id===typeId);
+            hint.textContent=(existing?'Сейчас — '+existing.name+'. ':'')+
+              (data.types.some(t=>equal(t.name,inputs[0].value))?'Тип уже есть':'Новый тип');
+          } else {
+            let parent=null, matched=0;
+            for (const name of values()) {
+              const found=data.categories.find(c=>c.parent_id===parent && equal(c.name,name));
+              if (!found) break;
+              matched++;parent=found.id;
+            }
+            hint.textContent=matched<names.length?'Новых уровней в пути — '+(names.length-matched):
+              selected.has(parent)?'Уже выбрано':'Ветка уже есть';
+          }
+          apply.disabled=!rows.some(r=>r.check.checked);
         }
-        if (parent) add(parent);
+        rows.push({isType,check,values});
+        check.onchange=update;
+        inputs.forEach(input=>{input.oninput=update;});
+        form.append(el('div',{class:'pm-tax-option'},el('label',{class:'check'},check,label,hint),
+          el('div',{class:'pm-tax-path'},inputs)));
+        update();
       }
-      host.scrollIntoView({ block: 'center' });
+      if (result.part_type.trim()) option(true,[result.part_type]);
+      for (const path of result.category_paths) option(false,path);
+      if (!rows.length) form.append(el('p',{},'ИИ не предложил тип или рубрики. Используйте ручной выбор.'));
+      apply.disabled=!rows.some(r=>r.check.checked);
+      form.append(el('div',{class:'actions'},apply,el('button',{type:'button',onClick:close},'Отмена')));
+      form.onsubmit=e=>{
+        e.preventDefault();
+        const picked=rows.filter(r=>r.check.checked);
+        if (!picked.length) return;
+        const proposal={run_id:run.id,brand_revision:part.brand_revision,
+          type_name:picked.find(r=>r.isType)?.values()[0],paths:picked.filter(r=>!r.isType).map(r=>r.values())};
+        const body={type_id:typeId,category_ids:[...selected],primary_id:primary,
+          revision:saved.revision,part_revision:part.revision,proposal};
+        catalogSubmit(form,async()=>{
+          host.inert=true;
+          try {
+            saved=await api(endpoint,{method:'PUT',body});
+            typeId=saved.type_id;primary=saved.primary_id;selected.clear();
+            saved.category_ids.forEach(id=>selected.add(id));
+            delete host.dataset.dirty;
+            data=await api('/api/taxonomy');
+            render();
+            actions.refreshSpecifications?.();
+            host.querySelector('[role=status]').textContent='Классификация сохранена.';
+          } finally {host.inert=false;}
+        });
+      };
+      save.hidden=true;
+      quick.replaceChildren(form);
+      form.scrollIntoView({block:'center'});
     };
     host.replaceChildren(el('div', { class: 'tax-picker' }, typeField, el('button', { type: 'button', onClick: () => create('types') }, '+ Создать тип')),
       el('h3', {}, 'Категории'), choices, recommendations,

@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { z } from 'zod';
+import { lockEvidence } from '../content/routes.js';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 
 const uuid = z.uuid();
@@ -13,9 +14,14 @@ const category = z.strictObject({
   ...entry, parent_id: uuid.nullable(), sort_order: z.int().min(0).max(2147483647).default(0),
 });
 const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional() });
+const proposedName = entry.name.refine(v=>!v.includes('\0'));
+const proposal = z.strictObject({
+  run_id:uuid, brand_revision:revision, type_name:proposedName.optional(),
+  paths:z.array(z.array(proposedName).min(1).max(10)).max(3),
+}).refine(d=>d.type_name || d.paths.length);
 const assignment = z.strictObject({
   revision: z.union([z.literal('0'), revision]), part_revision: revision,
-  type_id: uuid.nullable(), category_ids: ids, primary_id: uuid.nullable(),
+  type_id: uuid.nullable(), category_ids: ids, primary_id: uuid.nullable(), proposal:proposal.optional(),
 }).refine(d => !d.primary_id || d.category_ids.includes(d.primary_id));
 
 async function classification(c: pg.PoolClient, id: string) {
@@ -111,11 +117,45 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
   write('put', '/parts/:id', async (c, req, _res, actor) => {
     const id = uuid.parse(req.params.id), d = assignment.parse(req.body);
     // Lock even on first save, when the classification has no row yet.
-    await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE', [id]);
+    if (d.proposal) await lockEvidence(fail,c,id,{part_revision:d.part_revision,brand_revision:d.proposal.brand_revision});
+    else await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE', [id]);
     const before = await classification(c, id);
     if (!before) fail(404, 'Запчасть не найдена.');
     check(before.part_revision, d.part_revision);
     check(before.revision, d.revision);
+    if (d.proposal) {
+      const {run_id,type_name,paths}=d.proposal;
+      const run=await c.query(`SELECT r.id FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id
+        JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+        WHERE r.id=$1 AND r.part_id=$2 AND r.block='classification' AND r.status='completed'
+          AND r.dismissed_at IS NULL AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)
+          AND catalog.strict_key(r.number)=n.strict_key FOR SHARE OF r`,[run_id,id]);
+      if (!run.rowCount) fail(409,'Предложение недоступно или относится к другому артикулу.');
+      if (type_name) {
+        const created=(await c.query(`INSERT INTO taxonomy.part_types(name,created_by)
+          VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *`,[type_name,actor.id])).rows[0];
+        if (created) await audit(c,actor,'taxonomy.type.created','taxonomy.part_types',created.id,'success',
+          {run_id,after:JSON.stringify(created)});
+        const match=created ?? (await c.query('SELECT id FROM taxonomy.part_types WHERE catalog.strict_key(name)=catalog.strict_key($1) FOR SHARE',[type_name])).rows[0];
+        if (!match) fail(409,'Тип изменился. Проверьте предложение заново.');
+        d.type_id=match.id;
+      }
+      if (paths.length) await c.query('SELECT pg_advisory_xact_lock(742001,8)');
+      for (const path of paths) {
+        let parent:string|null=null;
+        for (const name of path) {
+          const found:pg.QueryResult<{id:string}>=await c.query(`SELECT id FROM taxonomy.categories WHERE parent_id IS NOT DISTINCT FROM $1::uuid
+            AND catalog.strict_key(name)=catalog.strict_key($2)`,[parent,name]);
+          if (found.rows[0]) {parent=found.rows[0].id;continue;}
+          const created:{id:string}=(await c.query('INSERT INTO taxonomy.categories(name,parent_id,created_by) VALUES($1,$2,$3) RETURNING *',
+            [name,parent,actor.id])).rows[0];
+          await audit(c,actor,'taxonomy.category.created','taxonomy.categories',created.id,'success',
+            {run_id,after:JSON.stringify(created)});
+          parent=created.id;
+        }
+        if (parent && !d.category_ids.includes(parent)) d.category_ids.push(parent);
+      }
+    }
     await c.query(`INSERT INTO taxonomy.part_type_assignments AS a(part_id,type_id,created_by,updated_at) VALUES($1,$2,$3,clock_timestamp())
       ON CONFLICT(part_id) DO UPDATE SET type_id=EXCLUDED.type_id,updated_at=clock_timestamp(),revision=a.revision+1,
         created_by=CASE WHEN a.type_id IS DISTINCT FROM EXCLUDED.type_id THEN EXCLUDED.created_by ELSE a.created_by END,
@@ -128,7 +168,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     if (d.primary_id) await c.query('UPDATE taxonomy.part_categories SET is_primary=true WHERE part_id=$1 AND category_id=$2', [id, d.primary_id]);
     const after = await classification(c, id);
     await audit(c, actor, 'taxonomy.part.updated', 'taxonomy.part_type_assignments', id, 'success',
-      { before: JSON.stringify(before), after: JSON.stringify(after) });
+      { before: JSON.stringify(before), after: JSON.stringify(after), ...(d.proposal && {run_id:d.proposal.run_id}) });
     return after;
   });
 }

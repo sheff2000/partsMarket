@@ -1113,4 +1113,38 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await save(other,{number:'CHANGED'});
     assert.deepEqual((await current()).neighbors,[]);
   });
+
+  it('applies edited classification paths together, retaining siblings and rolling back on conflict',async()=>{
+    const p=await part(),path=tax+'/parts/'+p.id,old=await category('Моя рубрика');
+    const original=ok(await classify(p,'0',null,[old.id],old.id));
+    const begun=await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,status,finished_at,result)
+      SELECT p.id,b.id,b.name,n.number,'classification','ru','test',$2,'completed',now(),'{}'
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+      WHERE p.id=$1 RETURNING id`,[p.id,ownerId]);
+    const run_id=begun.rows[0].id;
+    const root=await category('Система смазки');
+    const proposal={run_id,brand_revision:p.brand_revision,type_name:'Фильтр для теста',
+      paths:[['Система смазки','Фильтры','Навинчиваемые'],['Система смазки','Фильтры','Вставки'],['Расходники для теста','Вставки']]};
+    const body={...original,proposal};
+    status(await owner.request(path,'PUT',{...body,proposal:{...proposal,run_id:randomUUID()}}),409);
+    status(await owner.request(path,'PUT',{...body,proposal:{...proposal,paths:[[' ']]}}),400);
+    status(await owner.request(path,'PUT',{...body,category_ids:[old.id,randomUUID()]}),400);
+    const tree=async()=>ok(await owner.request(tax));
+    assert.ok(!(await tree()).categories.some((c:Json)=>c.parent_id===root.id));
+    assert.ok(!(await tree()).types.some((t:Json)=>t.name===proposal.type_name));
+    const applied=ok(await owner.request(path,'PUT',body));
+    assert.equal(applied.primary_id,old.id);
+    assert.equal(applied.category_ids.length,4);
+    const after=await tree();
+    assert.equal(after.categories.filter((c:Json)=>c.parent_id===root.id).length,1);
+    assert.ok(after.types.some((t:Json)=>t.id===applied.type_id && t.name===proposal.type_name));
+    assert.ok(!applied.category_ids.includes(root.id));
+    status(await owner.request(path,'PUT',body),409);
+    const repeat=ok(await owner.request(path,'PUT',{...applied,proposal}));
+    assert.deepEqual(repeat.category_ids,applied.category_ids);
+    assert.equal(repeat.type_id,applied.type_id);
+    assert.equal((await tree()).categories.length,after.categories.length);
+    const other=await save(p,{number:'NEW-CODE'});
+    status(await owner.request(path,'PUT',{...repeat,part_revision:other.revision,proposal}),409);
+  });
 });

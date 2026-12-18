@@ -318,3 +318,8 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-material .help,.pm-media form>.field,.pm-media form details .field{margin:6px 0}
 .pm-media form>.actions,.pm-media form details .fields{margin-top:12px}
 @media(max-width:650px){.pm-material,.pm-blocks .checklist{grid-template-columns:1fr;gap:6px}}
+.pm-tax-review{padding:16px;background:#f6f9fa;border:1px solid #dce2e7;border-radius:9px}
+.pm-tax-option{margin:14px 0}
+.pm-tax-option .check{flex-wrap:wrap;margin-bottom:6px}
+.pm-tax-path{display:flex;flex-wrap:wrap;gap:8px}
+.pm-tax-path input{flex:1 1 170px;min-width:0}
