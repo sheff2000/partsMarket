@@ -69,7 +69,7 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
       const values = formValues(form);
       const body = { name: values.name, description: values.description,
         ...(categories ? { parent_id: values.parent_id || null, sort_order: Number(values.sort_order) }
-          : { category_ids: new FormData(form).getAll('recommended') }),
+          : { category_ids: new FormData(form).getAll('recommended'), parameter_ids:new FormData(form).getAll('parameter_ids') }),
         ...(entry ? { revision: entry.revision } : {}) };
       const result = await api('/api/taxonomy/' + kind + (entry ? '/' + entry.id : ''), { method: entry ? 'PUT' : 'POST', body });
       if (location.hash !== hash) return;
@@ -106,6 +106,13 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
       })) : el('p', { class: 'muted' }, 'Категорий пока нет. Рекомендации можно добавить позже.'),
       el('div', { class: 'checklist' }, choices),
       el('p', { class: 'help' }, 'Изменения рекомендаций не меняют уже сохранённые карточки.')));
+    const parameters = data.parameters.map(p=>el('label',{class:'check'},
+      el('input',{type:'checkbox',name:'parameter_ids',value:p.id,checked:entry?.parameter_ids.includes(p.id) || false}),
+      p.name,p.unit?' · '+p.unit:''));
+    form.append(el('details',{class:'pm-type-specs'},el('summary',{},'Набор характеристик'),
+      el('p',{class:'help'},'Отметьте поля для этого типа. При снятии отметки введённые значения в карточках сохраняются.'),
+      taxonomySearch('Найти параметр', query=>parameters.forEach(item=>{item.hidden=!taxonomyMatches(item.textContent,query);})),
+      el('div',{class:'checklist'},parameters)));
   }
   form.append(inputField('Описание', 'description', entry?.description, { tag: 'textarea', id: 'tax-description', maxLength: 2000 }),
     el('div', { class: 'actions' }, el('button', { class: 'catalog-write primary', type: 'submit' },
@@ -137,6 +144,7 @@ async function taxonomyPartBlock(part, actions) {
       try {
         saved = await api(endpoint, { method: 'PUT', body });
         delete host.dataset.dirty;
+        actions.refreshSpecifications?.();
         if (location.hash === hash) message.textContent = 'Классификация сохранена.';
       } finally { host.inert = false; }
     }) }, 'Сохранить классификацию');

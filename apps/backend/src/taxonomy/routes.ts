@@ -12,7 +12,7 @@ const entry = {
 const category = z.strictObject({
   ...entry, parent_id: uuid.nullable(), sort_order: z.int().min(0).max(2147483647).default(0),
 });
-const partType = z.strictObject({ ...entry, category_ids: ids });
+const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional() });
 const assignment = z.strictObject({
   revision: z.union([z.literal('0'), revision]), part_revision: revision,
   type_id: uuid.nullable(), category_ids: ids, primary_id: uuid.nullable(),
@@ -52,9 +52,11 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     ) SEARCH DEPTH FIRST BY sort_order, name, id SET ordering
     SELECT id,parent_id,name,description,sort_order,path,depth,revision FROM tree ORDER BY ordering`)).rows;
     const types = (await c.query(`SELECT id,name,description,revision,
-      ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids
+      ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids,
+      ARRAY(SELECT parameter_id FROM specs.type_parameters WHERE type_id=t.id ORDER BY parameter_id) AS parameter_ids
       FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
-    return { categories, types };
+    const parameters = (await c.query('SELECT id,name,unit FROM specs.parameters ORDER BY lower(name),id')).rows;
+    return { categories, types, parameters };
   });
 
   for (const method of ['post', 'put'] as const) {
@@ -83,6 +85,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       if (id && !before) fail(404, 'Тип не найден.');
       if (edit) check(before.revision, req.body.revision);
       if (id) before.category_ids = (await c.query('SELECT category_id FROM taxonomy.type_categories WHERE type_id=$1', [id])).rows.map(r => r.category_id);
+      if (id) before.parameter_ids = (await c.query('SELECT parameter_id FROM specs.type_parameters WHERE type_id=$1', [id])).rows.map(r => r.parameter_id);
       const row = (await c.query(edit
         ? 'UPDATE taxonomy.part_types SET name=$1,description=$2 WHERE id=$3 RETURNING *'
         : 'INSERT INTO taxonomy.part_types(name,description,created_by) VALUES($1,$2,$3) RETURNING *',
@@ -90,6 +93,12 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       if (id) await c.query('DELETE FROM taxonomy.type_categories WHERE type_id=$1', [id]);
       await c.query('INSERT INTO taxonomy.type_categories(type_id,category_id) SELECT $1,unnest($2::uuid[])', [row.id, d.category_ids]);
       row.category_ids = d.category_ids;
+      if (d.parameter_ids) {
+        await c.query('DELETE FROM specs.type_parameters WHERE type_id=$1 AND NOT (parameter_id=ANY($2::uuid[]))',[row.id,d.parameter_ids]);
+        await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
+          SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING`,[row.id,d.parameter_ids,actor.id]);
+      }
+      row.parameter_ids = d.parameter_ids ?? before?.parameter_ids ?? [];
       await audit(c, actor, edit ? 'taxonomy.type.updated' : 'taxonomy.type.created', 'taxonomy.part_types', row.id,
         'success', { before: JSON.stringify(before), after: JSON.stringify(row) });
       return { type: row };

@@ -117,11 +117,14 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       conditions.push(`EXISTS(SELECT 1 FROM catalog.part_numbers n WHERE n.part_id=p.id
         AND n.${q.number_mode === 'candidate' ? 'search_key' : 'strict_key'}=${key} COLLATE "C" AND length(${key})>0)`);
     }
-    const draftWhere = "reviewed_at IS NULL AND language IN ('ru','uk')";
+    const drafts = `SELECT part_id,language,updated_at,updated_by,name FROM content.part_texts
+      WHERE reviewed_at IS NULL AND language IN ('ru','uk')
+      UNION ALL SELECT part_id,NULL AS language,max(updated_at),updated_by,NULL AS name
+      FROM specs.part_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by`;
     const mine = q.progress === 'mine';
     const personalJoin = mine ? ` JOIN (
-      SELECT part_id, max(updated_at) AS saved_at FROM content.part_texts
-      WHERE updated_by=${bind(actor.id)} AND ${draftWhere} GROUP BY part_id
+      SELECT part_id, max(updated_at) AS saved_at FROM (${drafts}) draft
+      WHERE updated_by=${bind(actor.id)} GROUP BY part_id
     ) personal ON personal.part_id=p.id ` : '';
     if (q.progress && !mine) {
       const filters: Record<string, string> = {
@@ -137,6 +140,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
       progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
+      progress.spec_count,progress.spec_draft,progress.spec_stale,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
@@ -149,8 +153,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const recent = !q.progress && !conditions.length && q.page === 1 ? (await c.query(`
       SELECT p.id,b.name AS brand_name,n.number AS primary_number,coalesce(nullif(t.name,''),p.name) AS name,
         t.language,t.updated_at FROM (
-          SELECT part_id,language,updated_at,name FROM content.part_texts
-          WHERE updated_by=$1 AND ${draftWhere} ORDER BY updated_at DESC,part_id,language LIMIT 3
+          SELECT part_id,language,updated_at,name FROM (${drafts}) draft
+          WHERE updated_by=$1 ORDER BY updated_at DESC,part_id,language LIMIT 3
         ) t JOIN catalog.parts p ON p.id=t.part_id JOIN catalog.brands b ON b.id=p.brand_id
         JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY t.updated_at DESC,p.id,t.language`, [actor.id])).rows : [];
     return { parts, total, page: q.page, page_size: q.page_size, recent_drafts: recent };

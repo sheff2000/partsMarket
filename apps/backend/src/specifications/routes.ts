@@ -1,0 +1,106 @@
+import type pg from 'pg';
+import { z } from 'zod';
+import type { Route, Fail, Audit } from '../catalog/routes.js';
+import { lockEvidence, readSources } from '../content/routes.js';
+
+const uuid = z.uuid().transform(v => v.toLowerCase());
+const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
+const text = (max:number) => z.string().trim().max(max).refine(s => !s.includes('\0'));
+const parameter = z.strictObject({
+  name:text(120).refine(Boolean), kind:z.enum(['text','number','boolean','choice']),
+  unit:text(24).default(''), options:z.array(text(100).refine(Boolean)).max(50).default([]),
+  common:z.boolean().default(false),
+});
+const change = z.strictObject({
+  part_revision:revision, brand_revision:revision, revision:z.union([revision,z.literal('0')]),
+  parameter_id:uuid.optional(), create:parameter.optional(), recommend_for:uuid.optional(),
+  state:z.enum(['known','absent','na','unknown']), value:text(500), note:text(1000).default(''),
+  sources:z.array(z.strictObject({id:uuid,revision})).max(100), finish:z.boolean(),
+});
+
+async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<typeof lockEvidence>>) {
+  const type = (await c.query(`SELECT t.id,t.name FROM taxonomy.part_type_assignments a
+    JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=$1`,[id])).rows[0] ?? null;
+  const parameters = (await c.query(`SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,
+    tp.type_id IS NOT NULL AS recommended FROM specs.parameters p
+    LEFT JOIN specs.type_parameters tp ON tp.parameter_id=p.id AND tp.type_id=$1
+    ORDER BY recommended DESC,p.common DESC,lower(p.name),p.id`,[type?.id])).rows;
+  const values = (await c.query(`SELECT v.*,u.display_name AS author,r.display_name AS reviewer,
+    coalesce((SELECT json_agg(json_build_object('id',l.source_id,'revision',l.source_revision::text) ORDER BY l.source_id)
+      FROM specs.value_sources l WHERE l.part_id=v.part_id AND l.parameter_id=v.parameter_id),'[]') AS sources
+    FROM specs.checked_values v JOIN staff.users u ON u.id=v.updated_by
+    LEFT JOIN staff.users r ON r.id=v.reviewed_by WHERE part_id=$1 ORDER BY v.updated_at DESC`,[id])).rows;
+  return { type, parameters, values, sources:await readSources(c,id,identity) };
+}
+
+export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
+  const path='/api/specifications/parts/:id';
+  route('get',path,'catalog.read',async (c,req)=>{
+    const id=uuid.parse(req.params.id);
+    return read(c,id,await lockEvidence(fail,c,id));
+  });
+  route('put',path,'catalog.manage',async (c,req,_res,actor)=>{
+    if (!actor.permissions.includes('catalog.read')) fail(403);
+    const id=uuid.parse(req.params.id), d=change.parse(req.body);
+    const identity=await lockEvidence(fail,c,id,d);
+    const current=await read(c,id,identity);
+    if (!!d.parameter_id===!!d.create) fail(400,'Выберите один параметр или создайте новый.');
+    if (d.recommend_for && current.type?.id!==d.recommend_for) fail(409,'Тип детали изменился. Проверьте назначение параметра.');
+    const old=current.values.find(v=>v.parameter_id===d.parameter_id);
+    if ((old?.revision ?? '0')!==d.revision) fail(409,'Значение характеристики уже изменено.');
+    if ((d.state==='known')!==!!d.value) fail(400,'Укажите значение только для известной характеристики.');
+    if (d.state==='unknown' && (!old || d.finish || d.sources.length || d.recommend_for)) fail(400,'Очистить можно только сохранённое значение.');
+    if (d.finish && !d.sources.length) fail(400,'Для подтверждения отметьте источник этого значения.');
+    const ids=d.sources.map(s=>s.id);
+    if (new Set(ids).size!==ids.length) fail(400,'Источник выбран дважды.');
+    for (const ref of d.sources) {
+      const s=current.sources.find(source=>source.id===ref.id);
+      if (!s || s.stale || s.decision==='rejected') fail(400,'Нужен действующий источник этой детали.');
+      if (s.revision!==ref.revision) fail(409,'Сведения источника изменились. Сверьте значение.');
+    }
+    let def=current.parameters.find(p=>p.id===d.parameter_id);
+    if (d.create) {
+      const {name,kind,unit,options,common}=d.create;
+      if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
+      if ((kind==='choice' ? options.length<2 : options.length>0) ||
+        new Set(options.map(s=>s.toLowerCase())).size!==options.length) fail(400,'Для списка задайте минимум два разных варианта.');
+      def=(await c.query(`INSERT INTO specs.parameters(name,kind,unit,options,common,created_by)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,[name,kind,unit,options,common,actor.id])).rows[0];
+      if (!def) fail(409,'Такой параметр уже есть в общем справочнике.');
+      await audit(c,actor,'specs.parameter.created','specs.parameters',def.id,'success',{definition:JSON.stringify(def)});
+    }
+    if (!def) fail(400,'Параметр не найден.');
+    let value:string|null=d.value || null;
+    if (value && def.kind==='number') {
+      value=value.replace(',','.');
+      if (!/^-?[0-9]{1,15}([.][0-9]{1,8})?$/.test(value)) fail(400,'Введите число без единицы измерения, до 8 знаков после запятой.');
+    }
+    if (value && def.kind==='choice' && !def.options.includes(value)) fail(400,'Выберите вариант из списка.');
+    if (value && def.kind==='boolean' && !['Да','Нет'].includes(value)) fail(400,'Выберите «Да» или «Нет».');
+    if (d.recommend_for) {
+      await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.recommend_for]);
+      const link=await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
+        VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,[d.recommend_for,def.id,actor.id]);
+      if (link.rowCount) {
+        // Advance the type revision so an already-open type editor cannot discard this addition.
+        await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=$1',[d.recommend_for]);
+        await audit(c,actor,'specs.type.assigned','specs.type_parameters',d.recommend_for,'success',{parameter_id:def.id});
+      }
+    }
+    await c.query(`INSERT INTO specs.part_values AS v
+      (part_id,parameter_id,kind,state,value,note,brand_id,brand_name,number,updated_by,reviewed_by,reviewed_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN $10::uuid END,CASE WHEN $11 THEN clock_timestamp() END)
+      ON CONFLICT(part_id,parameter_id) DO UPDATE SET state=excluded.state,value=excluded.value,note=excluded.note,
+        brand_id=excluded.brand_id,brand_name=excluded.brand_name,number=excluded.number,updated_by=excluded.updated_by,
+        updated_at=clock_timestamp(),reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,revision=v.revision+1`,
+      [id,def.id,def.kind,d.state,value,d.note,identity.brand_id,identity.brand_name,identity.number,actor.id,d.finish]);
+    await c.query('DELETE FROM specs.value_sources WHERE part_id=$1 AND parameter_id=$2',[id,def.id]);
+    await c.query(`INSERT INTO specs.value_sources(part_id,parameter_id,source_id,source_revision)
+      SELECT $1,$2,* FROM unnest($3::uuid[],$4::bigint[])`,[id,def.id,ids,d.sources.map(s=>s.revision)]);
+    const after=await read(c,id,identity);
+    await audit(c,actor,'specs.value.saved','specs.part_values',id,'success',{
+      parameter_id:def.id,before:JSON.stringify(old??null),after:JSON.stringify(after.values.find(v=>v.parameter_id===def.id)),
+    });
+    return after;
+  });
+}

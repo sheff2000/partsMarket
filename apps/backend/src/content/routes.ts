@@ -29,13 +29,34 @@ const draft = z.strictObject({
 type Identity = { brand_id: string; brand_name: string; number: string; part_revision: string; brand_revision: string };
 type Reference = { id: string; revision: string };
 
-async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
-  const sources = (await c.query(`SELECT s.*, author.display_name AS author, reviewer.display_name AS reviewer,
+export async function lockEvidence(fail: Fail, c: pg.PoolClient, id: string, expected?: { part_revision: string; brand_revision: string }) {
+  // Match catalog lock order. Shared part locks give readers a consistent view across both queries.
+  const brand = (await c.query(`SELECT id,name,revision FROM catalog.brands
+    WHERE id=(SELECT brand_id FROM catalog.parts WHERE id=$1) FOR SHARE`, [id])).rows[0];
+  if (!brand) fail(404, 'Запчасть не найдена.');
+  const part = (await c.query(`SELECT brand_id,revision,primary_number_id FROM catalog.parts WHERE id=$1
+    FOR ${expected ? 'UPDATE' : 'SHARE'}`, [id])).rows[0];
+  const check = (a:string,b:string) => { if (a!==b) fail(409,'Изменились данные детали. Обновите карточку.'); };
+  check(part.brand_id, brand.id);
+  if (expected) {
+    check(part.revision, expected.part_revision);
+    check(brand.revision, expected.brand_revision);
+  }
+  const { number } = (await c.query('SELECT number FROM catalog.part_numbers WHERE id=$1', [part.primary_number_id])).rows[0];
+  return { brand_id: brand.id, brand_name: brand.name, number, part_revision: part.revision, brand_revision: brand.revision };
+}
+
+export async function readSources(c: pg.PoolClient, id: string, identity: Identity) {
+  return (await c.query(`SELECT s.*, author.display_name AS author, reviewer.display_name AS reviewer,
     (s.brand_id<>$2 OR catalog.strict_key(s.brand_name)<>catalog.strict_key($3)
       OR catalog.strict_key(s.number)<>catalog.strict_key($4)) AS stale
     FROM evidence.part_sources s JOIN staff.users author ON author.id=s.recorded_by
     LEFT JOIN staff.users reviewer ON reviewer.id=s.reviewed_by WHERE s.part_id=$1 ORDER BY s.recorded_at DESC,s.id`,
     [id, identity.brand_id, identity.brand_name, identity.number])).rows;
+}
+
+async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
+  const sources = await readSources(c,id,identity);
   const texts = (await c.query(`SELECT t.*, author.display_name AS author, reviewer.display_name AS reviewer,
     COALESCE((SELECT json_agg(json_build_object('id',r.source_id,'revision',r.source_revision::text) ORDER BY r.source_id)
       FROM content.text_sources r WHERE r.part_id=t.part_id AND r.language=t.language),'[]') AS sources
@@ -57,21 +78,7 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
   function check(actual: string, expected: string) {
     if (actual !== expected) fail(409, 'Запись изменилась. Сверьте данные перед повторным сохранением.');
   }
-  async function lock(c: pg.PoolClient, id: string, expected?: { part_revision: string; brand_revision: string }) {
-    // Match catalog lock order. Shared part locks give readers a consistent view across both queries.
-    const brand = (await c.query(`SELECT id,name,revision FROM catalog.brands
-      WHERE id=(SELECT brand_id FROM catalog.parts WHERE id=$1) FOR SHARE`, [id])).rows[0];
-    if (!brand) fail(404, 'Запчасть не найдена.');
-    const part = (await c.query(`SELECT brand_id,revision,primary_number_id FROM catalog.parts WHERE id=$1
-      FOR ${expected ? 'UPDATE' : 'SHARE'}`, [id])).rows[0];
-    check(part.brand_id, brand.id);
-    if (expected) {
-      check(part.revision, expected.part_revision);
-      check(brand.revision, expected.brand_revision);
-    }
-    const { number } = (await c.query('SELECT number FROM catalog.part_numbers WHERE id=$1', [part.primary_number_id])).rows[0];
-    return { brand_id: brand.id, brand_name: brand.name, number, part_revision: part.revision, brand_revision: brand.revision };
-  }
+  const lock = lockEvidence.bind(null,fail);
   function write(method: 'post' | 'put', path: string, action: Parameters<Route>[3]) {
     route(method, base + path, 'catalog.manage', async (c, req, res, actor) => {
       if (!actor.permissions.includes('catalog.read')) fail(403);

@@ -111,7 +111,7 @@ async function researchSettings() {
   return section('Настройки ИИ',form);
 }
 
-function specificationTable(result) {
+function specificationTable(result,apply) {
   if (!result.attributes.length) return el('p',{class:'muted'},'В источниках не нашлось характеристик с подходящими ссылками.');
   const sources = new Map(result.sources.map(s=>[s.url,s]));
   const normalize = text => text.trim().replace(/\s+/g,' ').toLowerCase();
@@ -122,15 +122,16 @@ function specificationTable(result) {
     const values = groups.get(key).values;
     const value = [item.value,item.unit].filter(Boolean).join(' ');
     const id = normalize(value);
-    if (!values.has(id)) values.set(id,{value,urls:new Set()});
+    if (!values.has(id)) values.set(id,{value,item,urls:new Set()});
     for (const url of item.source_urls) if (sources.has(url)) values.get(id).urls.add(url);
   }
   return el('div',{class:'pm-specs'},
-    el('p',{class:'help'},'Предложения ИИ. Сверьте значения с указанными страницами. Ссылки сохранены в источниках детали.'),
+    el('p',{class:'help'},apply?'Предложения ИИ. Нажмите на значение, чтобы проверить, исправить и сохранить его.':'Предложения ИИ. Сверьте значения с указанными страницами.'),
     table(['Характеристика','Значение','Источники'],[...groups.values()].flatMap(group =>
-      [...group.values.values()].map(({value,urls},i)=>[
+      [...group.values.values()].map(({value,item,urls},i)=>[
         el('div',{},group.label,group.values.size>1 && !i ? el('div',{class:'pm-state stale'},'Сравнить варианты') : null),
-        el('strong',{},value),el('div',{},[...urls].map(url=>{
+        apply?el('button',{type:'button',class:'pm-spec-link',title:'Открыть значение для проверки',
+          onClick:()=>apply({...item,source_urls:[...urls]})},value):el('strong',{},value),el('div',{},[...urls].map(url=>{
           const s=sources.get(url);
           return el('details',{},el('summary',{},s.source_name),sourceLink(s),el('p',{},s.findings));
         })),
@@ -139,7 +140,9 @@ function specificationTable(result) {
 
 async function researchPanel(part,actions) {
   const path='/api/research/parts/'+part.id;
-  const host=el('div',{class:'research-panel'});
+  const specs=specificationBlock(part,actions);
+  const host=el('div'), historyHost=el('div');
+  const panel=el('div',{class:'research-panel'},host,specs.panel,historyHost);
   const manage=has('catalog.manage');
   const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики'};
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
@@ -200,7 +203,10 @@ async function researchPanel(part,actions) {
     const running=runs.filter(r=>r.status==='running'&&!r.expired);
     for(const run of running) watching.add(run.id);
     for(const run of runs) {
-      if (run.status!=='running' && watching.delete(run.id) && run.status==='completed') await actions.reloadContent(run.block);
+      if (run.status!=='running' && watching.delete(run.id) && run.status==='completed') {
+        await actions.reloadContent(run.block);
+        await actions.refreshSpecifications();
+      }
     }
     function launch(block) {
       const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики'}[block];
@@ -213,16 +219,20 @@ async function researchPanel(part,actions) {
     }
     const latest=data.runs[0];
     const showSpecs = spec?.status==='completed' && !spec.dismissed_at && !spec.stale;
-    const specs = el('details',{class:'pm-spec-panel',open:!!host.querySelector('.pm-spec-panel[open]') || catalogLocation().params.get('block')==='specifications' && !host.childElementCount},
-      el('summary',{},'Характеристики', showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · На проверке — '+spec.result.attributes.length) : ''),
-      manage ? launch('specifications') : null,
-      showSpecs ? specificationTable(spec.result) : null,
-      showSpecs && spec.result.uncertainty ? el('p',{class:'notice'},spec.result.uncertainty) : null,
-      showSpecs && manage && !spec.seen_at ? button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
+    specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
+    if (manage) specs.launch.replaceChildren(launch('specifications'));
+    specs.proposals.replaceChildren();
+    if (showSpecs) {
+      const output=spec.seen_at ? el('details',{},el('summary',{},'Просмотренные предложения ИИ')) : el('div');
+      output.append(specificationTable(spec.result,specs.apply));
+      if (spec.result.uncertainty) output.append(el('p',{class:'notice'},spec.result.uncertainty));
+      if (manage && !spec.seen_at) output.append(button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
         await api(path+'/'+spec.id+'/seen',{method:'POST',body:{}});
         await load();
-      })) : null);
-    const history=el('details',{class:'pm-history',open:page>1 || !!host.querySelector('.pm-history[open]')},
+      })));
+      specs.proposals.append(output);
+    }
+    const history=el('details',{class:'pm-history',open:page>1 || !!historyHost.querySelector('.pm-history[open]')},
       el('summary',{},'История и варианты'),...data.runs.map(renderRun),
       el('div',{class:'actions'},page>1?button('Новее',()=>update(page-1)):null,data.more?button('Старее',()=>update(page+1)):null));
     const show=run=>{
@@ -240,9 +250,10 @@ async function researchPanel(part,actions) {
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
       feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
-        lastTax?button('Предложение по категориям',()=>show(lastTax)):null),manage || showSpecs ? specs : null,data.runs.length?history:el('span'));
+        lastTax?button('Предложение по категориям',()=>show(lastTax)):null));
+    historyHost.replaceChildren(...(data.runs.length?[history]:[]));
     if (running.length) timer=setTimeout(()=>{if(host.isConnected)update();},3000);
   }
   try {await load();} catch {host.append('Поиск временно недоступен. ',button('Повторить',()=>update()));}
-  return host;
+  return panel;
 }

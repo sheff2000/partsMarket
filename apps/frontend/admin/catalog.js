@@ -207,8 +207,8 @@ async function catalogPartsPage(rawParams) {
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
-        el('small',{},'Черновик · ',partLanguages[d.language],' · ',date(d.updated_at)),
-      ],d.language,'pm-resume-link'))));
+        el('small',{},'Черновик · ',partLanguages[d.language] || 'Характеристики',' · ',date(d.updated_at)),
+      ],d.language,'pm-resume-link',d.language?'':'specifications'))));
   }
   renderRecent(data.recent_drafts);
   function languageLink(p, lang, label) {
@@ -222,7 +222,9 @@ async function catalogPartsPage(rawParams) {
       !['draft','stale','ready'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
         ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
       languageLink(p,'ru','RU'),languageLink(p,'uk','UA'),
-      p.spec_review ? openPart(p,'Характеристики',null,'pm-state review','specifications') : null),
+      p.spec_review || p.spec_count ? openPart(p,
+        p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
+        null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null),
     el('div', { class:'help' }, 'Источников: ', p.source_count),
     p.last_at ? el('div', { class:'help' }, date(p.last_at)) : null);
   const rows = data.parts.map(p => [
@@ -310,8 +312,8 @@ async function catalogPartEditor(part = null) {
   const primary = (part?.numbers || []).find(number => number.id === part.primary_number_id);
   const variants = (part?.numbers || []).filter(number => number.id !== part.primary_number_id).map(number => number.number).join('\n');
   const form = el('form', { class: 'catalog-part-form', onSubmit: event => { event.preventDefault(); catalogSubmit(form, async hash => {
-    if (part && document.querySelector('.tax-assignment[data-dirty], .tax-assignment .tax-editor, .part-content [data-dirty]'))
-      throw new Error('Сначала сохраните открытые изменения текста, источника или классификации. Ввод сохранён в форме.');
+    if (part && document.querySelector('.tax-assignment[data-dirty], .tax-assignment .tax-editor, .part-content [data-dirty], .pm-spec-editor form'))
+      throw new Error('Сначала сохраните изменения в остальных блоках. Ввод сохранён в форме.');
     const values = formValues(form), body = { brand_id: values.brand_id, name: values.name, number: values.number,
       variants: catalogVariants(values.variants), ...(part ? { revision: part.revision } : {}) };
     const result = await api(part ? `/api/catalog/parts/${part.id}` : '/api/catalog/parts', { method: part ? 'PUT' : 'POST', body });
