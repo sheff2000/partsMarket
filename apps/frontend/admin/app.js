@@ -55,10 +55,11 @@ function notice(message, kind = '') {
 }
 async function api(path, options = {}) {
   const headers = { Accept: 'application/json', ...options.headers };
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const file=options.body instanceof File;
+  if (options.body !== undefined) headers['Content-Type'] = file?'application/octet-stream':'application/json';
   if (options.method && options.method !== 'GET') headers['X-CSRF-Token'] = csrfToken;
   const response = await fetch(path, { ...options, headers, credentials: 'same-origin', cache: 'no-store',
-    body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+    body: file?options.body:options.body === undefined ? undefined : JSON.stringify(options.body) });
   const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
   if (data.csrfToken) csrfToken = data.csrfToken;
   if (!response.ok) {

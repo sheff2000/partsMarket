@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
+import sharp from 'sharp';
 import { createApp } from '../src/app.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { createClient } from '../src/db/client.js';
@@ -102,11 +103,11 @@ class Browser {
   async request(path: string, method = 'GET', body?: Json, options: { csrf?: boolean; origin?: string } = {}): Promise<Result> {
     const headers: Record<string, string> = { cookie: [...this.cookies].map(([key, value]) => `${key}=${value}`).join('; ') };
     if (method !== 'GET') {
-      headers['content-type'] = 'application/json';
+      headers['content-type'] = Buffer.isBuffer(body)?'application/octet-stream':'application/json';
       headers.origin = options.origin ?? origin;
       if (options.csrf !== false) headers['x-csrf-token'] = this.csrf;
     }
-    const response = await fetch(origin + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const response = await fetch(origin + path, { method, headers, body: body === undefined ? undefined : Buffer.isBuffer(body)?new Uint8Array(body):JSON.stringify(body) });
     for (const cookie of response.headers.getSetCookie()) {
       const pair = cookie.split(';')[0]!;
       const index = pair.indexOf('=');
@@ -214,7 +215,13 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ownerId = (await db.query(`INSERT INTO staff.users(login,display_name,password_hash)
       VALUES('catalog_owner','Synthetic catalog owner',$1) RETURNING id`, [passwordHash])).rows[0].id;
     await db.query("INSERT INTO staff.user_groups(user_id,group_id) SELECT $1,id FROM staff.groups WHERE code='super_admin'", [ownerId]);
-    server = (await createApp(pool, { research: mockResearch })).listen(0, '127.0.0.1');
+    server = (await createApp(pool, { research: mockResearch, mediaLoad:async(url)=>{
+      if(url==='https://pictures.example/catalog') return {url,html:true,bytes:Buffer.from(
+        '<meta property="og:image" content="/photo.jpg"><img src="/photo.jpg"><img data-src="/part-picture/outline.png"><img src="/bad.jpg">')};
+      if(!['https://pictures.example/photo.jpg','https://pictures.example/part-picture/outline.png'].includes(url)) throw Error();
+      const bytes=await sharp({create:{width:480,height:340,channels:3,background:url.endsWith('jpg')?'green':'red'}}).png().toBuffer();
+      return {url,html:false,bytes};
+    } })).listen(0, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
@@ -1480,5 +1487,83 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(conflict.review.relations.conflicts,1);
     assert.equal(conflict.card.relations.length,0);
     assert.equal((await preview(b)).card.relations.length,0);
+  });
+
+  it('stores validated local media, serves scoped WebP and keeps rights separate from identification',async()=>{
+    const p=await part(),q=await part(),base='/api/media/parts/'+p.id;
+    const bytes=await sharp({create:{width:800,height:500,channels:3,background:'#ff9900'}}).png().toBuffer();
+    const path=base+'/upload?'+new URLSearchParams({...basis(p),kind:'diagram',caption:'Схема узла'});
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const denied=(await employee(['admin.access'])).browser;
+    status(await reader.request(path,'POST',bytes),403);
+    status(await owner.request(path,'POST',bytes,{csrf:false}),403);
+    status(await owner.request(path,'POST',Buffer.from('<svg/>')),400);
+    status(await owner.request(path,'POST',Buffer.from([255,216,255,1,2,3])),400);
+    const first=ok(await owner.request(path,'POST',bytes));
+    assert.equal(first.duplicate,false);
+    assert.equal(ok(await owner.request(path,'POST',bytes)).duplicate,true);
+    const file=base+'/files/'+first.id;
+    status(await denied.request(file),403);
+    status(await owner.request('/api/media/parts/'+q.id+'/files/'+first.id),404);
+    const thumb=await reader.request(file+'?size=thumb');
+    assert.equal(thumb.headers.get('content-type'),'image/webp');
+    assert.ok(thumb.text.startsWith('RIFF'));
+    const row=ok(await owner.request(base)).items[0];
+    assert.equal(row.source_id,null);
+    assert.equal(row.width,800);
+    assert.equal(row.decision,'pending');
+    assert.equal(row.eligible,false);
+    assert.equal(ok(await owner.request(contentPath(p))).sources.length,0);
+    const crop={...basis(p),item:row.id,revision:row.revision,region:{left:20,top:15,width:310,height:140}};
+    status(await owner.request(base+'/crop','POST',{...crop,region:{...crop.region,left:750}}),400);
+    const fragment=ok(await owner.request(base+'/crop','POST',crop));
+    const saved=ok(await owner.request(base)).items.find((v:Json)=>v.id===fragment.id);
+    assert.equal(saved.derived_from,row.id);
+    assert.equal(saved.width,310);
+    assert.equal(saved.kind,'outline');
+    assert.equal(saved.rights,'unknown');
+    const edit={...basis(p),id:saved.id,revision:saved.revision,kind:saved.kind,caption:saved.caption,
+      url:null,source_revision:null,decision:'exact',rights:'allowed'};
+    status(await owner.request(base,'PUT',edit),400);
+    ok(await owner.request(base,'PUT',{...edit,rights_note:'Собственная схема'}));
+    const media=(await preview(p)).card.media;
+    assert.equal(media.length,1);
+    assert.equal(media[0].image_url,base+'/files/'+saved.id);
+    assert.equal(media[0].local,true);
+    await save(p,{number:'changed-01'});
+    assert.ok(ok(await owner.request(base)).items.every((v:Json)=>v.stale));
+    assert.equal((await preview(p)).card.media.length,0);
+    status(await owner.request(path,'POST',bytes),409);
+  });
+
+  it('discovers and attaches only the images viewed for the current source and session',async()=>{
+    const p=await part(),base='/api/media/parts/'+p.id;
+    const row=ok(await owner.request(base,'PUT',{...basis(p),revision:'0',kind:'photo',caption:'Деталь',
+      url:'https://pictures.example/catalog',decision:'pending',rights:'unknown'})).items[0];
+    const body={...basis(p),item:row.id,revision:row.revision};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const candidates=ok(await owner.request(base+'/discover','POST',body)).candidates;
+    assert.equal(candidates.length,2);
+    const choices=candidates.map((v:Json)=>({token:v.token,kind:v.kind}));
+    const file=base+'/candidates/'+choices[0].token;
+    assert.equal((await owner.request(file)).headers.get('content-type'),'image/webp');
+    status(await reader.request(file),404);
+    status(await reader.request(base+'/attach','POST',{...body,choices}),403);
+    status(await owner.request(base+'/attach','POST',{...body,choices:[choices[0],{...choices[1],token:randomUUID()}]}),409);
+    assert.equal(ok(await owner.request(base)).items[0].file_digest,null);
+    const result=ok(await owner.request(base+'/attach','POST',{...body,choices}));
+    assert.equal(result.items.length,2);
+    const rows=ok(await owner.request(base)).items;
+    assert.equal(rows.length,2);
+    assert.ok(rows.every((x:Json)=>x.source_id===row.source_id && x.file_digest && x.rights==='unknown' && x.decision==='pending'));
+    assert.ok(rows.some((x:Json)=>x.kind==='outline'));
+    assert.equal((await preview(p)).card.media.length,0);
+    status(await owner.request(base+'/attach','POST',{...body,choices}),409);
+    const other=ok(await owner.request(base,'PUT',{...basis(p),revision:'0',kind:'marking',caption:'Маркировка',
+      url:'https://pictures.example/blocked',decision:'pending',rights:'unknown'})).items.find((x:Json)=>x.kind==='marking');
+    const upload=base+'/upload?'+new URLSearchParams({...basis(p),item:other.id,revision:other.revision,kind:'marking',caption:'Файл'});
+    const b=await sharp({create:{width:230,height:200,channels:3,background:'blue'}}).jpeg().toBuffer();
+    assert.equal(ok(await owner.request(upload,'POST',b)).id,other.id);
+    assert.equal(ok(await owner.request(base)).items.find((x:Json)=>x.id===other.id).url,other.url);
   });
 });

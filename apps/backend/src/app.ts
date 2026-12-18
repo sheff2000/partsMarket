@@ -10,6 +10,8 @@ import { registerResearch, type ResearchOptions } from './enrichment/routes.js';
 import { registerPreview } from './preview/routes.js';
 import { registerRelations } from './relations/routes.js';
 import { registerFitment } from './fitment/routes.js';
+import { registerFiles } from './media/files.js';
+import type { Load } from './media/remote.js';
 import { registerMedia } from './media/routes.js';
 import { registerSpecifications } from './specifications/routes.js';
 import { registerContent } from './content/routes.js';
@@ -63,7 +65,7 @@ async function issueSession(c: pg.PoolClient, req: Request, id: string, linkId?:
   return raw;
 }
 
-export async function createApp(pool: pg.Pool, options: { origin?: string; secureCookies?: boolean; research?: ResearchOptions } = {}) {
+export async function createApp(pool: pg.Pool, options: { origin?: string; secureCookies?: boolean; research?: ResearchOptions; mediaLoad?: Load } = {}) {
   const app = express();
   app.disable('x-powered-by');
   const secure = options.secureCookies ?? false;
@@ -89,7 +91,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
       if ((req.get('origin') && req.get('origin') !== origin) || req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Запрос отклонён.' });
       const csrf = cookie(req, 'pm_csrf');
       if (!/^[A-Za-z0-9_-]{43}$/.test(csrf) || !equal(csrf, req.get('x-csrf-token') ?? '')) return res.status(403).json({ error: 'Обновите страницу и повторите действие.' });
-      if (req.method !== 'DELETE' && !(req.is('application/octet-stream') && req.method === 'POST' && /^\/supplier-sources\/[^/]+\/imports\/upload$/.test(req.path)) && !req.is('application/json')) return res.status(415).json({ error: 'Ожидается JSON.' });
+      if (req.method !== 'DELETE' && !(req.is('application/octet-stream') && req.method === 'POST' && /^\/(?:supplier-sources\/[^/]+\/imports|media\/parts\/[^/]+)\/upload$/.test(req.path)) && !req.is('application/json')) return res.status(415).json({ error: 'Ожидается JSON.' });
     }
     next();
   });
@@ -98,19 +100,29 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     const csrfToken = /^[A-Za-z0-9_-]{43}$/.test(previous) ? previous : token();
     res.cookie('pm_csrf', csrfToken, cookieOptions).json({ csrfToken });
   });
-  app.post('/api/supplier-sources/:id/imports/upload', async (req, _res, next) => {
-    const c = await pool.connect();
-    let actor: Actor | null = null;
-    try { actor = await session(c, req); if (!actor.permissions.includes('suppliers.import')) fail(403); next(); } catch (error) {
-      if (error instanceof HttpError && [401,403].includes(error.status)) await audit(c,actor,'access.denied',undefined,undefined,'denied');
-      next(error);
-    } finally { c.release(); }
-  }, express.raw({ type: 'application/octet-stream', limit: '20mb' }));
+  function upload(permission:string) {
+    return async (req:Request, _res:Response, next:NextFunction) => {
+      const c=await pool.connect();
+      let actor:Actor|null=null;
+      try {
+        actor=await session(c,req);
+        if(!actor.permissions.includes(permission)) fail(403);
+      } catch(error) {
+        if(error instanceof HttpError && [401,403].includes(error.status))
+          await audit(c,actor,'access.denied',undefined,undefined,'denied');
+        next(error);return;
+      } finally { c.release(); }
+      next();
+    };
+  }
+  app.post('/api/supplier-sources/:id/imports/upload', upload('suppliers.import'), express.raw({ type: 'application/octet-stream', limit: '20mb' }));
+  app.post('/api/media/parts/:id/upload', upload('catalog.manage'), express.raw({ type: 'application/octet-stream', limit: '12mb',inflate:false }));
   type Action = (c: pg.PoolClient, req: Request, res: Response, a: Actor) => Promise<unknown>;
   function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true, retries = 0, retryUnique = false) {
     app[method](path, async (req, res) => {
       const c = await pool.connect();
       let actor: Actor | null = null;
+      let deferred: (()=>Promise<unknown>) | undefined;
       try {
         for (let attempt = 0; ; attempt++) {
           try {
@@ -125,6 +137,8 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
             delete res.locals.afterCommit;
             const payload = await action(c, req, res, actor!);
             await c.query('COMMIT');
+            // External media discovery must not hold a transaction or a connection while downloading.
+            if (typeof payload==='function') { deferred=payload as ()=>Promise<unknown>; break; }
             if (res.locals.afterCommit) void res.locals.afterCommit().catch(() => console.error('Could not record research result.'));
             if (payload && typeof payload === 'object' && 'download' in payload) res.send(payload.download);
             else res.json(payload ?? { ok: true });
@@ -142,6 +156,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
           }
         }
       } finally { c.release(); }
+      if(deferred) res.json(await deferred());
     });
   }
   route('post', '/api/auth/login', null, async (c, req, res) => {
@@ -260,6 +275,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   registerResearch((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, pool,
     options.research ?? { credentials: { read: async () => '' } });
   registerSpecifications((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
+  registerFiles((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, options.mediaLoad);
   registerMedia((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerFitment((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerPreview((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
@@ -278,7 +294,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     const status = err instanceof HttpError ? err.status : err instanceof z.ZodError ? 400 : code === '23505' ? 409 : ['23503', '23514', '22P02'].includes(code ?? '') ? 400 : (err as { type?: string }).type === 'entity.too.large' ? 413 : (err as { type?: string }).type === 'entity.parse.failed' ? 400 : 500;
     // Deliberately never log errors containing SQL parameters, bodies or cookies.
     if (status === 500) console.error('HTTP request failed (internal error).');
-    res.status(status).json({ error: err instanceof HttpError ? err.message : status === 400 ? 'Проверьте введённые данные.' : status === 409 ? 'Такая запись уже существует.' : 'Не удалось выполнить запрос.' });
+    res.status(status).json({ error: err instanceof HttpError ? err.message : status === 413 ? 'Файл или запрос слишком большой.' : status === 400 ? 'Проверьте введённые данные.' : status === 409 ? 'Такая запись уже существует.' : 'Не удалось выполнить запрос.' });
   });
   return app;
 }

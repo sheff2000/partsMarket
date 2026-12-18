@@ -76,8 +76,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     if(set) set.add(spec.state==='absent'?'':clean(spec.value+' '+spec.unit).toLowerCase());
   }
   const conflicts=[...values].filter(([,set])=>set.size>1).map(([name])=>name);
-  const media=(await c.query(`SELECT kind,caption,image_url,callout,view,stale,decision='pending' AS pending,
-    decision='exact' AND rights='allowed' AND rights_note<>'' AND image_url<>'' AS eligible,
+  const media=(await c.query(`SELECT id,kind,caption,image_url,file_digest,callout,view,stale,decision='pending' AS pending,
+    decision='exact' AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
     decision='exact' AND rights<>'allowed' AS restricted
     FROM media.checked_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY kind='photo' DESC,updated_at,id`,[id])).rows;
   const cars=(await c.query(`SELECT make,model,generation,modification,market,year_from,year_to,details,note,
@@ -110,7 +110,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     brand:key.brand_name,number:key.number,type:info.type,paths,
     specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
       .map(({name,value,unit,state})=>({name,value,unit,state})),
-    media:media.filter(r=>current(r) && r.eligible).map(({kind,caption,view,image_url,callout})=>({kind,caption,view,image_url,callout})),
+    media:media.filter(r=>current(r) && r.eligible).map(({id:item,kind,caption,view,image_url,file_digest,callout})=>
+      ({kind,caption,view,callout,image_url:file_digest?'/api/media/parts/'+id+'/files/'+item:image_url,local:!!file_digest})),
     fitment:cars.filter(current).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note})=>
       ({make,model,generation,modification,market,year_from,year_to,details,verdict,note})),
     relations:links.filter(current).map(({kind,brand,number,incoming,conditions,quantity})=>({kind,brand,number,incoming,conditions,quantity})),

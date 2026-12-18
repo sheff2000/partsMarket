@@ -5,10 +5,10 @@ import { lockEvidence, webUrl } from '../content/routes.js';
 
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const text=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0'));
-export const mediaKind=z.enum(['photo','marking','installed','packaging','diagram','crop','location']);
+export const mediaKind=z.enum(['photo','marking','installed','packaging','diagram','crop','outline','location']);
 const change=z.strictObject({
   part_revision:revision,brand_revision:revision,id:z.uuid().optional(),revision:z.union([revision,z.literal('0')]),
-  url:webUrl,source_revision:revision.optional(),kind:mediaKind,caption:text(400).refine(Boolean),
+  url:webUrl.nullish(),source_revision:revision.nullish(),kind:mediaKind,caption:text(400).refine(Boolean),
   view:text(100).default(''),image_url:z.union([z.literal(''),webUrl]).default(''),
   group_name:text(160).default(''),title:text(240).default(''),code:text(100).default(''),
   configuration:text(300).default(''),callout:text(60).default(''),
@@ -22,7 +22,7 @@ async function position(c:pg.PoolClient,d:Change,user:string) {
   await c.query('INSERT INTO media.assembly_groups(name,created_by) VALUES($1,$2) ON CONFLICT DO NOTHING',[d.group_name,user]);
   const group=(await c.query('SELECT id FROM media.assembly_groups WHERE catalog.strict_key(name)=catalog.strict_key($1)',[d.group_name])).rows[0];
   // Without a code or configuration, do not merge similar diagrams on different pages.
-  const origin=d.code && d.configuration ? new URL(d.url).origin : d.url;
+  const origin=d.url ? (d.code && d.configuration ? new URL(d.url).origin : d.url) : 'upload:'+d.id;
   const key=[group.id,origin,d.title,d.code,d.configuration];
   await c.query(`INSERT INTO media.diagrams(group_id,origin,title,code,configuration,created_by)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[...key,user]);
@@ -33,7 +33,7 @@ async function position(c:pg.PoolClient,d:Change,user:string) {
 }
 
 async function read(c:pg.PoolClient,id:string) {
-  const items=(await c.query(`SELECT i.*,u.display_name AS author,
+  const items=(await c.query(`SELECT i.*,f.width,f.height,u.display_name AS author,
     page.item->>'findings' AS search_findings,page.item->>'source_name' AS search_name,
     (i.decision='exact' AND NOT i.stale AND i.rights='allowed') AS eligible,
     coalesce((SELECT json_agg(DISTINCT jsonb_build_object('id',other.part_id,'callout',p.callout,
@@ -42,7 +42,7 @@ async function read(c:pg.PoolClient,id:string) {
       JOIN catalog.parts part ON part.id=other.part_id JOIN catalog.brands b ON b.id=part.brand_id
       JOIN catalog.part_numbers n ON n.id=part.primary_number_id
       WHERE p.diagram_id=pos.diagram_id AND NOT i.stale AND NOT other.stale AND other.part_id<>i.part_id),'[]') AS neighbors
-    FROM media.checked_items i JOIN staff.users u ON u.id=i.updated_by
+    FROM media.checked_items i LEFT JOIN media.files f ON f.digest=i.file_digest JOIN staff.users u ON u.id=i.updated_by
     LEFT JOIN enrichment.runs r ON r.id=i.run_id
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item
       WHERE item->>'url'=i.url LIMIT 1) page ON true
@@ -76,8 +76,22 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
     if (diagram && d.decision==='exact' && !(d.group_name && d.title && d.callout))
       fail(400,'Для точной позиции нужны группа, название схемы и обозначение на ней.');
     if (!diagram && (d.group_name || d.title || d.code || d.callout)) fail(400,'Позиция относится только к схеме.');
-    if (d.rights==='allowed' && !(d.rights_note && d.image_url)) fail(400,'Укажите ссылку на изображение и основание для публикации.');
+    if(old?.file_digest && d.image_url!==old.image_url) fail(409,'Адрес сохранённого изображения нельзя заменить. Добавьте другое изображение.');
+    if (d.rights==='allowed' && !(d.rights_note && (d.image_url || old?.file_digest))) fail(400,'Укажите ссылку на изображение и основание для публикации.');
     if (d.decision==='rejected' && !d.note) fail(400,'Укажите причину отклонения.');
+    if(old && !old.source_id) {
+      if(d.url || d.source_revision) fail(400,'У этого файла нет внешнего источника.');
+      const pos=diagram && d.decision==='exact' ? await position(c,d,actor.id) : null;
+      const item=(await c.query(`UPDATE media.items SET kind=$2,caption=$3,view=$4,group_name=$5,title=$6,code=$7,
+        configuration=$8,callout=$9,position_id=$10,decision=$11,rights=$12,rights_note=$13,note=$14,updated_by=$15,
+        local_brand=$16,local_number=$17,updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1 RETURNING *`,
+        [old.id,d.kind,d.caption,d.view,d.group_name,d.title,d.code,d.configuration,d.callout,pos,d.decision,
+          d.rights,d.rights_note,d.note,actor.id,key.brand_name,key.number])).rows[0];
+      await audit(c,actor,'media.item.saved','media.items',item.id,'success',
+        {part_id:id,before:JSON.stringify(old),after:JSON.stringify(item)});
+      return read(c,id);
+    }
+    if(!d.url) fail(400,'Укажите страницу источника.');
     const site=new URL(d.url);
     if (!old) await c.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,findings,recorded_by)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,[id,key.brand_id,key.brand_name,key.number,d.url,site.hostname.slice(0,200),d.caption,actor.id]);
