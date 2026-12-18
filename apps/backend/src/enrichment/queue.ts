@@ -1,3 +1,4 @@
+import { contextFor, dictionary, draftValues, matchDraft } from './drafts.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
@@ -34,7 +35,10 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const original = await validate(pool,run,true);
   const key = await secret(options,run.model)?.read();
   if (!key) throw new SearchError('Нет ключа провайдера.');
-  const { result, usage } = await searchPart(run,key,options.request,original);
+  const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
+  const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name) : undefined;
+  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy);
+  const output=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
@@ -49,6 +53,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
           [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
       }
     }
+    if ('attributes' in result) Object.assign(output,{drafted:await draftValues(db,run,result.attributes)});
     if ('materials' in result) {
       for (const item of result.materials) {
         // A second search must not reset decisions, including a rejection. Retain competing callouts.
@@ -80,7 +85,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       }
     } else if (run.block === 'translation') throw new SearchError('Получен пустой перевод.');
     const done = await db.query(`UPDATE enrichment.runs SET result=$2,usage=$3,status='completed',finished_at=clock_timestamp()
-      WHERE id=$1 AND status='running'`, [run.id,result,usage]);
+      WHERE id=$1 AND status='running'`, [run.id,output,usage]);
     if (!done.rowCount) throw new SearchError('Запуск устарел.');
     await db.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
       VALUES($1,'enrichment.run.completed','success','enrichment.runs',$2,$3)`, [run.started_by,run.id,{ part_id: run.part_id, block: run.block, sources: urls.length }]);
@@ -102,7 +107,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT id FROM enrichment.runs WHERE status='running' AND dispatched_at IS NULL AND prompt_version IN (2,3)
+        SELECT id FROM enrichment.runs WHERE status='running' AND dispatched_at IS NULL AND prompt_version IN (2,3,4)
         AND (SELECT count(*) FROM enrichment.runs WHERE status='running' AND dispatched_at IS NOT NULL)<2
         ORDER BY started_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`)).rows[0];
       await db.query('COMMIT');

@@ -63,13 +63,16 @@ const mockResearch = {
         {parameter:'Напряжение',value:'12',unit:'В',source_urls:[pages[0]+'#lamp',pages[0], 'https://example.org/unknown']},
         {parameter:'Напряжение',value:'24',unit:'В',source_urls:[pages[1]]},
         {parameter:'Мощность',value:'2',unit:'Вт',source_urls:['https://example.org/unknown']},
+        {parameter:'Длина',value:'45',unit:'мм',source_urls:[pages[0]]},
         {parameter:'Цвет',value:'',unit:'',source_urls:pages},
       ],
     } : !body.tools ? {name:'Фільтр',aliases:[],short_description:'Опис',description:''} : {
       sources: [{ url: researchRequests.length === 3 ? 'https://fabricated.example/' : 'https://example.org/part',
         source_name: 'Test source', original_name: 'Filter', findings: 'Test data' }], uncertainty: '',
       ...(body.text.format.name === 'part_text' ? { name: 'Фільтр', aliases: [], short_description: 'Опис', description: '' }
-        : { part_type: 'Фильтр', category_paths: [['Двигатель','Фильтры']] }),
+        : { part_type: 'Фильтр', category_paths: [['Двигатель','Фильтры']], changes:[
+          {path:['Двигатель'],parent:[],name:'Двигатель и системы',reason:'Объединить узлы'},
+          {path:['Двигатель'],parent:['Двигатель'],name:'Цикл',reason:'Недопустимо'}] }),
     };
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
       { type: 'web_search_call', status: 'completed', action: { sources: (specs?pages:pages.slice(0,1)).map(url=>({url})) } },
@@ -832,10 +835,24 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(request.text.format.strict, true);
     assert.equal(request.text.format.schema.additionalProperties, false);
     assert.equal(request.text.format.schema.properties.part_type, undefined);
+    const existing=await category('Двигатель');
     const tax = ok(await operator.request(path, 'POST', { ...launch, block: 'classification', model:'gpt-6.2-sol' }));
     const recommendation = await finish(tax.id);
     assert.equal(recommendation.model,'gpt-6.2-sol');
-    assert.equal(recommendation.prompt_version,3);
+    assert.equal(recommendation.prompt_version,4);
+    const context=JSON.parse(researchRequests.at(-1)?.input).taxonomy;
+    assert.ok(context.category_paths.some((path:string[])=>path[0]==='Двигатель'));
+    assert.ok(!JSON.stringify(context).includes(existing.id));
+    assert.equal(recommendation.result.anchors[0].id,existing.id);
+    assert.equal(recommendation.result.changes.length,1);
+    const revision=existing.revision;
+    const rename={revision,parent_id:null,name:'Система двигателя',expected_path:['Устарело'],expected_parent:[]};
+    status(await owner.request('/api/taxonomy/categories/'+existing.id,'PUT',rename),409);
+    ok(await owner.request('/api/taxonomy/categories/'+existing.id,'PUT',{...rename,expected_path:['Двигатель']}));
+    status(await owner.request('/api/taxonomy/parts/'+p.id,'PUT',{part_revision:p.revision,revision:'0',type_id:null,category_ids:[],primary_id:null,
+      proposal:{run_id:tax.id,brand_revision:p.brand_revision,paths:[['Двигатель','Фильтры']],anchors:[recommendation.result.anchors[0]]}}),409);
+    assert.equal(ok(await operator.request(path)).classification_draft.id,tax.id);
+    assert.equal((await list({progress:'review',brand_id:p.brand_id})).parts[0].tax_review,true);
     assert.match(researchRequests.at(-1)?.instructions,/Форсунка омывателя фары/);
     assert.match(researchRequests.at(-1)?.instructions,/сторону, место установки, цвет, размеры/);
     assert.equal(researchRequests.at(-1)?.model,'gpt-6.2-sol');
@@ -1006,7 +1023,14 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.deepEqual(run.result.attributes,[
       {parameter:'Напряжение',value:'12',unit:'В',source_urls:['https://example.org/part']},
       {parameter:'Напряжение',value:'24',unit:'В',source_urls:['https://example.org/manual']},
+      {parameter:'Длина',value:'45',unit:'мм',source_urls:['https://example.org/part']},
     ]);
+    assert.deepEqual(run.result.drafted,['Длина']);
+    const values=ok(await owner.request('/api/specifications/parts/'+p.id)).values;
+    assert.equal(values.length,1);
+    assert.equal(values[0].value,'45');
+    assert.equal(values[0].reviewed_at,null);
+    assert.equal(values[0].sources.length,1);
     assert.match(run.result.uncertainty,/исключена/);
     assert.equal(ok(await owner.request(contentPath(p))).sources.length,3);
     assert.deepEqual(ok(await owner.request(contentPath(p))).texts,before);
@@ -1023,6 +1047,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(ok(await owner.request(path)).runs[0].seen_by,ownerId);
     ok(await owner.request(path,'POST',{...launch,...basis(p)}));
     const next=await finished();
+    assert.deepEqual(next.result.drafted,[]);
     assert.equal(ok(await owner.request(contentPath(p))).sources.length,3);
     await save(p,{number:'REPLACED'});
     assert.equal(ok(await owner.request(path)).latest_spec_id,undefined);
@@ -1086,7 +1111,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(first.items.length,2);
     assert.equal(first.groups.length,0);
     assert.equal(ok(await owner.request(contentPath(p))).sources.length,1);
-    assert.equal((await list()).recent_drafts[0].block,'media');
+    assert.ok((await list()).recent_drafts.some((d:Json)=>d.block==='media' && d.id===p.id));
     assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].media_review,true);
     const row=first.items.find((i:Json)=>i.callout==='03A');
     const body={...basis(p),kind:'diagram',caption:'Фильтр',url:row.url,group_name:row.group_name,title:row.title,

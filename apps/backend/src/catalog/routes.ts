@@ -122,7 +122,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       UNION ALL SELECT part_id,NULL AS language,max(updated_at),updated_by,NULL AS name,'specifications'
       FROM specs.part_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'media'
-      FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by`;
+      FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by
+      UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending`;
     const mine = q.progress === 'mine';
     const personalJoin = mine ? ` JOIN (
       SELECT part_id, max(updated_at) AS saved_at FROM (${drafts}) draft
@@ -142,7 +143,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
       progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
-      progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,
+      progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id

@@ -240,6 +240,7 @@ async function researchPanel(part,actions) {
       const output=spec.seen_at ? el('details',{},el('summary',{},'Просмотренные предложения ИИ')) : el('div');
       output.append(specificationTable(spec.result,specs.apply));
       if (spec.result.uncertainty) output.append(el('p',{class:'notice'},spec.result.uncertainty));
+      if (spec.result.drafted?.length) output.append(el('p',{class:'help'},'При поиске сохранены черновики · ',spec.result.drafted.join(', ')));
       if (manage && !spec.seen_at) output.append(button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
         await api(path+'/'+spec.id+'/seen',{method:'POST',body:{}});
         await load();
@@ -252,9 +253,11 @@ async function researchPanel(part,actions) {
     const show=run=>{
       history.open=true;
       const item=history.querySelectorAll('.research-run')[data.runs.indexOf(run)];
+      if (!item) return actions.show('taxonomy');
       item.open=true;item.scrollIntoView({block:'nearest'});
     };
-    const lastTax=data.runs.find(r=>r.block==='classification'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
+    actions.taxDraft=data.classification_draft;
+    const lastTax=data.classification_draft || data.runs.find(r=>r.block==='classification'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
     const lastText=data.runs.find(r=>r.block==='text'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
@@ -264,7 +267,7 @@ async function researchPanel(part,actions) {
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
       feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
-        lastTax?button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(lastTax)):null));
+        lastTax?button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(data.runs.find(r=>r.id===lastTax.id)||lastTax)):null));
     historyHost.replaceChildren(...(data.runs.length?[history]:[]));
     if (running.length) timer=setTimeout(()=>{if(host.isConnected)update();},3000);
   }

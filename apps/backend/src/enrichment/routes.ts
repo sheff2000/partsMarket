@@ -72,7 +72,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const latest = (await c.query(history + ` AND r.block='specifications' AND r.brand_id=p.brand_id
       AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
       order + ' LIMIT 1', [id])).rows[0];
-    return { runs, more: rows.length > 10, latest_spec_id:latest?.id,
+    const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id])).rows[0];
+    return { runs, classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
       extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {
@@ -117,7 +118,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
         const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='classification' THEN 4 WHEN $5 IN ('specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
           [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');

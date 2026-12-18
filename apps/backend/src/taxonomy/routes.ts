@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { z } from 'zod';
+import { dictionary } from '../enrichment/drafts.js';
 import { lockEvidence } from '../content/routes.js';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 
@@ -17,6 +18,7 @@ const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: id
 const proposedName = entry.name.refine(v=>!v.includes('\0'));
 const proposal = z.strictObject({
   run_id:uuid, brand_revision:revision, type_name:proposedName.optional(),
+  anchors:z.array(z.object({id:uuid,names:z.array(proposedName).min(1)})).max(3).optional(),
   paths:z.array(z.array(proposedName).min(1).max(10)).max(3),
 }).refine(d=>d.type_name || d.paths.length);
 const assignment = z.strictObject({
@@ -68,12 +70,18 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
   for (const method of ['post', 'put'] as const) {
     const edit = method === 'put';
     write(method, edit ? '/categories/:id' : '/categories', async (c, req, _res, actor) => {
-      const d = (edit ? category.extend({ revision }) : category).parse(req.body);
+      const d = (edit ? category.extend({ revision, expected_path:z.array(proposedName).optional(), expected_parent:z.array(proposedName).optional() }) : category).parse(req.body);
       const id = edit ? uuid.parse(req.params.id) : null;
       await c.query('SELECT pg_advisory_xact_lock(742001,8)');
       const before = id ? (await c.query('SELECT * FROM taxonomy.categories WHERE id=$1 FOR UPDATE', [id])).rows[0] : null;
       if (id && !before) fail(404, 'Категория не найдена.');
       if (edit) check(before.revision, req.body.revision);
+      if (edit && 'expected_path' in d && d.expected_path) {
+        const {nodes}=await dictionary(c);
+        const current=(key:string|null)=>key ? nodes.find(n=>n.id===key)?.names : [];
+        check(JSON.stringify(current(id)),JSON.stringify(d.expected_path));
+        check(JSON.stringify(current(d.parent_id)),JSON.stringify('expected_parent' in d ? d.expected_parent : null));
+      }
       const values = [d.name, d.description, d.parent_id, d.sort_order];
       const row = (await c.query(edit
         ? 'UPDATE taxonomy.categories SET name=$1,description=$2,parent_id=$3,sort_order=$4 WHERE id=$5 RETURNING *'
@@ -141,6 +149,11 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
         d.type_id=match.id;
       }
       if (paths.length) await c.query('SELECT pg_advisory_xact_lock(742001,8)');
+      if (d.proposal.anchors?.length) {
+        const {nodes}=await dictionary(c);
+        for (const anchor of d.proposal.anchors)
+          check(JSON.stringify(nodes.find(n=>n.id===anchor.id)?.names),JSON.stringify(anchor.names));
+      }
       for (const path of paths) {
         let parent:string|null=null;
         for (const name of path) {

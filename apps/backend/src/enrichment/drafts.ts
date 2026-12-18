@@ -1,0 +1,94 @@
+import type pg from 'pg';
+
+type Node = { id:string; revision:string; names:string[] };
+type Type = { id:string; name:string; revision:string; paths:string[][] };
+export type Dictionary = { nodes:Node[]; types:Type[] };
+const norm=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
+const pathKey=(path:string[])=>JSON.stringify(path.map(norm));
+
+// Resolve matches against the complete catalog locally. Only send names, never IDs or private notes.
+export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
+  const result=await db.query(`WITH RECURSIVE tree AS (
+    SELECT id,revision,ARRAY[name] AS names FROM taxonomy.categories WHERE parent_id IS NULL
+    UNION ALL SELECT c.id,c.revision,t.names||c.name FROM tree t JOIN taxonomy.categories c ON c.parent_id=t.id
+  ) SELECT coalesce((SELECT json_agg(json_build_object('id',id,'revision',revision::text,'names',names)
+      ORDER BY cardinality(names),names) FROM tree),'[]') AS nodes,
+    coalesce((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'revision',t.revision::text,
+      'paths',coalesce((SELECT json_agg(c.names) FROM taxonomy.type_categories l JOIN tree c ON c.id=l.category_id
+        WHERE l.type_id=t.id),'[]')) ORDER BY t.name) FROM taxonomy.part_types t),'[]') AS types`);
+  return result.rows[0];
+}
+
+export function contextFor(dict:Dictionary,hint:string) {
+  const words=norm(hint).split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>=3);
+  const score=(s:string)=>words.filter(w=>norm(s).includes(w)).length;
+  let budget=7000;
+  function take<T>(rows:T[]) {
+    const selected:T[]=[];
+    const ranked=rows.map(row=>({row,text:JSON.stringify(row)})).map(r=>({...r,score:score(r.text)}));
+    for (const r of ranked.sort((a,b)=>b.score-a.score)) {
+      if (r.text.length+1>budget) continue;
+      selected.push(r.row);budget-=r.text.length+1;
+    }
+    return selected;
+  }
+  const types=take(dict.types.map(t=>({name:t.name,paths:t.paths})));
+  budget+=11000;
+  const category_paths=take(dict.nodes.map(n=>n.names));
+  return {types,category_paths,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
+}
+
+export function matchDraft(dict:Dictionary,result:{part_type:string;category_paths:string[][];
+    changes?:{path:string[];name:string;parent:string[];reason:string}[]}) {
+  const nodes=new Map(dict.nodes.map(n=>[pathKey(n.names),n]));
+  const type=dict.types.find(t=>norm(t.name)===norm(result.part_type));
+  if (type) result.part_type=type.name;
+  const anchors=result.category_paths.map(path=>{
+    for(let i=path.length;i>0;i--){
+      const node=nodes.get(pathKey(path.slice(0,i)));
+      if (node) {path.splice(0,i,...node.names);return node;}
+    }
+    return null;
+  });
+  const changes=(result.changes??[]).flatMap(change=>{
+    const node=nodes.get(pathKey(change.path)), parent=nodes.get(pathKey(change.parent));
+    const name=change.name.trim(),reason=change.reason.trim();
+    if(!node || (change.parent.length && !parent) || !name || name.length>200 || !reason || reason.length>500 ||
+      pathKey(change.parent.slice(0,node.names.length))===pathKey(node.names)) return [];
+    const next=[...(parent?.names??[]),name];
+    const duplicate=nodes.get(pathKey(next));
+    if((duplicate && duplicate.id!==node.id) || JSON.stringify(next)===JSON.stringify(node.names)) return [];
+    return [{node,parent:parent??null,name,reason}];
+  }).slice(0,3);
+  return {...result,changes,anchors,type_anchor:type ? {id:type.id,name:type.name} : null};
+}
+
+type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
+type Attribute={parameter:string;value:string;unit:string;source_urls:string[]};
+export async function draftValues(db:pg.PoolClient,run:Run,attributes:Attribute[]) {
+  const defs=(await db.query('SELECT id,name,unit,kind,options FROM specs.parameters')).rows;
+  const saved:string[]=[];
+  for(const p of defs) {
+    const rows=attributes.filter(a=>norm(a.parameter)===norm(p.name));
+    if (!rows.length || rows.some(a=>a.unit!==p.unit) || new Set(rows.map(a=>a.value)).size!==1) continue;
+    let value=rows[0]!.value;
+    if(p.kind==='number') {
+      value=value.replace(',','.');
+      if(!/^-?[0-9]{1,15}([.][0-9]{1,8})?$/.test(value)) continue;
+    }
+    if(p.kind==='boolean' && !['Да','Нет'].includes(value)) continue;
+    if(p.kind==='choice' && !p.options.includes(value)) continue;
+    const sources=(await db.query(`SELECT id,revision FROM evidence.part_sources WHERE part_id=$1 AND url=ANY($2::text[])
+      AND decision<>'rejected' AND brand_id=$3 AND catalog.strict_key(number)=catalog.strict_key($4)
+      AND catalog.strict_key(brand_name)=catalog.strict_key($5)`,[run.part_id,rows.flatMap(a=>a.source_urls),run.brand_id,run.number,run.brand])).rows;
+    if(!sources.length) continue;
+    const inserted=await db.query(`INSERT INTO specs.part_values(part_id,parameter_id,kind,state,value,brand_id,brand_name,number,updated_by,run_id)
+      VALUES($1,$2,$3,'known',$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+      [run.part_id,p.id,p.kind,value,run.brand_id,run.brand,run.number,run.started_by,run.id]);
+    if (!inserted.rowCount) continue;
+    await db.query(`INSERT INTO specs.value_sources SELECT $1,$2,* FROM unnest($3::uuid[],$4::bigint[])`,
+      [run.part_id,p.id,sources.map(s=>s.id),sources.map(s=>s.revision)]);
+    saved.push(p.name);
+  }
+  return saved;
+}

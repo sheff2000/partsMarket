@@ -8,6 +8,9 @@ const common = { sources: z.array(source), uncertainty: z.string() };
 const translation = z.strictObject({ name: z.string(), aliases: z.array(z.string()), short_description: z.string(), description: z.string() });
 const copy = translation.extend(common);
 const classification = z.strictObject({ ...common, part_type: z.string(), category_paths: z.array(z.array(z.string())) });
+const guidedClassification = classification.extend({changes:z.array(z.strictObject({
+  path:z.array(z.string()), name:z.string(), parent:z.array(z.string()), reason:z.string(),
+}))});
 const specifications = z.strictObject({ ...common, attributes: z.array(z.strictObject({
   parameter: z.string(), value: z.string(), unit: z.string(), source_urls: z.array(z.string()),
 })) });
@@ -81,16 +84,20 @@ const claudeResponse = z.object({
 });
 const returnedPages = z.array(z.object({ url: z.string(), type: z.literal('web_search_result') }));
 
-export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy) {
+export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown) {
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { translation, text:copy, classification, specifications, media }[input.block];
+  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
-  const classify = input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
+  const classify = taxonomy ? typeInstructions + '\n' + [
+    'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
+    'Если partial=true, справочник неполный. Для category_paths используй текущие пути, даже если предлагаешь изменение дерева.',
+    'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
+  ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
   const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions }[input.block];
   const instructions = translating ? task : guidance + '\n' + task;
-  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru' });
+  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy });
   const limit = translating ? 5000 : 8500;
   const requestBody = isClaude ? {
     model: input.model, max_tokens: limit, messages: [{ role: 'user', content: payload }],

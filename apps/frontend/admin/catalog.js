@@ -206,7 +206,7 @@ async function catalogPartsPage(rawParams) {
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
-        el('small',{},'Черновик · ',partLanguages[d.language] || (d.block==='media'?'Фото и схемы':'Характеристики'),' · ',date(d.updated_at)),
+        el('small',{},'Черновик · ',partLanguages[d.language] || ({media:'Фото и схемы',classification:'Тип и рубрики'}[d.block]||'Характеристики'),' · ',date(d.updated_at)),
       ],d.language,'pm-resume-link',d.language?'':d.block))));
   }
   renderRecent(data.recent_drafts);
@@ -224,6 +224,7 @@ async function catalogPartsPage(rawParams) {
       p.spec_review || p.spec_count ? openPart(p,
         p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
         null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null,
+      p.tax_review ? openPart(p,'Проверить · Рубрики',null,'pm-state review','classification') : null,
       p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,
         null,'pm-state '+(p.media_stale || p.media_review?'review':'ready'),'media') : null),
     el('div', { class:'help' }, 'Источников: ', p.source_count),
@@ -344,13 +345,17 @@ async function catalogPartPage(id, language) {
   if (has('suppliers.read')) panels.offers = el('div', {},linkOverview,await catalogSupplierRows(part.id,linkOverview));
   const tabs = el('div',{ class:'pm-views pm-tabs' });
   actions.show = name => {
+    const firstOpen=name==='taxonomy' && panels.taxonomy.hidden;
     for (const [key,panel] of Object.entries(panels)) panel.hidden = key !== name;
     for (const tab of tabs.children) tab.classList.toggle('chosen',tab.value===name);
+    if (firstOpen && actions.taxDraft && !taxonomy.querySelector('.tax-editor') && actions.classification)
+      actions.classification(actions.taxDraft,true);
   };
   for (const key of Object.keys(panels)) tabs.append(el('button',{ type:'button',value:key,onClick:()=>actions.show(key) },labels[key]));
   const ai = await researchPanel(part,actions);
   area.append(ai,tabs,...Object.values(panels));
   actions.show('content');
+  if (catalogLocation().params.get('block')==='classification') actions.show('taxonomy');
   return area;
 }
 

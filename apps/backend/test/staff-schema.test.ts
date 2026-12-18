@@ -108,7 +108,7 @@ describe('staff identity schema on an isolated PostgreSQL database', { concurren
   });
 
   it('applies migrations once and seeds ten scoped permissions and two groups', async () => {
-    assert.deepEqual(initiallyApplied, ['0001_staff_identity.sql', '0002_staff_permissions.sql', '0003_suppliers.sql', '0004_supplier_search_normalization.sql', '0005_supplier_workflow.sql', '0006_catalog_parts.sql', '0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql', '0011_research_workflow.sql', '0012_resume_drafts.sql', '0013_supplier_stock_reset.sql', '0014_specification_research.sql', '0015_part_specifications.sql', '0016_part_media.sql']);
+    assert.deepEqual(initiallyApplied, ['0001_staff_identity.sql', '0002_staff_permissions.sql', '0003_suppliers.sql', '0004_supplier_search_normalization.sql', '0005_supplier_workflow.sql', '0006_catalog_parts.sql', '0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql', '0011_research_workflow.sql', '0012_resume_drafts.sql', '0013_supplier_stock_reset.sql', '0014_specification_research.sql', '0015_part_specifications.sql', '0016_part_media.sql', '0017_research_drafts.sql']);
     assert.deepEqual(await applyMigrations(db), []);
     const permissions = await db.query<{ code: string }>('SELECT code FROM staff.permissions ORDER BY code');
     assert.deepEqual(permissions.rows.map((row) => row.code), [
