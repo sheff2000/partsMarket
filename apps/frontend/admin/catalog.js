@@ -137,7 +137,7 @@ async function catalogPage() {
 }
 async function catalogPartsPage(rawParams) {
   const canReadLinks = has('suppliers.read');
-  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'classification', 'progress'];
+  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'related', 'classification', 'progress'];
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
   const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles'),
@@ -160,6 +160,8 @@ async function catalogPartsPage(rawParams) {
     catalogField('Артикул', 'number', params.get('number'), { type: 'search', maxLength: 200 }),
     catalogSelect('Сравнение артикула', 'number_mode', [['strict', 'Точный номер или вариант записи'], ['candidate', 'Упрощённый поиск']], params.get('number_mode') || 'strict')),
     picker, taxonomyFilters(taxonomy, params),
+    catalogSelect('Связи запчастей','related',[['','Любые детали'],['replacement','Замены производителя'],
+      ['alternative','Аналоги'],['other','Для установки и ремонта'],['pending','Связи на проверке']],params.get('related')),
     vehicle,el('div',{class:'fields'},
       catalogField('Модельный год','model_year',params.get('model_year'),{type:'number',min:1886,max:2200}),
       catalogField('Рынок автомобиля','vehicle_market',params.get('vehicle_market'),{maxLength:100,placeholder:'Например, EU'})),
@@ -219,7 +221,7 @@ async function catalogPartsPage(rawParams) {
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
-        el('small',{},'Черновик · ',partLanguages[d.language] || ({media:'Фото и схемы',classification:'Тип и рубрики',fitment:'Автомобили'}[d.block]||'Характеристики'),' · ',date(d.updated_at)),
+        el('small',{},'Черновик · ',partLanguages[d.language] || ({media:'Фото и схемы',classification:'Тип и рубрики',fitment:'Автомобили',relations:'Связи деталей'}[d.block]||'Характеристики'),' · ',date(d.updated_at)),
       ],d.language,'pm-resume-link',d.language?'':d.block))));
   }
   renderRecent(data.recent_drafts);
@@ -238,6 +240,8 @@ async function catalogPartsPage(rawParams) {
         p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
         null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null,
       p.tax_review ? openPart(p,'Проверить · Рубрики',null,'pm-state review','classification') : null,
+      p.relation_count ? openPart(p,(p.relation_stale?'Сверить · ':p.relation_review?'Проверить · ':'')+'Связи деталей · '+p.relation_count,
+        null,'pm-state '+(p.relation_stale || p.relation_review?'review':'ready'),'relations') : null,
       p.fitment_count ? openPart(p,(p.fitment_stale?'Сверить · ':p.fitment_review?'Проверить · ':'')+'Автомобили · '+p.fitment_count,
         null,'pm-state '+(p.fitment_stale || p.fitment_review?'review':'ready'),'fitment') : null,
       p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,

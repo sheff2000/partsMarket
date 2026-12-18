@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
+import { relation, proposal as relationProposal } from '../relations/claims.js';
 import { claim, proposed } from '../fitment/claims.js';
 import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
@@ -15,13 +16,14 @@ const guidedClassification = classification.extend({changes:z.array(z.strictObje
 const specifications = z.strictObject({ ...common, attributes: z.array(z.strictObject({
   parameter: z.string(), value: z.string(), unit: z.string(), source_urls: z.array(z.string()),
 })) });
+const relations = z.strictObject({ ...common,relations:z.array(relationProposal) });
 const fitment = z.strictObject({ ...common,vehicles:z.array(proposed) });
 const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
 })) });
 export type Copy = z.infer<typeof translation>;
-export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media' | 'fitment'; model: string; prompt_version: number };
+export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media' | 'fitment' | 'relations'; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
 function canonical(value: string) {
@@ -63,6 +65,12 @@ const specificationInstructions = [
   'Если источники расходятся, верни отдельные варианты с одинаковым parameter и их собственными ссылками. Опиши расхождения в uncertainty. Не делай вывод об отсутствии из умолчания.',
   'Не добавляй артикулы, типы, автомобили, применяемость, цены и номера на схемах. Если сведений нет, верни пустой массив attributes и поясни пробелы.',
 ].join('\n');
+const relationInstructions=[
+  'Найди до 24 прямых связей исходной детали с другими каталожными номерами. Сверь каталоги производителя, историю замен, кроссы изготовителей аналогов, спецификации комплектов и инструкции установки. Одна связь и один источник на строку. source_url строго из sources.',
+  'brand, number, name — бренд запчасти, полный артикул с ведущими нулями и название ДРУГОЙ детали. Если исходный номер A, а новый B, укажи replaced_by для B. Если исходный B, а прежний A, укажи replaces для A. Только явная замена производителем. Не выводи прямую замену из цепочки, соседства, сходства или варианта написания.',
+  'alternative — другая деталь как возможный аналог исходной. pair — парная сторона, hardware — крепёж, required_with — обязательна для установки, optional_with — дополнительная, same_assembly — тот же узел, service_kit — сервисный комплект, repair_related — для сопутствующего ремонта. Не считай рекомендацию продавца доказательством обязательности, комплекта или взаимозаменяемости.',
+  'В reason укажи конкретное основание связи. В conditions передай ограничения исполнения, рынка, сроков, направления и дополнительные необходимые детали. quantity — строка с целым количеством для установки, если указано явно. Неизвестные поля оставь пустыми. Не выдумывай бренд или номер. Если связи не найдены, верни пустой relations. Противоречия объясни в uncertainty.',
+].join('\n');
 const fitmentInstructions=[
   'Собери до 24 утверждений о применяемости только для полного артикула. Одно сочетание автомобиля, условий и источника на строку. source_url строго из sources. Проверь каталоги изготовителя, дилерские таблицы и ограничения применения.',
   'make и model — марка и модель автомобиля. generation — поколение или код кузова, modification — модификация. engine — двигатель с кодом, trim — комплектация, body — кузов, transmission, drive, equipment — коробка, привод, оборудование и коды опций. market — рынок автомобиля, не страна магазина.',
@@ -97,14 +105,14 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment }[input.block];
+  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment, relations }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
     'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
     'Если partial=true, справочник неполный. Для category_paths используй текущие пути, даже если предлагаешь изменение дерева.',
     'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions }[input.block];
+  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions }[input.block];
   const instructions = translating ? task : guidance + '\n' + task;
   const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy });
   const limit = translating ? 5000 : 8500;
@@ -175,6 +183,15 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     }).slice(0,12);
     if (!result.sources.length) throw new SearchError('Ссылка на подтверждённую страницу не найдена. Проверьте бренд и артикул.');
     if (originalCount !== result.sources.length) result.uncertainty += ' Часть ссылок исключена. Сверьте утверждения с оставшимися источниками.';
+    if ('relations' in result) {
+      const allowed=new Set(result.sources.map(s=>s.url)), count=result.relations.length;
+      result.relations=result.relations.flatMap(({source_url,...data})=>{
+        const url=canonical(source_url), checked=relation.safeParse(data);
+        if (!url || !allowed.has(url) || !checked.success || !checked.data.reason) return [];
+        return [{...checked.data,source_url:url}];
+      }).slice(0,24);
+      if (count!==result.relations.length) result.uncertainty+=' Часть связей исключена из-за формата, объёма, отсутствия основания или источника.';
+    }
     if ('vehicles' in result) {
       const allowed=new Set(result.sources.map(s=>s.url)), count=result.vehicles.length;
       result.vehicles=result.vehicles.flatMap(({source_url,...data})=>{

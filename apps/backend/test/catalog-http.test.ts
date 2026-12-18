@@ -56,7 +56,14 @@ const mockResearch = {
     const car={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
       market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
       trim:'',transmission:'',drive:'',equipment:'',source_url:pages[0]};
-    const result = body.text.format.name==='part_fitment' ? {
+    const other={brand:'Related Brand',number:'NEW-01',name:'Фильтр',conditions:'Только EU',reason:'Таблица замен',
+      kind:'replaced_by',quantity:'',source_url:pages[0]+'#position'};
+    const result = body.text.format.name==='part_relations' ? {
+      sources:[{url:pages[0],source_name:'EPC',original_name:'Filter',findings:'Замена номера'}],uncertainty:'',
+      relations:[other,other,{...other,kind:'hardware',number:'BOLT-2',quantity:'2'},
+        {...other,brand:JSON.parse(body.input).brand,number:'SELF-ALIAS'},
+        {...other,number:'BAD',source_url:'https://invented.example/'},{...other,number:''}],
+    } : body.text.format.name==='part_fitment' ? {
       sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta'})),uncertainty:'Сверить годы',
       vehicles:[car,{...car,verdict:'excluded',source_url:pages[1],year_from:'2023'},car,
         {...car,source_url:'https://invented.example/'},{...car,year_to:'2019'}],
@@ -1254,5 +1261,118 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(saved.stale,false);
     ok(await owner.request(media,'PUT',{...diagram,id:item.id,revision:item.revision,source_revision:item.current_revision,callout:'3'}));
     assert.equal(ok(await owner.request(path)).claims[0].stale,true);
+  });
+
+  const relationPath=(p:Json)=>'/api/relations/parts/'+p.id;
+  const relationBody=(p:Json,q:Json,kind='replaced_by')=>({
+    ...basis(p),revision:'0',url:'https://example.org/relations/'+p.id,decision:'confirmed',target_id:q.id,
+    relation:{kind,brand:q.brand_name,number:q.numbers.find((n:Json)=>n.is_primary).number,name:q.name,
+      conditions:'С 2020',reason:'Каталог производителя',quantity:''},
+  });
+  it('resolves only strict brand and number matches, keeps directional chains and blocks cycles',async()=>{
+    const a=await part(undefined,'A-01','Old',['OWN']),b=await part(a.brand_id,'B-02','Next',['Alias-B']),c=await part(a.brand_id,'C-03');
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const body=relationBody(a,b),path=relationPath(a);
+    const match=async(number:string)=>ok(await reader.request('/api/relations/match?'+new URLSearchParams({brand:b.brand_name,number})));
+    assert.equal((await match('alias-b')).match.id,b.id);
+    assert.equal((await match('B02')).match,null);
+    assert.equal((await match('B02')).candidates[0].id,b.id);
+    status(await reader.request(path,'PUT',body),403);
+    status(await owner.request(path,'PUT',body,{csrf:false}),403);
+    status(await owner.request(path,'PUT',{...body,url:'javascript:alert(1)'}),400);
+    status(await owner.request(path,'PUT',{...body,target_id:c.id}),409);
+    status(await owner.request(path,'PUT',{...body,relation:{...body.relation,number:'OWN'}}),400);
+    status(await owner.request(path,'PUT',{...body,relation:{...body.relation,quantity:'0'}}),400);
+    const first=ok(await owner.request(path,'PUT',{...body,relation:{...body.relation,number:'Alias-B'}})).claims[0];
+    assert.equal(first.target_id,b.id);
+    assert.equal(first.target_primary,'B-02');
+    const second=ok(await owner.request(relationPath(c),'PUT',relationBody(c,b,'replaces')));
+    assert.deepEqual(second.chain.map((r:Json)=>[r.older,r.newer]),[[a.id,b.id],[b.id,c.id]]);
+    assert.equal(ok(await reader.request(relationPath(b))).claims.length,2);
+    assert.equal((await list({brand_id:a.brand_id,related:'replacement'})).total,3);
+    status(await owner.request(relationPath(c),'PUT',relationBody(c,a)),409);
+    status(await owner.request(relationPath(b),'PUT',relationBody(b,a)),409);
+    assert.equal(ok(await owner.request(contentPath(b))).sources.length,0);
+    ok(await owner.request(path,'PUT',relationBody(a,c,'alternative')));
+    assert.equal((await list({brand_id:a.brand_id,related:'alternative'})).total,2);
+    assert.equal(ok(await reader.request(path)).chain.length,2);
+    const edit={...body,id:first.id,revision:first.revision,source_revision:first.current_revision};
+    status(await owner.request(relationPath(c),'PUT',{...edit,...basis(c)}),404);
+    const withoutAlias=await save(b,{variants:[]});
+    const stale=ok(await reader.request(path));
+    assert.equal(stale.claims.find((r:Json)=>r.id===first.id).stale,true);
+    assert.equal(stale.chain.length,0);
+    assert.equal((await list({brand_id:a.brand_id,related:'pending'})).total,2);
+    ok(await owner.request(path,'PUT',edit));
+    status(await owner.request(path,'PUT',edit),409);
+    assert.equal(ok(await reader.request(path)).chain.length,2);
+    await save(withoutAlias,{number:'B-CHANGED'});
+    assert.equal(ok(await reader.request(path)).chain.length,0);
+    assert.equal((await detail(a.id)).numbers.length,2);
+  });
+
+  it('shows each direct statement once when replacement paths converge at different depths',async()=>{
+    const a=await part(undefined,'A'),b=await part(a.brand_id,'B'),c=await part(a.brand_id,'C'),d=await part(a.brand_id,'D');
+    for(const [from,to] of [[a,b],[b,c],[a,c],[c,d]] as const)
+      ok(await owner.request(relationPath(from),'PUT',relationBody(from,to)));
+    const chain=ok(await owner.request(relationPath(a))).chain;
+    assert.equal(chain.length,4);
+    assert.equal(new Set(chain.map((row:Json)=>row.id)).size,4);
+  });
+
+  it('serializes opposing concurrent replacements and preserves the winning direction',async()=>{
+    const a=await part(undefined,'OLD'),b=await part(a.brand_id,'NEW');
+    const second=(await employee(['admin.access','catalog.read','catalog.manage'])).browser;
+    const responses=await Promise.all([owner.request(relationPath(a),'PUT',relationBody(a,b)),
+      second.request(relationPath(b),'PUT',relationBody(b,a))]);
+    assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+    assert.equal(ok(await owner.request(relationPath(a))).claims.length,1);
+  });
+
+  it('collects sourced relationship drafts without creating goods, then explicitly creates and links a separate card',async()=>{
+    const p=await part(undefined,'OLD-01','Old filter',['SELF-ALIAS']),path=relationPath(p);
+    const history='/api/research/parts/'+p.id,settings=ok(await owner.request('/api/research/settings'));
+    const order={settings_revision:settings.revision,model:'gpt-5.4-mini',parts:[{id:p.id,...basis(p)}],blocks:['relations']};
+    const search=async()=>{
+      for(let i=0;i<100;i++){
+        const job=ok(await owner.request(history)).runs[0];
+        if(job.status==='running'){await delay(40);continue;}
+        assert.equal(job.status,'completed',job.error);
+        return job.result;
+      }
+      assert.fail('Research timed out');
+    };
+    const count=(await list()).total;
+    assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,1);
+    const result=await search();
+    assert.equal(result.drafted,2);
+    assert.match(result.uncertainty,/исключена/);
+    assert.equal((await list()).total,count);
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].relation_review,true);
+    assert.equal((await list()).recent_drafts[0].block,'relations');
+    const rows=ok(await owner.request(path)).claims;
+    assert.equal(rows.length,2);
+    assert.ok(rows.every((r:Json)=>r.decision==='pending' && !r.target_id));
+    const edit=(r:Json)=>({...basis(p),revision:r.revision,id:r.id,url:r.url,source_revision:r.current_revision,
+      relation:{kind:r.kind,brand:r.brand,number:r.number,name:r.name,quantity:String(r.quantity??''),reason:r.reason,conditions:r.conditions}});
+    const yes=edit(rows.find((r:Json)=>r.kind==='replaced_by')),no=edit(rows.find((r:Json)=>r.kind==='hardware'));
+    status(await owner.request(path,'PUT',{...yes,decision:'confirmed'}),400);
+    status(await owner.request(path,'PUT',{...yes,decision:'pending',create_target:true}),400);
+    const approved=ok(await owner.request(path,'PUT',{...yes,decision:'confirmed',create_target:true}));
+    const linked=approved.claims.find((r:Json)=>r.id===yes.id);
+    assert.equal(approved.chain[0].newer,linked.target_id);
+    assert.equal((await detail(linked.target_id)).brand_name,'Related Brand');
+    assert.equal((await list()).total,count+1);
+    assert.equal((await detail(p.id)).numbers.length,2);
+    assert.equal(ok(await owner.request(relationPath({id:linked.target_id}))).claims[0].part_id,p.id);
+    ok(await owner.request(path,'PUT',{...no,decision:'rejected',relation:{...no.relation,reason:'Другой узел'}}));
+    assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,0);
+    ok(await owner.request(history,'POST',{...basis(p),model:order.model,settings_revision:settings.revision,block:'relations'}));
+    assert.equal((await search()).drafted,0);
+    assert.equal(ok(await owner.request(path)).claims.length,2);
+    ok(await owner.request(contentPath(p)+'/sources/'+linked.source_id+'/review','POST',
+      {...basis(p),revision:linked.current_revision,decision:'rejected',review_note:'Неверный номер'}));
+    assert.equal(ok(await owner.request(path)).chain.length,0);
+    assert.equal((await list({brand_id:p.brand_id,progress:'stale'})).total,1);
   });
 });

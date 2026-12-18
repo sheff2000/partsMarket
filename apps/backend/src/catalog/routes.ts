@@ -98,6 +98,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),vehicle_market:z.string().trim().min(1).max(100).optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
+      related:z.enum(['replacement','alternative','other','pending']).optional(),
       classification: z.enum(['none','no_type','no_categories']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
@@ -110,6 +111,15 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       if (q.vehicle_market) scope.push('catalog.strict_key(f.market)=catalog.strict_key('+bind(q.vehicle_market)+')');
       conditions.push(`EXISTS(SELECT FROM fitment.checked_claims f WHERE f.part_id=p.id
         AND f.verdict='fits' AND f.decision='confirmed' AND NOT f.stale AND NOT f.conflict AND ${scope.join(' AND ')})`);
+    }
+    if (q.related) {
+      const scope={
+        replacement:"r.kind IN ('replaces','replaced_by')",alternative:"r.kind='alternative'",
+        other:"r.kind NOT IN ('replaces','replaced_by','alternative')",pending:"r.decision='pending' OR r.stale",
+      }[q.related];
+      const state=q.related==='pending' ? "r.decision<>'rejected'" : "r.decision='confirmed' AND NOT r.stale";
+      conditions.push(`EXISTS(SELECT FROM relations.checked_claims r WHERE (r.part_id=p.id OR r.target_id=p.id)
+        AND ${state} AND (${scope}))`);
     }
     if (q.type_id) conditions.push(`EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id=${bind(q.type_id)})`);
     if (q.category_id) conditions.push(`p.id IN (
@@ -136,7 +146,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'fitment'
-      FROM fitment.claims WHERE decision='pending' GROUP BY part_id,updated_by`;
+      FROM fitment.claims WHERE decision='pending' GROUP BY part_id,updated_by
+      UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'relations'
+      FROM relations.claims WHERE decision='pending' GROUP BY part_id,updated_by`;
     const mine = q.progress === 'mine';
     const personalJoin = mine ? ` JOIN (
       SELECT part_id, max(updated_at) AS saved_at FROM (${drafts}) draft
@@ -157,6 +169,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
       progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
       progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,progress.fitment_count,progress.fitment_review,progress.fitment_stale,
+      progress.relation_count,progress.relation_review,progress.relation_stale,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id

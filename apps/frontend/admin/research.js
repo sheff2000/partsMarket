@@ -39,7 +39,8 @@ async function researchOrder({title,detail,batchSize,translation=false,approval=
   const blocks = batchSize ? checks('blocks',[
     {id:'text',label:'Описание'},{id:'classification',label:'Тип и рубрики'},
     {id:'specifications',label:'Характеристики'},{id:'media',label:'Фото и схемы'},{id:'fitment',label:'Автомобили'},
-  ],['text','classification','specifications','media','fitment']) : null;
+    {id:'relations',label:'Замены и связи'},
+  ],['text','classification','specifications','media','fitment','relations']) : null;
   function updateOrder() {
     const count=blocks?.querySelectorAll('input:checked').length;
     if (blocks) cost.textContent=count ? 'Платных запусков — до '+batchSize*count : 'Выберите хотя бы один блок';
@@ -154,10 +155,11 @@ function specificationTable(result,apply) {
 async function researchPanel(part,actions) {
   const path='/api/research/parts/'+part.id;
   const specs=specificationBlock(part,actions), media=mediaBlock(part,actions), fitment=fitmentBlock(part,actions);
+  const relations=relationBlock(part,actions);
   const host=el('div'), historyHost=el('div');
-  const panel=el('div',{class:'research-panel'},host,specs.panel,media.panel,fitment.panel,historyHost);
+  const panel=el('div',{class:'research-panel'},host,specs.panel,media.panel,fitment.panel,relations.panel,historyHost);
   const manage=has('catalog.manage');
-  const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили'};
+  const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
   let config, page=1, timer, version=0;
   const watching=new Set();
@@ -178,6 +180,9 @@ async function researchPanel(part,actions) {
     if (result.uncertainty) info.append(el('p',{class:'notice'},result.uncertainty));
     if (run.block==='specifications') {
       info.append(specificationTable(result));
+    } else if (run.block==='relations') {
+      for (const r of result.relations) info.append(el('p',{},sourceLink({url:r.source_url,source_name:r.brand+' '+r.number}),
+        ' · ',[relationLabels[r.kind],r.name,r.conditions,r.reason].filter(Boolean).join(' · ')));
     } else if (run.block==='fitment') {
       for (const car of result.vehicles) info.append(el('p',{},sourceLink({url:car.source_url,source_name:vehicleLabel(car)}),
         ' · ',[verdictLabel[car.verdict],car.year_from,car.year_to,car.market,car.note].filter(Boolean).join(' · ')));
@@ -195,7 +200,7 @@ async function researchPanel(part,actions) {
       if (usable) info.append(button('Проверить тип и рубрики',()=>actions.classification(run)));
     }
     if (run.block!=='specifications') for (const source of result.sources||[]) info.append(el('div',{class:'research-source'},sourceLink(source),el('div',{},source.findings)));
-    if (usable && !run.seen_at && !['translation','media','fitment'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
+    if (usable && !run.seen_at && !['translation','media','fitment','relations'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
       if(!confirm('Отклонить предложение? Уже сохранённые материалы останутся.')) return;
       catalogSubmit(e.currentTarget,async()=>{await api(path+'/'+run.id+'/dismiss',{method:'POST',body:{}});await load();});
     }));
@@ -221,11 +226,11 @@ async function researchPanel(part,actions) {
     for(const run of runs) {
       if (run.status!=='running' && watching.delete(run.id) && run.status==='completed') {
         await actions.reloadContent(run.block);
-        await Promise.all([actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment()]);
+        await Promise.all([actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment(),actions.refreshRelations()]);
       }
     }
     function launch(block) {
-      const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы',fitment:'Найти автомобили'}[block];
+      const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы',fitment:'Найти автомобили',relations:'Найти связи'}[block];
       const b=button(title,()=>catalogSubmit(b,async()=>{
         const choice=await researchOrder({title,detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number});
         if (choice) await actions.start(block,choice);
@@ -236,6 +241,7 @@ async function researchPanel(part,actions) {
     const latest=data.runs[0];
     const showSpecs = spec?.status==='completed' && !spec.dismissed_at && !spec.stale;
     specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
+    if (manage) relations.launch.replaceChildren(launch('relations'));
     if (manage) fitment.launch.replaceChildren(launch('fitment'));
     if (manage) media.launch.replaceChildren(launch('media'));
     if (manage) specs.launch.replaceChildren(launch('specifications'));
@@ -266,7 +272,7 @@ async function researchPanel(part,actions) {
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
     else if(latest?.error) feedback.append(el('span',{class:'pm-error'},latest.error));
-    else if(!['specifications','media'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
+    else if(!['specifications','media','fitment','relations'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
     host.replaceChildren(el('div',{class:'pm-ai-tools'},el('div',{},el('strong',{},'Поиск с ИИ'),el('div',{class:'help'},
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
