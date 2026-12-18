@@ -13,12 +13,12 @@ const settings = z.strictObject({
   key: z.string().trim().regex(/^sk-[a-zA-Z0-9_-]{12,500}$/).optional(),
 });
 const item = z.strictObject({ id: z.uuid(), part_revision: revision, brand_revision: revision });
-const block = z.enum(['text','classification']);
+const block = z.enum(['text','classification','specifications']);
 // Each model ID maps to exactly one provider and its server-side credentials.
 const selection = { settings_revision: revision, model: modelId.optional() };
 const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block, ...selection });
 const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
-  block: z.enum(['text','classification','translation']), input_revision: revision.optional(),
+  block: z.enum(['text','classification','translation','specifications']), input_revision: revision.optional(),
   target_revision: z.union([revision,z.literal('0')]).optional() });
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
@@ -56,14 +56,22 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
   route('get', path, 'catalog.read', async (c,req) => {
     const id = z.uuid().parse(req.params.id);
     const { page } = z.strictObject({ page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
-    const rows = (await c.query(`SELECT r.*,u.display_name AS author,
+    const history = `SELECT r.*,u.display_name AS author,
       (r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
        OR catalog.strict_key(r.number)<>n.strict_key) AS stale,
       (r.status='running' AND r.dispatched_at<now()-interval '5 minutes') AS expired
       FROM enrichment.runs r JOIN staff.users u ON u.id=r.started_by JOIN catalog.parts p ON p.id=r.part_id
       JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
-      WHERE r.part_id=$1 ORDER BY r.started_at DESC, r.id DESC LIMIT 11 OFFSET $2`, [id,(page-1)*10])).rows;
-    return { runs: rows.slice(0,10), more: rows.length > 10 };
+      WHERE r.part_id=$1`;
+    const order = ' ORDER BY r.started_at DESC,r.id DESC';
+    const rows = (await c.query(history + order + ' LIMIT 11 OFFSET $2', [id,(page-1)*10])).rows;
+    const runs = rows.slice(0,10);
+    // Keep the most recent matching specification search accessible even after many unrelated jobs.
+    const latest = (await c.query(history + ` AND r.block='specifications' AND r.brand_id=p.brand_id
+      AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
+      order + ' LIMIT 1', [id])).rows[0];
+    return { runs, more: rows.length > 10, latest_spec_id:latest?.id,
+      extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {
     if (!authorize(actor.permissions)) fail(403);
@@ -103,7 +111,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
         skipped.push({ id:part.id,reason:'Уже заполнено или есть результат' }); continue;
       }
       const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='classification' THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','specifications') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
         [part.id,row.brand_id,row.brand,row.number,d.block,d.block==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
       if (!run) {
         if (!bulk) fail(409,'Блок уже в работе.');
@@ -116,11 +124,23 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     if (ids.length) res.locals.afterCommit = () => Promise.all([drainResearch(pool,options), ...(bulk ? [drainResearch(pool,options)] : [])]);
     return { id: ids[0], count: ids.length, batch_id: batchId, skipped };
   });
+  route('post', path + '/:run/seen', 'catalog.manage', async (c,req,_res,actor) => {
+    if (!authorize(actor.permissions)) fail(403);
+    const id = z.uuid().parse(req.params.id), run = z.uuid().parse(req.params.run);
+    const result = await c.query(`UPDATE enrichment.runs r SET seen_by=$3,seen_at=clock_timestamp()
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+      WHERE r.id=$1 AND r.part_id=$2 AND p.id=r.part_id AND r.status='completed' AND r.block='specifications'
+        AND r.dismissed_at IS NULL AND r.seen_at IS NULL AND r.brand_id=p.brand_id
+        AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key`, [run,id,actor.id]);
+    if (!result.rowCount) fail(409,'Результат уже просмотрен или недоступен.');
+    await audit(c,actor,'enrichment.run.seen','enrichment.runs',run,'success',{part_id:id});
+    return { ok:true };
+  });
   route('post', path + '/:run/dismiss', 'catalog.manage', async (c,req,_res,actor) => {
     if (!authorize(actor.permissions)) fail(403);
     const id = z.uuid().parse(req.params.id), run = z.uuid().parse(req.params.run);
     const result = await c.query(`UPDATE enrichment.runs SET dismissed_by=$3,dismissed_at=clock_timestamp()
-      WHERE id=$1 AND part_id=$2 AND status='completed' AND dismissed_by IS NULL`, [run,id,actor.id]);
+      WHERE id=$1 AND part_id=$2 AND status='completed' AND dismissed_by IS NULL AND seen_at IS NULL`, [run,id,actor.id]);
     if (!result.rowCount) fail(409, 'Результат недоступен или уже отклонён.');
     await audit(c,actor,'enrichment.run.dismissed','enrichment.runs',run,'success',{ part_id: id });
     return { ok: true };

@@ -49,14 +49,25 @@ const mockResearch = {
     const body = JSON.parse(String(init?.body));
     researchRequests.push(body);
     await delay(250);
-    const result = !body.tools ? {name:'Фільтр',aliases:[],short_description:'Опис',description:''} : {
+    const specs = body.text.format.name==='part_specifications';
+    const pages = ['https://example.org/part','https://example.org/manual'];
+    const result = specs ? {
+      sources:pages.map((url,i)=>({url,source_name:'Source '+i,original_name:'Lamp',findings:'Voltage '+(i?24:12)})),
+      uncertainty:'Проверьте напряжение.',
+      attributes:[
+        {parameter:'Напряжение',value:'12',unit:'В',source_urls:[pages[0]+'#lamp',pages[0], 'https://example.org/unknown']},
+        {parameter:'Напряжение',value:'24',unit:'В',source_urls:[pages[1]]},
+        {parameter:'Мощность',value:'2',unit:'Вт',source_urls:['https://example.org/unknown']},
+        {parameter:'Цвет',value:'',unit:'',source_urls:pages},
+      ],
+    } : !body.tools ? {name:'Фільтр',aliases:[],short_description:'Опис',description:''} : {
       sources: [{ url: researchRequests.length === 3 ? 'https://fabricated.example/' : 'https://example.org/part',
         source_name: 'Test source', original_name: 'Filter', findings: 'Test data' }], uncertainty: '',
       ...(body.text.format.name === 'part_text' ? { name: 'Фільтр', aliases: [], short_description: 'Опис', description: '' }
         : { part_type: 'Фильтр', category_paths: [['Двигатель','Фильтры']] }),
     };
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
-      { type: 'web_search_call', status: 'completed', action: { sources: [{ url: 'https://example.org/part' }] } },
+      { type: 'web_search_call', status: 'completed', action: { sources: (specs?pages:pages.slice(0,1)).map(url=>({url})) } },
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] },
     ] });
   },
@@ -878,5 +889,57 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(claudeRequests.at(-1)?.model,order.model);
     assert.equal(ok(await operator.request(settings)).model,current.model);
     assert.equal((await db.query("SELECT details->>'model' AS model FROM staff.audit_events WHERE event_code='enrichment.run.started' AND resource_id=$1",[job.id])).rows[0].model,order.model);
+  });
+
+  it('keeps competing specification claims with their own matched URLs, independent of reviewed texts', async () => {
+    const p=await part(), path='/api/research/parts/'+p.id;
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const source=await confirmed(p);
+    for(const lang of ['ru','uk']) ok(await owner.request(contentPath(p)+'/texts/'+lang,'PUT',{...translation(p,[source]),finish:true}));
+    const before=ok(await owner.request(contentPath(p))).texts;
+    const settings=ok(await owner.request('/api/research/settings'));
+    const launch={block:'specifications',settings_revision:settings.revision,model:'gpt-6.2-sol'};
+    const batch={...launch,parts:[{id:p.id,...basis(p)}]};
+    status(await reader.request(path,'POST',{...launch,...basis(p)}),403);
+    const job=ok(await owner.request('/api/research/batch','POST',batch));
+    assert.equal(job.count,1);
+    const finished=async()=>{
+      for(let i=0;i<100;i++){
+        const data=ok(await owner.request(path)), run=data.runs[0];
+        if(run.status==='running'){await delay(40);continue;}
+        assert.equal(run.status,'completed',run.error);
+        assert.equal(data.latest_spec_id,run.id);
+        return run;
+      }
+      assert.fail('Search timed out');
+    };
+    const run=await finished();
+    assert.equal(run.id,job.id);
+    assert.equal(run.prompt_version,3);
+    assert.match(researchRequests.at(-1)?.instructions,/2 CP/);
+    assert.deepEqual(run.result.attributes,[
+      {parameter:'Напряжение',value:'12',unit:'В',source_urls:['https://example.org/part']},
+      {parameter:'Напряжение',value:'24',unit:'В',source_urls:['https://example.org/manual']},
+    ]);
+    assert.match(run.result.uncertainty,/исключена/);
+    assert.equal(ok(await owner.request(contentPath(p))).sources.length,3);
+    assert.deepEqual(ok(await owner.request(contentPath(p))).texts,before);
+    const review={brand_id:p.brand_id,progress:'review'};
+    assert.equal((await list(review)).parts[0].spec_review,true);
+    assert.equal((await list({...review,progress:'ready'})).total,1);
+    assert.equal(ok(await owner.request('/api/research/batch','POST',batch)).count,0);
+    const seen=path+'/'+job.id+'/seen';
+    status(await reader.request(seen,'POST',{}),403);
+    status(await owner.request(seen,'POST',{},{csrf:false}),403);
+    ok(await owner.request(seen,'POST',{}));
+    status(await owner.request(seen,'POST',{}),409);
+    assert.equal((await list(review)).total,0);
+    assert.equal(ok(await owner.request(path)).runs[0].seen_by,ownerId);
+    ok(await owner.request(path,'POST',{...launch,...basis(p)}));
+    const next=await finished();
+    assert.equal(ok(await owner.request(contentPath(p))).sources.length,3);
+    await save(p,{number:'REPLACED'});
+    assert.equal(ok(await owner.request(path)).latest_spec_id,undefined);
+    status(await owner.request(path+'/'+next.id+'/seen','POST',{}),409);
   });
 });

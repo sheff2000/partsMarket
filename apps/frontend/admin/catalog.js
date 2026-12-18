@@ -187,9 +187,11 @@ async function catalogPartsPage(rawParams) {
     count.textContent = 'Выбрано: ' + chosen.size;
   }
   if (manage) batch.append(count, launch('Подготовить описания','text'), launch('Предложить категории','classification'),
+    launch('Найти характеристики','specifications'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
-  function openPart(p, label, lang, className = '') {
-    return catalogLink(label, catalogPath('parts', p.id, lang ? new URLSearchParams({ lang }) : null), {
+  function openPart(p, label, lang, className = '', block = '') {
+    const target = block ? new URLSearchParams({block}) : lang ? new URLSearchParams({lang}) : null;
+    return catalogLink(label, catalogPath('parts', p.id, target), {
       class: className, onClick: () => {
         try { sessionStorage.setItem('catalog-back', JSON.stringify({ hash:location.hash, top:window.scrollY, id:p.id })); }
         catch { /* Navigation also works without browser storage. */ }
@@ -219,7 +221,8 @@ async function catalogPartsPage(rawParams) {
     el('div',{class:'pm-states'},
       !['draft','stale','ready'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
         ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
-      languageLink(p,'ru','RU'),languageLink(p,'uk','UA')),
+      languageLink(p,'ru','RU'),languageLink(p,'uk','UA'),
+      p.spec_review ? openPart(p,'Характеристики',null,'pm-state review','specifications') : null),
     el('div', { class:'help' }, 'Источников: ', p.source_count),
     p.last_at ? el('div', { class:'help' }, date(p.last_at)) : null);
   const rows = data.parts.map(p => [

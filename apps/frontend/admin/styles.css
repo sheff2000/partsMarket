@@ -285,3 +285,14 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-cost{display:flex;align-items:baseline;justify-content:space-between;gap:4px 14px;flex-wrap:wrap;padding-top:14px;margin-top:16px;border-top:1px solid #dce2e7;font-size:14px}
 .pm-cost span{color:#526772}
 @media(max-width:550px){.pm-order{padding:16px}.pm-order .actions{display:flex;flex-direction:column-reverse}.pm-order .fields{grid-template-columns:1fr;gap:10px}}
+
+.pm-spec-panel{border-top:1px solid #dce2e7;padding-top:10px;margin-top:12px}
+.pm-spec-panel summary,.pm-specs summary{cursor:pointer;font-weight:600;color:#225b57}
+.pm-spec-panel[open]>summary{margin-bottom:12px}
+.pm-specs{margin:12px 0;overflow-wrap:anywhere}
+.pm-specs table{table-layout:fixed}
+.pm-specs th{white-space:normal}
+.pm-specs td:first-child{width:30%}
+.pm-specs details+details{margin-top:6px}
+.pm-specs .pm-state{display:block;width:fit-content;margin-top:6px;white-space:normal}
+@media(max-width:550px){.pm-specs thead{display:none}.pm-specs tr{display:block;padding:12px 0;border-bottom:1px solid #dce2e7}.pm-specs td,.pm-specs td:first-child{display:block;width:auto;padding:3px 0;border:none}}

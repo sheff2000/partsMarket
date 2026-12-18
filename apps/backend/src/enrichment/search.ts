@@ -7,8 +7,11 @@ const common = { sources: z.array(source), uncertainty: z.string() };
 const translation = z.strictObject({ name: z.string(), aliases: z.array(z.string()), short_description: z.string(), description: z.string() });
 const copy = translation.extend(common);
 const classification = z.strictObject({ ...common, part_type: z.string(), category_paths: z.array(z.array(z.string())) });
+const specifications = z.strictObject({ ...common, attributes: z.array(z.strictObject({
+  parameter: z.string(), value: z.string(), unit: z.string(), source_urls: z.array(z.string()),
+})) });
 export type Copy = z.infer<typeof translation>;
-export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation'; model: string; prompt_version: number };
+export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications'; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
 function canonical(value: string) {
@@ -42,6 +45,14 @@ const typeInstructions = [
   'Сохраняй конструктивные отличия, если это разные изделия: облицовка бампера и усилитель бампера, крыло и подкрылок.',
   'В category_paths предложи только повторно используемые рубрики. Исключи артикулы, единичные исполнения и повторяющиеся пути.',
 ].join('\n');
+const specificationInstructions = [
+  'Найди до 30 характеристик самой детали по точному номеру. В attributes каждое утверждение отдельной строкой.',
+  'parameter — короткое название без единиц. value — значение без единицы. unit — единица измерения для чисел, иначе пустая строка. Для каждого значения в source_urls укажи только URL из sources, где оно явно подтверждено для этого номера.',
+  'Рассмотри сторону и расположение отдельно, материал, цвет, покрытие, конструкцию, исполнение, размеры, массу нетто, комплектность и профильные параметры. Не переноси данные упаковки, продавца, заменителя или другой позиции.',
+  'Примеры: «Сторона» — «Левая», «Напряжение» — «12» и «В». Не превращай 2 CP в 2 Вт. Исполнение под окраску не доказывает наличие грунта. Вес без уточнения нетто не записывай как массу детали.',
+  'Если источники расходятся, верни отдельные варианты с одинаковым parameter и их собственными ссылками. Опиши расхождения в uncertainty. Не делай вывод об отсутствии из умолчания.',
+  'Не добавляй артикулы, типы, автомобили, применяемость, цены и номера на схемах. Если сведений нет, верни пустой массив attributes и поясни пробелы.',
+].join('\n');
 const openaiResponse = z.object({
   status: z.literal('completed'),
   usage: z.object({ input_tokens: z.int(), output_tokens: z.int() }).nullish(),
@@ -63,10 +74,11 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = translating ? translation : input.block === 'text' ? copy : classification;
+  const schema = { translation, text:copy, classification, specifications }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const instructions = translating ? translationInstructions : guidance + '\n' + (input.block === 'text' ? textInstructions : classify);
+  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions }[input.block];
+  const instructions = translating ? task : guidance + '\n' + task;
   const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru' });
   const limit = translating ? 5000 : 8500;
   const requestBody = isClaude ? {
@@ -136,6 +148,17 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     }).slice(0,12);
     if (!result.sources.length) throw new SearchError('Ссылка на подтверждённую страницу не найдена. Проверьте бренд и артикул.');
     if (originalCount !== result.sources.length) result.uncertainty += ' Часть ссылок исключена. Сверьте утверждения с оставшимися источниками.';
+    if ('attributes' in result) {
+      const allowed = new Set(result.sources.map(s => s.url));
+      const count = result.attributes.length;
+      result.attributes = result.attributes.flatMap(item => {
+        const parameter = item.parameter.trim(), value = item.value.trim(), unit = item.unit.trim();
+        const source_urls = [...new Set(item.source_urls.map(canonical).filter((url): url is string => !!url && allowed.has(url)))];
+        if (!source_urls.length || !parameter || !value || parameter.length>120 || value.length>500 || unit.length>24) return [];
+        return [{ parameter, value, unit, source_urls }];
+      }).slice(0,30);
+      if (result.attributes.length !== count) result.uncertainty += ' Часть характеристик исключена из-за формата, объёма или отсутствия подтверждённых ссылок.';
+    }
   }
   return { result, usage };
 }
