@@ -144,6 +144,12 @@ async function partContentBlock(part, actions, requestedLanguage) {
     }
     host.replaceChildren(status,el('div',{class:'pm-workspace'},form,rail));
   }
+  actions.editLanguage=key=>{
+    if(lang===key) return true;
+    if(!clearToSwitch()) return false;
+    lang=key; status.textContent=''; render();
+    return true;
+  };
   actions.text=(key,suggestion)=>{
     if (!partLanguages[key] || !clearToSwitch()) return;
     actions.show('content'); lang=key; render(suggestion);

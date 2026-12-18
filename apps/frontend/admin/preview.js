@@ -1,0 +1,175 @@
+'use strict';
+
+function buyerCard(card,edition) {
+  const {copy,language}=edition;
+  const uk=language==='uk',t=(ru,ua)=>uk?ua:ru;
+  const join=items=>items.filter(Boolean).join(' · ');
+  const box=el('article',{class:'pv-product',lang:language});
+  const section=(label,items)=>{ if(items.length) box.append(el('section',{},el('h3',{},label),items)); };
+  const number=card.brand+' '+card.number;
+  const path=card.paths[0]?.path;
+  if(path) box.append(el('div',{class:'pv-path'},path.join('  ›  ')));
+  box.append(el('h2',{},copy?.name||number));
+  if(copy) box.append(el('div',{class:'pv-id'},el('strong',{},card.brand),el('span',{},'Артикул ',card.number)));
+  if(card.type) box.append(el('div',{class:'pv-type'},card.type));
+  if(copy) box.append(el('p',{class:'pv-summary'},copy.summary));
+  if(copy?.description && copy.description!==copy.summary) box.append(el('p',{class:'pv-copy'},copy.description));
+
+  section('Характеристики',card.specifications.map(s=>el('div',{class:'pv-param'},
+    el('span',{},s.name),el('strong',{},s.state==='absent'?t('Отсутствует','Відсутнє'):[s.value,s.unit].filter(Boolean).join(' ')))));
+  const range=(a,b)=>a && a===b?a:a || b?(a||'?')+' – '+(b||'?'):'';
+  const fields={engine:t('Двигатель','Двигун'),body:'Кузов',trim:t('Комплектация','Комплектація'),
+    transmission:'Коробка передач',drive:t('Привод','Привід'),equipment:t('Оснащение','Оснащення')};
+  section(t('Применяемость','Застосовність'),card.fitment.map(v=>{
+    const years=range(v.year_from,v.year_to),dates=range(v.details.production_from,v.details.production_to);
+    return el('div',{class:'pv-line'},
+      el('strong',{},vehicleLabel(v)),el('span',{class:'pv-verdict '+v.verdict},
+        v.verdict==='fits'?t('Подходит','Підходить'):t('Не подходит','Не підходить')),
+      el('div',{},join([years && t('Модельные годы ','Модельні роки ')+years,dates && t('Выпуск ','Випуск ')+dates,v.market])),
+      el('div',{},join(Object.entries(fields).map(([k,label])=>v.details[k] && label+' — '+v.details[k]))),
+      v.note?el('div',{},v.note):null);
+  }));
+  if(card.fitment.length) box.append(el('p',{class:'help'},t('Перед заказом сверьте исполнение и комплектацию автомобиля.',
+    'Перед замовленням звірте виконання та комплектацію автомобіля.')));
+  const rolesUk={alternative:'Можливий аналог',pair:'Парна деталь',hardware:'Кріплення',required_with:'Потрібно для монтажу',
+    optional_with:'Додатково для монтажу',same_assembly:'У тому самому вузлі',service_kit:'Сервісний комплект',repair_related:'Для супутнього ремонту'};
+  const reverseUk={...rolesUk,alternative:'Ця деталь вказана як аналог для',hardware:'Ця деталь слугує кріпленням для',
+    required_with:'Ця деталь потрібна для монтажу',optional_with:'Ця деталь запропонована для монтажу',service_kit:'Ця деталь є сервісним комплектом для'};
+  const replacement=r=>['replaced_by','replaces'].includes(r.kind);
+  function related(r) {
+    const other=r.brand+' '+r.number;
+    const label=uk?(r.incoming?reverseUk:rolesUk)[r.kind]:(r.incoming?incomingLabels:relationLabels)[r.kind];
+    const newer=(r.kind==='replaced_by')!==r.incoming;
+    return el('div',{class:'pv-line'},replacement(r)?el('strong',{},newer?number+' → '+other:other+' → '+number):
+      el('div',{},label,' · ',el('strong',{},other)),el('div',{},join([r.conditions,r.quantity && r.quantity+' шт.'])));
+  }
+  section(t('Замены производителя · от старого номера к новому','Заміни виробника · від старого номера до нового'),
+    card.relations.filter(replacement).map(related));
+  section(t('Аналоги и связанные детали','Аналоги та пов’язані деталі'),card.relations.filter(r=>!replacement(r)).map(related));
+  section(t('Фото и схемы','Фото й схеми'),card.media.map(m=>el('div',{class:'pv-line'},
+    sourceLink({url:m.image_url,source_name:join([m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout])}))));
+  return box;
+}
+
+function partPreview(id,editor,actions,panels) {
+  const host=el('div',{class:'pm-preview',hidden:true});
+  const button=(text,fn,cls='')=>el('button',{type:'button',class:cls,onClick:fn},text);
+  const launch=button('Предпросмотр',()=>open(catalogLocation().params.get('lang')),'pv-launch');
+  const path='/api/preview/parts/'+encodeURIComponent(id);
+  let data,lang,dirty=false,saving=false;
+  const leave=()=>!saving && (!dirty || confirm('Отменить несохранённые изменения SEO?'));
+  function back(block) {
+    if(!leave()) return;
+    if(!editor) {
+      const params=new URLSearchParams({lang});
+      if(block) params.set('block',block);
+      location.hash=catalogPath('parts',id,params);
+      return;
+    }
+    if(block==='text' && !actions.editLanguage(lang)) return;
+    dirty=false;host.hidden=true;editor.hidden=false;launch.hidden=false;
+    let anchor=launch;
+    if(block==='text' || block==='classification') {
+      const name=block==='text'?'content':'taxonomy';
+      actions.show(name); anchor=panels[name];
+    } else if(block) {
+      anchor=editor.querySelector('.pm-'+block);anchor.open=true;
+    }
+    anchor.scrollIntoView({block:'start'});
+  }
+  async function open(preferred) {
+    launch.disabled=true;
+    try {
+      data=await api(path);
+      lang=data.languages.find(l=>l.language===preferred)?.language||data.languages.find(l=>l.copy)?.language||'ru';
+      render();host.hidden=false;if(editor) editor.hidden=true;launch.hidden=true;
+      host.scrollIntoView({block:'start'});
+    } catch(error) {if(!editor) throw error;notice(errorText(error),'error');}
+    finally {launch.disabled=false;}
+  }
+  function assessment(edition) {
+    const {card,review}=data;
+    const side=el('aside',{class:'pv-checks'});
+    const total=Object.values(edition.checks).filter(Boolean).length;
+    const issues=Object.values(review).some(r=>r.pending||r.stale||r.proposal||r.restricted);
+    side.append(el('h3',{},'Проверка карточки'),
+      el('div',{class:'pv-score '+(edition.ready_for_review?'ok':'')},
+        el('strong',{},total,' из 4'),
+        el('div',{},total<4?'Заполните основные данные':!edition.ready_for_review?'Нужна сверка':
+          issues?'Основа готова, есть замечания':'Можно передать на проверку')),
+      el('div',{class:'pv-meter'},Object.values(edition.checks).map(ok=>el('span',{class:ok?'filled':''}))));
+    function row(block,label,info,required=false) {
+      const r=review[block]||{};
+      const warnings=[r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
+        r.pending && 'На проверке · '+r.pending,r.proposal && 'Есть предложения ИИ',r.restricted && 'Нет разрешения · '+r.restricted].filter(Boolean);
+      const status=required?'missing':warnings.length?'review':info?'ok':'empty';
+      side.append(button([el('span',{},el('strong',{},label),el('small',{},info||(warnings.length?'Пока скрыто':'Нет данных')),
+        warnings.length?el('small',{class:'pv-warning'},warnings.join(' · ')):null),el('span',{'aria-hidden':true},'›')],
+        ()=>back(block),'pv-check '+status));
+    }
+    const status={missing:'Добавьте название и описание',draft:'Утвердите текст',stale:'Сверьте текст и источники',reviewed:'Утверждено · источников '+edition.sources};
+    row('text','Текст · '+(lang==='uk'?'UA':'RU'),status[edition.status],!edition.copy);
+    row('classification','Тип детали',card.type||'Укажите тип',!card.type);
+    row('classification','Рубрики',card.paths.length?card.paths.map(r=>r.path.join(' › ')).join(' · '):'Выберите рубрику',!card.paths.length);
+    row('specifications','Характеристики',card.specifications.length?'Проверено · '+card.specifications.length:'Подтвердите хотя бы одну',!card.specifications.length);
+    side.append(el('h4',{},'Дополнительно'));
+    for(const [key,label] of [['media','Фото и схемы'],['fitment','Автомобили'],['relations','Связи деталей']])
+      row(key,label,card[key].length?'В карточке · '+card[key].length:'');
+    side.append(el('p',{class:'help'},'Оценка по сохранённым данным. Предпросмотр ничего не публикует и не разрешает продажу.'));
+    return side;
+  }
+  function metadata(edition,saved) {
+    const s=edition.seo,g=s.generated;
+    const box=el('section',{class:'pv-seo'},el('h3',{},'SEO · '+partLanguages[lang]));
+    if(!g) {
+      box.append(el('p',{},s.stale?'Сохранённые правки SEO требуют сверки после утверждения текста.':'Для автоматического заполнения утвердите текст на этом языке.'));
+      return box;
+    }
+    const title=el('strong'),description=el('div');
+    box.append(el('div',{class:'pv-snippet'},el('small',{},s.path),title,description));
+    const sample=(a,b)=>{title.textContent=a||g.title;description.textContent=b||g.description;};
+    sample(s.stale?'':s.title,s.stale?'':s.description);
+    if(s.stale) box.append(el('p',{class:'notice'},'Текст изменился. Показан автоматический вариант. Сверьте прежние правки или сбросьте их.'));
+    if(saved) box.append(el('p',{role:'status'},'Настройки SEO сохранены.'));
+    if(!has('catalog.manage')) return box;
+    const info=el('div',{class:'help'}),feedback=el('div',{role:'alert',class:'pv-warning'});
+    const form=el('form',{},el('p',{class:'help'},'Оставьте поле пустым для автоматического заполнения. Адрес показан для примера.'),
+      inputField('Заголовок','title',s.title,{maxLength:200,id:'pv-title',placeholder:g.title}),
+      inputField('Описание','description',s.description,{maxLength:500,tag:'textarea',id:'pv-description',placeholder:g.description}),
+      info,feedback,el('div',{class:'actions'},el('button',{type:'submit',class:'primary'},'Сохранить SEO'),
+        button('Вернуть автоматические значения',()=>{form.reset();a.value='';b.value='';update();})));
+    const a=form.elements.namedItem('title'),b=form.elements.namedItem('description');
+    function update() {
+      dirty=true; sample(a.value.trim(),b.value.trim());
+      info.textContent='Длина заголовка · '+title.textContent.length+'   /   описания · '+description.textContent.length;
+    }
+    form.oninput=update;
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(saving) return;
+      saving=true;form.inert=true;
+      try {
+        data=await api(path+'/seo/'+lang,{method:'PUT',body:{...formValues(form),revision:s.revision,
+          part_revision:data.part_revision,brand_revision:data.brand_revision,text_revision:edition.text_revision}});
+        dirty=false;render(true);
+      } catch(error) {feedback.textContent=errorText(error);}
+      finally {form.inert=false;saving=false;}
+    };
+    box.append(el('details',{open:s.stale},el('summary',{},s.stale?'Сверить правки':'Изменить заголовок и описание'),form));
+    return box;
+  }
+  function render(saved=false) {
+    const edition=data.languages.find(l=>l.language===lang);
+    const controls=el('div',{class:'toolbar'},button(has('catalog.manage')?'← К редактированию':'← К данным запчасти',()=>back()),el('div',{class:'pm-views'},
+      data.languages.map(l=>button(partLanguages[l.language],()=>{
+        if(lang!==l.language && leave()){dirty=false;lang=l.language;render();}
+      },lang===l.language?'chosen':''))));
+    const content=el('div',{},el('div',{class:'pv-heading'},'Предпросмотр для покупателя'),
+      buyerCard(data.card,edition),metadata(edition,saved));
+    host.replaceChildren(controls,el('div',{class:'pv-layout'},content,assessment(edition)));
+    if(edition.seo.stale) controls.after(el('p',{class:'notice'},'Проверьте сохранённые настройки SEO под карточкой.'));
+    if(lang==='uk') controls.after(el('div',{class:'help'},'Украинская версия текста и SEO. Общие справочники и условия показаны на языке ввода.'));
+    if(!edition.copy) content.prepend(el('p',{class:'notice'},'Нет утверждённого текста на выбранном языке. Показаны только доступные проверенные данные.'));
+  }
+  return {host,launch,open};
+}

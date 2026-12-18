@@ -1,0 +1,150 @@
+import type pg from 'pg';
+import { z } from 'zod';
+import type { Route, Fail, Audit } from '../catalog/routes.js';
+import { lockEvidence, readContent } from '../content/routes.js';
+
+const uuid=z.uuid().transform(id=>id.toLowerCase());
+const revision=z.string().regex(/^[1-9]\d{0,18}$/);
+const field=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0')).transform(s=>s.replace(/\s+/g,' '));
+const edit=z.strictObject({
+  revision:z.union([revision,z.literal('0')]),part_revision:revision,brand_revision:revision,text_revision:revision,
+  title:field(200),description:field(500),
+});
+type Identity=Awaited<ReturnType<typeof lockEvidence>>;
+const clean=(s:string)=>s.trim().replace(/\s+/g,' ');
+function shorten(s:string,limit:number) {
+  const chars=Array.from(clean(s));
+  if(chars.length<=limit) return chars.join('');
+  const line=chars.slice(0,limit-1).join('');
+  return (line.lastIndexOf(' ')>limit*0.65?line.slice(0,line.lastIndexOf(' ')):line)+'…';
+}
+
+async function editions(c:pg.PoolClient,id:string,key:Identity) {
+  const {texts}=await readContent(c,id,key);
+  const rows=(await c.query('SELECT language,title,description,text_revision,revision FROM content.part_seo WHERE part_id=$1',[id])).rows;
+  const slug=Array.from((key.brand_name+' '+key.number).normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu,'-')).slice(0,100).join('').replace(/^-|-$/g,'');
+  return ['ru','uk'].map(language=>{
+    const row=texts.find(r=>r.language===language);
+    const copy=row?.status==='reviewed' && row.sources.length ? {
+      name:row.name,summary:row.short_description,description:row.description,
+    }:null;
+    const saved=rows.find(r=>r.language===language);
+    const manual=!!(saved?.title || saved?.description);
+    const stale=manual && (!copy || saved.text_revision!==row.revision);
+    const name=' '+clean(copy?.name??'').toLowerCase()+' ';
+    const suffix=[key.brand_name,key.number].filter(s=>!name.includes(' '+clean(s).toLowerCase()+' ')).join(' ');
+    const generated=copy?{
+      title:clean([copy.name,suffix].filter(Boolean).join(' — ')),description:shorten(copy.summary,160),
+    }:null;
+    return {language,copy,status:copy?'reviewed':row?.status==='stale'?'stale':row?'draft':'missing',
+      text_revision:row?.revision,sources:copy?row.sources.length:0,
+      seo:{generated,stale,revision:saved?.revision??'0',title:saved?.title??'',description:saved?.description??'',
+        path:'/'+language+'/parts/'+(slug?slug+'-':'')+id}};
+  });
+}
+
+async function preview(c:pg.PoolClient,id:string,key:Identity) {
+  await c.query('SET LOCAL jit=off');
+  const languages=await editions(c,id,key);
+  const info=(await c.query(`SELECT t.name AS type,EXISTS(SELECT FROM taxonomy.pending WHERE part_id=$1) AS pending
+    FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
+    LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[id])).rows[0];
+  const paths=(await c.query(`WITH RECURSIVE paths AS (
+    SELECT c.parent_id,ARRAY[c.name] AS path,a.is_primary FROM taxonomy.part_categories a
+    JOIN taxonomy.categories c ON c.id=a.category_id WHERE a.part_id=$1
+    UNION ALL SELECT c.parent_id,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
+  ) SELECT path,is_primary FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
+
+  const specs=(await c.query(`SELECT p.name,p.unit,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
+    FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
+    WHERE v.part_id=$1 AND v.state<>'unknown' ORDER BY p.name`,[id])).rows;
+  const proposal=(await c.query(`SELECT CASE WHEN seen_at IS NULL AND dismissed_at IS NULL THEN result->'attributes' END AS items FROM enrichment.runs
+    WHERE part_id=$1 AND block='specifications' AND status='completed' AND brand_id=$2
+    AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
+    ORDER BY started_at DESC,id DESC LIMIT 1`,
+    [id,key.brand_id,key.brand_name,key.number])).rows[0];
+  const values=new Map<string,Set<string>>();
+  for(const a of proposal?.items??[]) {
+    const name=clean(a.parameter).toLowerCase();
+    if(!values.has(name)) values.set(name,new Set());
+    values.get(name)!.add(clean(a.value+' '+a.unit).toLowerCase());
+  }
+  for(const spec of specs) {
+    if(spec.pending || spec.stale || spec.state==='na') continue;
+    const set=values.get(clean(spec.name).toLowerCase());
+    if(set) set.add(spec.state==='absent'?'':clean(spec.value+' '+spec.unit).toLowerCase());
+  }
+  const conflicts=[...values].filter(([,set])=>set.size>1).map(([name])=>name);
+  const media=(await c.query(`SELECT kind,caption,image_url,callout,view,stale,decision='pending' AS pending,
+    decision='exact' AND rights='allowed' AND rights_note<>'' AND image_url<>'' AS eligible,
+    decision='exact' AND rights<>'allowed' AS restricted
+    FROM media.checked_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY kind='photo' DESC,updated_at,id`,[id])).rows;
+  const cars=(await c.query(`SELECT make,model,generation,modification,market,year_from,year_to,details,note,
+    verdict,stale,conflict,decision='pending' AS pending FROM fitment.checked_claims
+    WHERE part_id=$1 AND decision<>'rejected' ORDER BY verdict,make,model,year_from,id`,[id])).rows;
+  // Look up an unresolved opposite proposal on either endpoint, including variants of a number.
+  const links=(await c.query(`WITH edges AS (
+    SELECT r.kind,r.conditions,r.quantity,r.stale,r.decision='pending' AS pending,r.part_id<>$1 AS incoming,
+      CASE WHEN r.part_id=$1 THEN r.target_id ELSE r.part_id END AS other,
+      CASE r.kind WHEN 'replaced_by' THEN r.part_id WHEN 'replaces' THEN r.target_id END AS older
+    FROM relations.checked_claims r WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
+  ) SELECT e.*,b.name AS brand,n.number,
+    e.older IS NOT NULL AND NOT e.pending AND EXISTS (
+      SELECT FROM relations.checked_claims x JOIN catalog.brands xb ON catalog.strict_key(xb.name)=catalog.strict_key(x.brand)
+      JOIN catalog.part_numbers xn ON xn.brand_id=xb.id AND xn.strict_key=catalog.strict_key(x.number)
+      WHERE x.decision='pending' AND NOT x.stale AND x.kind IN ('replaces','replaced_by')
+        AND ((x.part_id=$1 AND xn.part_id=e.other) OR (x.part_id=e.other AND xn.part_id=$1))
+        AND (CASE x.kind WHEN 'replaced_by' THEN x.part_id ELSE xn.part_id END)<>e.older
+    ) AS conflict
+    FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
+    LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id ORDER BY e.kind,b.name,n.number`,[id])).rows;
+
+  const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
+  const stats=(rows:pg.QueryResultRow[])=>({
+    pending:rows.filter(r=>r.pending && !r.stale).length,stale:rows.filter(r=>r.stale).length,
+    conflicts:rows.filter(r=>r.conflict).length,
+  });
+  // Whitelist buyer-facing fields. No supplier prices, staff, evidence, internal notes or draft values.
+  const card={
+    brand:key.brand_name,number:key.number,type:info.type,paths,
+    specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
+      .map(({name,value,unit,state})=>({name,value,unit,state})),
+    media:media.filter(r=>current(r) && r.eligible).map(({kind,caption,view,image_url,callout})=>({kind,caption,view,image_url,callout})),
+    fitment:cars.filter(current).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note})=>
+      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note})),
+    relations:links.filter(current).map(({kind,brand,number,incoming,conditions,quantity})=>({kind,brand,number,incoming,conditions,quantity})),
+  };
+  const review={
+    classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
+    media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
+  };
+  const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
+  return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,
+    languages:languages.map(l=>{
+      const checks={text:!!l.copy,type:!!card.type,category:!!paths.length,specifications:!!card.specifications.length};
+      return {...l,checks,ready_for_review:Object.values(checks).every(Boolean) && !disputed && !l.seo.stale};
+    })};
+}
+
+export function registerPreview(route:Route,fail:Fail,audit:Audit) {
+  const path='/api/preview/parts/:id';
+  route('get',path,'catalog.read',async(c,req)=>{
+    const id=uuid.parse(req.params.id);
+    return preview(c,id,await lockEvidence(fail,c,id));
+  });
+  route('put',path+'/seo/:language','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=uuid.parse(req.params.id),language=z.enum(['ru','uk']).parse(req.params.language),d=edit.parse(req.body);
+    const key=await lockEvidence(fail,c,id,d);
+    const version=(await editions(c,id,key)).find(l=>l.language===language)!;
+    if(!version.copy || version.text_revision!==d.text_revision || version.seo.revision!==d.revision)
+      fail(409,'Текст, источник или SEO изменились. Откройте предпросмотр заново и сверьте данные.');
+    const saved=(await c.query(`INSERT INTO content.part_seo AS s(part_id,language,title,description,text_revision,updated_by)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(part_id,language) DO UPDATE SET title=excluded.title,
+      description=excluded.description,text_revision=excluded.text_revision,updated_by=excluded.updated_by,
+      updated_at=clock_timestamp(),revision=s.revision+1 RETURNING revision`,[id,language,d.title,d.description,d.text_revision,actor.id])).rows[0];
+    await audit(c,actor,'content.seo.saved','content.part_seo',id,'success',{language,revision:saved.revision,text_revision:d.text_revision});
+    return preview(c,id,key);
+  });
+}

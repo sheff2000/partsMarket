@@ -11,7 +11,7 @@ function specificationBlock(part,actions) {
   const normalize = v => v.trim().replace(/\s+/g,' ').toLowerCase();
   const label = p => p.name+(p.unit?' · '+p.unit:'');
   const display = (row,p) => row.state==='absent'?'Отсутствует':row.state==='na'?'Не применимо':[row.value,p.unit].filter(Boolean).join(' ');
-  const panel = el('details',{class:'pm-spec-panel',open:catalogLocation().params.get('block')==='specifications'},
+  const panel = el('details',{class:'pm-spec-panel pm-specifications',open:catalogLocation().params.get('block')==='specifications'},
     el('summary',{},'Характеристики',count,researchState),
     el('div',{class:'actions'},launch,manage?button('+ Параметр',()=>edit()):null),status,editor,saved,proposals);
   let data, version=0;

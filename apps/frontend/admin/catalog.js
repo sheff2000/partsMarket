@@ -169,7 +169,7 @@ async function catalogPartsPage(rawParams) {
     el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
   const sections = { '': 'Все', working: 'В работе', mine:'Мои черновики', draft:'Черновики', running: 'В очереди', review: 'Проверить ИИ',
-    stale: 'Пересмотреть', failed: 'Ошибки', ready: 'Готово', empty: 'Не начато', done: 'Есть данные' };
+    stale: 'Пересмотреть', failed: 'Ошибки', ready: 'Тексты готовы', empty: 'Не начато', done: 'Есть данные' };
   const current = params.get('progress') || '';
   const nav = el('div', { class: 'pm-views' }, Object.entries(sections).map(([state,label]) => {
     const next = new URLSearchParams(params); next.delete('page');
@@ -251,7 +251,8 @@ async function catalogPartsPage(rawParams) {
   const rows = data.parts.map(p => [
     ...(manage ? [el('input', { type:'checkbox',class:'pm-select',value:p.id,'aria-label':'Выбрать ' + p.name,
       onChange: e => { if (e.target.checked) chosen.add(p.id); else chosen.delete(p.id); sync(); } })] : []),
-    el('div', {}, openPart(p,p.name), el('div', { class: 'muted' }, p.type_name || 'Без типа', ' · Категорий: ', p.category_count)),
+    el('div', {}, openPart(p,p.name), el('div', { class: 'muted' }, p.type_name || 'Без типа', ' · Категорий: ', p.category_count),
+      openPart(p,'Предпросмотр',null,'pm-preview-link','preview')),
     el('div', {}, p.brand_name, el('div', { class:'catalog-number' }, p.primary_number)), progress(p),
     ...(canReadLinks ? [el('div', {}, badge(p.link_count ? 'Есть связи' : 'Нет связей', Boolean(p.link_count)),
       p.link_count ? el('div', { class:'muted' }, 'Строк: ',p.link_count,' · прайсов: ',p.linked_sources_count) : null)] : []),
@@ -349,9 +350,17 @@ async function catalogPartEditor(part = null) {
   return section(part ? 'Данные запчасти' : 'Создать запчасть', form);
 }
 async function catalogPartPage(id, language) {
+  const block=catalogLocation().params.get('block');
+  const backLink=catalogLink('← К запчастям',catalogReturn()?.id===id?catalogReturn().hash:'#catalog');
+  if(block==='preview') {
+    const preview=partPreview(id);
+    await preview.open(language);
+    return el('div',{},el('div',{class:'catalog-breadcrumbs'},backLink),preview.host);
+  }
   const part = (await api(`/api/catalog/parts/${encodeURIComponent(id)}`)).part;
   const primary = (part.numbers || []).find(number => number.id === part.primary_number_id);
-  const area = el('div', {}, el('div', { class: 'catalog-breadcrumbs' }, catalogLink('← К запчастям', catalogReturn()?.id === part.id ? catalogReturn().hash : '#catalog'), catalogLink(part.brand_name, catalogPath('brands', part.brand_id))),
+  const crumbs = el('div', { class: 'catalog-breadcrumbs' }, backLink, catalogLink(part.brand_name, catalogPath('brands', part.brand_id)));
+  const area = el('div', {},
     heading(part.name, `${part.brand_name} · ${primary?.number || ''}`),
     el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
       el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
@@ -374,8 +383,15 @@ async function catalogPartPage(id, language) {
   const ai = await researchPanel(part,actions);
   area.append(ai,tabs,...Object.values(panels));
   actions.show('content');
-  if (catalogLocation().params.get('block')==='classification') actions.show('taxonomy');
-  return area;
+  if (block==='classification') actions.show('taxonomy');
+  const preview=partPreview(id,area,actions,panels);
+  crumbs.append(preview.launch);
+  if(block) requestAnimationFrame(()=>{
+    if(!area.isConnected) return;
+    const target=block==='classification'?taxonomy:block==='text'?content:area.querySelector('.pm-spec-panel[open]');
+    target?.scrollIntoView({block:'start'});
+  });
+  return el('div',{},crumbs,area,preview.host);
 }
 
 async function catalogSupplierRows(partId, overview) {

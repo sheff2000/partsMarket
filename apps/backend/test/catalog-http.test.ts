@@ -1040,6 +1040,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       {parameter:'Длина',value:'45',unit:'мм',source_urls:['https://example.org/part']},
     ]);
     assert.deepEqual(run.result.drafted,['Длина']);
+    assert.deepEqual((await preview(p)).review.specifications.parameters,['напряжение']);
     const values=ok(await owner.request('/api/specifications/parts/'+p.id)).values;
     assert.equal(values.length,1);
     assert.equal(values[0].value,'45');
@@ -1059,6 +1060,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(seen,'POST',{}),409);
     assert.equal((await list(review)).total,0);
     assert.equal(ok(await owner.request(path)).runs[0].seen_by,ownerId);
+    assert.equal((await preview(p)).review.specifications.conflicts,0);
     ok(await owner.request(path,'POST',{...launch,...basis(p)}));
     const next=await finished();
     assert.deepEqual(next.result.drafted,[]);
@@ -1374,5 +1376,109 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       {...basis(p),revision:linked.current_revision,decision:'rejected',review_note:'Неверный номер'}));
     assert.equal(ok(await owner.request(path)).chain.length,0);
     assert.equal((await list({brand_id:p.brand_id,progress:'stale'})).total,1);
+  });
+
+  const previewPath=(p:Json)=>'/api/preview/parts/'+p.id;
+  const preview=async(p:Json)=>ok(await owner.request(previewPath(p)));
+  it('keeps the buyer preview separate from drafts and protects localized SEO against concurrent or stale edits',async()=>{
+    const p=await part(undefined,'001-SEO','Internal draft'),path=previewPath(p),url=path+'/seo/ru';
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const denied=(await employee(['admin.access'])).browser;
+    status(await denied.request(path),403);
+    status(await reader.request(previewPath({id:randomUUID()})),404);
+    const empty=ok(await reader.request(path));
+    assert.ok(empty.languages.every((l:Json)=>!l.ready_for_review && !l.copy && !l.seo.generated));
+    assert.equal(JSON.stringify(empty).includes('Internal draft'),false);
+    const source=await confirmed(p),draft={...translation(p,[source]),name:'Тестовый фильтр',short_description:'Описание фильтра'};
+    const seo={...basis(p),revision:'0',text_revision:'1',title:'Заголовок',description:''};
+    ok(await owner.request(contentPath(p)+'/texts/ru','PUT',draft));
+    assert.equal((await preview(p)).languages[0].copy,null);
+    status(await owner.request(url,'PUT',seo),409);
+    const approve=async(revision:string)=>ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...draft,revision,finish:true}));
+    await approve('1');
+    ok(await owner.request(contentPath(p)+'/texts/uk','PUT',{...translation(p,[source]),finish:true}));
+    const ru=(await preview(p)).languages[0];
+    assert.equal(ru.sources,1);
+    assert.equal(ru.copy.name,draft.name);
+    assert.match(ru.seo.generated.title,/001-SEO/);
+    assert.equal(ru.seo.generated.description,draft.short_description);
+    assert.ok(ru.seo.path.endsWith(p.id));
+    const body={...seo,text_revision:ru.text_revision};
+    status(await reader.request(url,'PUT',body),403);
+    status(await owner.request(url,'PUT',body,{csrf:false}),403);
+    status(await owner.request(url,'PUT',{...body,title:'a'.repeat(201)}),400);
+    status(await owner.request(path+'/seo/en','PUT',body),400);
+    const edited=ok(await owner.request(url,'PUT',body));
+    assert.equal(edited.languages[0].seo.title,seo.title);
+    assert.equal(edited.languages[1].seo.title,'');
+    status(await owner.request(url,'PUT',body),409);
+    await approve(ru.text_revision);
+    const changed=await preview(p);
+    assert.equal(changed.languages[0].seo.stale,true);
+    assert.equal(changed.languages[1].status,'stale');
+    assert.equal(changed.languages[1].copy,null);
+    status(await owner.request(url,'PUT',{...body,revision:'1'}),409);
+    const reset=ok(await owner.request(url,'PUT',{...body,revision:'1',title:'',text_revision:changed.languages[0].text_revision}));
+    assert.equal(reset.languages[0].seo.stale,false);
+    assert.equal(reset.languages[0].seo.title,'');
+    ok(await owner.request(contentPath(p)+'/sources/'+source.id,'PUT',{...observation(p),revision:source.revision}));
+    assert.equal((await preview(p)).languages[0].seo.generated,null);
+  });
+
+  it('computes editorial readiness by language, retaining only verified data and permitted assets',async()=>{
+    const p=await part(),source=await confirmed(p);
+    const root=await category('Preview root'),leaf=await category('Preview category',root.id);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Preview type',category_ids:[leaf.id]})).type;
+    ok(await classify(p,'0',type.id,[leaf.id],leaf.id));
+    ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...translation(p,[source]),finish:true}));
+    const spec='/api/specifications/parts/'+p.id;
+    const parameter=ok(await owner.request(spec)).parameters.find((r:Json)=>r.name==='Высота');
+    const entry={...basis(p),revision:'0',parameter_id:parameter.id,state:'known',value:'57',note:'private note',
+      sources:[{id:source.id,revision:source.revision}],finish:false};
+    ok(await owner.request(spec,'PUT',entry));
+    const draft=await preview(p);
+    assert.equal(draft.card.specifications.length,0);
+    assert.equal(draft.review.specifications.pending,1);
+    assert.equal(draft.languages[0].ready_for_review,false);
+    ok(await owner.request(spec,'PUT',{...entry,finish:true,revision:'1'}));
+    for(const rights of ['allowed','denied']) ok(await owner.request('/api/media/parts/'+p.id,'PUT',{
+      ...basis(p),revision:'0',kind:'photo',caption:'Фото',url:'https://example.org/'+rights,decision:'exact',
+      image_url:'https://example.org/'+rights+'.jpg',rights,rights_note:'private note'}));
+    const result=await preview(p);
+    assert.deepEqual(result.card.paths[0].path,[root.name,leaf.name]);
+    assert.equal(result.card.type,type.name);
+    assert.equal(result.languages[0].ready_for_review,true);
+    assert.equal(result.languages[1].ready_for_review,false);
+    assert.equal(result.card.specifications[0].value,'57');
+    assert.equal(result.review.media.restricted,1);
+    assert.equal(result.card.media.length,1);
+    assert.doesNotMatch(JSON.stringify(result),/private note|denied.jpg|purchase_price|Synthetic observation|updated_by/);
+    await save(p,{number:'RENAMED'});
+    const stale=await preview(p);
+    assert.equal(stale.card.media.length,0);
+    assert.equal(stale.review.media.stale,2);
+    assert.equal(stale.card.specifications.length,0);
+    assert.equal(stale.languages[0].ready_for_review,false);
+  });
+
+  it('removes disputed fitment and replacements from both previews and preserves limitations',async()=>{
+    const a=await part(),b=await part(a.brand_id,'new'),path='/api/fitment/parts/'+a.id;
+    const vehicle={...basis(a),revision:'0',decision:'confirmed',claim:vehicleClaim,url:'https://example.org/model'};
+    ok(await owner.request(path,'PUT',vehicle));
+    ok(await owner.request(relationPath(a),'PUT',relationBody(a,b)));
+    const first=await preview(a);
+    assert.equal(first.card.fitment[0].details.production_from,vehicleClaim.production_from);
+    assert.equal(first.card.relations[0].conditions,'С 2020');
+    assert.equal((await preview(b)).card.relations[0].incoming,true);
+    const other=relationBody(b,a);
+    ok(await owner.request(relationPath(b),'PUT',{...other,target_id:undefined,decision:'pending'}));
+    ok(await owner.request(path,'PUT',{...vehicle,url:'https://example.org/other',decision:'pending',
+      claim:{...vehicleClaim,verdict:'excluded'}}));
+    const conflict=await preview(a);
+    assert.equal(conflict.review.fitment.conflicts,2);
+    assert.equal(conflict.card.fitment.length,0);
+    assert.equal(conflict.review.relations.conflicts,1);
+    assert.equal(conflict.card.relations.length,0);
+    assert.equal((await preview(b)).card.relations.length,0);
   });
 });

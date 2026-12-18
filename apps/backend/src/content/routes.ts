@@ -55,7 +55,7 @@ export async function readSources(c: pg.PoolClient, id: string, identity: Identi
     [id, identity.brand_id, identity.brand_name, identity.number])).rows;
 }
 
-async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
+export async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
   const sources = await readSources(c,id,identity);
   const texts = (await c.query(`SELECT t.*, author.display_name AS author, reviewer.display_name AS reviewer,
     COALESCE((SELECT json_agg(json_build_object('id',r.source_id,'revision',r.source_revision::text) ORDER BY r.source_id)
