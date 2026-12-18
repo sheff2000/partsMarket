@@ -93,8 +93,10 @@ async function validate(runId: string, options: Json = {}) {
     encoding: 'utf8', delimiter: ',', supplier_data_at: null, ...options,
   }));
 }
-async function apply(runId: string, total: number) {
-  return browser.request(`/api/supplier-imports/${runId}/apply`, 'POST', { expected_rows: total });
+async function apply(runId: string, total: number, resetMissingStock?: boolean) {
+  return browser.request(`/api/supplier-imports/${runId}/apply`, 'POST', {
+    expected_rows: total, ...(resetMissingStock === undefined ? {} : { reset_missing_stock: resetMissingStock }),
+  });
 }
 async function imported(sourceId: string, rows: string[][], type: 'csv' | 'xls' | 'xlsx' = 'csv') {
   const uploaded = await upload(sourceId, rows, type);
@@ -258,6 +260,31 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.equal(detail.profiles.length, 2);
   });
 
+  it('prefills a new upload with the last applied profile and clears the previous data date', async () => {
+    const sourceId = await source(await supplier());
+    const first = await upload(sourceId, [line('001')]);
+    const checked = await validate(first.id, { profile_name: 'Original columns', supplier_data_at: '2025-01-01T00:00:00.000Z' });
+    assert.equal(checked.status, 'ready');
+    ok(await apply(first.id, 1));
+
+    const alternative = await upload(sourceId, [line('002')]);
+    assert.deepEqual(alternative.config.mapping, defaultMapping);
+    assert.equal(alternative.config.profile_name, 'Original columns');
+    assert.equal(alternative.config.supplier_data_at, null);
+    assert.equal(alternative.config.delimiter, ',');
+    assert.equal(alternative.status, 'uploaded');
+    assert.equal((await validate(alternative.id, { profile_name: 'Other checked profile' })).status, 'ready');
+
+    const next = await upload(sourceId, [line('001', '20'), line('003')]);
+    assert.equal(next.config.profile_name, 'Original columns');
+    const detail = ok(await browser.request(`/api/supplier-sources/${sourceId}`));
+    assert.deepEqual(detail.default_profile, next.config);
+    const result = summary(await browser.request(`/api/supplier-imports/${next.id}/validate`, 'POST', next.config));
+    assert.equal(result.status, 'ready');
+    assert.equal(result.updated_rows, 1);
+    assert.equal(result.new_rows, 1);
+  });
+
   it('optionally maps separator codes in CSV, XLS and XLSX and can recheck a saved file without changing row identity', async () => {
     const code = ' \t00012-AB / 07.\u00a0 ';
     for (const type of ['csv', 'xls', 'xlsx'] as const) {
@@ -399,7 +426,7 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.deepEqual(report.errors.map((row: Json) => row.row_number), [3, 4]);
     assert.ok(report.errors.every((row: Json) => row.error.includes('Не указано название')));
 
-    const saved = ok(await apply(attempt.id, 4));
+    const saved = ok(await apply(attempt.id, 4, false));
     assert.equal(saved.status, 'published');
     assert.equal(saved.rejected_rows, 2);
     const positions = (await rows(s)).rows.map((row: Json) => row.data).sort((a: Json, b: Json) => a.article.localeCompare(b.article));
@@ -448,19 +475,67 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.deepEqual((await rows(sourceId)).rows.map((r: Json) => r.id).sort(), before.rows.map((r: Json) => r.id).sort());
   });
 
-  it('keeps absent rows and their existing stock when applying a later file', async () => {
+  it('keeps absent rows and their existing stock when stock reset is unchecked', async () => {
     const sourceId = await source(await supplier());
     await imported(sourceId, [line('001', '10', '7'), line('002', '20', '8')]);
     const next = await upload(sourceId, [line('001', '11', '6')]);
     await validate(next.id);
     denied(await apply(next.id, 2));
-    ok(await apply(next.id, 1));
+    const saved = ok(await apply(next.id, 1, false));
+    assert.equal(saved.reset_missing_stock, false);
+    assert.equal(saved.zeroed_stock_rows, 0);
     const current = await rows(sourceId);
     assert.equal(current.total, 2);
     const absent = current.rows.find((r: Json) => r.data.article === '002');
     assert.equal(absent.active, true);
     assert.equal(Number(absent.data.stock), 8);
     assert.equal(Number(current.rows.find((r: Json) => r.data.article === '001').data.stock), 6);
+  });
+
+  it('resets stock by default for absent and rejected rows only on successful repeat apply', async () => {
+    const supplierId = await supplier();
+    const s = await source(supplierId), other = await source(supplierId);
+    const brandName = `Reset ${randomUUID()}`;
+    await imported(s, [line('001', '10', '7', brandName), line('002', '20', '8', brandName), line('003', '30', '6', brandName),
+      line('004', '40', '', brandName), line('005', '50', '9', brandName)]);
+    await imported(other, [line('002', '99', '11', brandName)]);
+    const before = (await rows(s)).rows.find((row: Json) => row.data.article === '002');
+    const brand = ok(await browser.request('/api/catalog/brands', 'POST', { name: brandName })).brand;
+    const part = ok(await browser.request('/api/catalog/parts', 'POST', { brand_id: brand.id, name: 'Catalog part', number: '002', variants: [] })).part;
+    const inspection = ok(await browser.request(`/api/supplier-rows/${before.id}/catalog`));
+    assert.equal(ok(await browser.request(`/api/supplier-rows/${before.id}/part-link`, 'POST', { expected: inspection.expected, part_id: part.id })).part_id, part.id);
+
+    const rejected = line('003', '300', '99', brandName); rejected[2] = '';
+    const next = await upload(s, [line('001', '11', '4', brandName), rejected, line('005', '51', '', brandName), line('006', '60', '3', brandName)]);
+    const check = await validate(next.id);
+    assert.equal(check.status, 'ready');
+    assert.equal(check.rejected_rows, 1);
+    denied(await apply(next.id, 99));
+    assert.equal((await rows(s)).rows.find((row: Json) => row.id === before.id).data.stock, '8');
+    const saved = ok(await apply(next.id, 4));
+    assert.equal(saved.reset_missing_stock, true);
+    assert.equal(saved.zeroed_stock_rows, 3);
+    const current = (await rows(s)).rows;
+    const stocks = Object.fromEntries(current.map((row: Json) => [row.data.article, row.data.stock]));
+    assert.deepEqual(stocks, { '001': '4', '002': '0', '003': '0', '004': '0', '005': null, '006': '3' });
+    const absent = current.find((row: Json) => row.data.article === '002');
+    assert.equal(absent.id, before.id);
+    assert.equal(absent.part_id, part.id);
+    assert.equal(absent.data.purchase_price, '20');
+    assert.equal(absent.last_seen_at, before.last_seen_at);
+    assert.deepEqual(absent.raw_fields, before.raw_fields);
+    assert.equal(absent.stock, '0.000000');
+    assert.equal((await rows(other)).rows[0].data.stock, '11');
+    const detail = ok(await browser.request(`/api/supplier-imports/${next.id}`));
+    assert.equal(detail.run.zeroed_stock_rows, 3);
+
+    const returned = await upload(s, [line('002', '21', '5', brandName)]);
+    assert.equal((await validate(returned.id)).updated_rows, 1);
+    ok(await apply(returned.id, 1, false));
+    const restored = (await rows(s)).rows.find((row: Json) => row.data.article === '002');
+    assert.equal(restored.id, before.id);
+    assert.equal(restored.part_id, part.id);
+    assert.equal(restored.data.stock, '5');
   });
 
   it('does not mix competing publications or allow publishing an outdated validation', async () => {

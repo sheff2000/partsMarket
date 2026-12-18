@@ -231,7 +231,7 @@ async function supplierSourcePage(detail, sourceDetail, selectedRunId = '') {
   area.append(el('div', { class: 'supplier-page-actions' }, supplierLink('Открыть позиции прайса', `${supplierSourcePath(supplier.id, source.id)}/rows`, 'supplier-action-link')));
   const history = await api(`/api/supplier-sources/${source.id}/imports?page=1`), imports = history.imports || [];
   const lastUsable = imports.find(r => Array.isArray(r.sheets) && r.sheets.length) || imports[0];
-  if (has('suppliers.import')) area.append(supplierUploadPanel(source, supplier.id, profiles, availability));
+  if (has('suppliers.import')) area.append(supplierUploadPanel(source, supplier.id, sourceDetail.default_profile, availability));
   if (profiles.length) area.append(section('Сохранённые форматы', el('div', {}, profiles.map(profile => {
     const p = profile.config || profile;
     return el('details', { class: 'supplier-profile' }, el('summary', {}, profile.name || p.profile_name || 'Формат'),
@@ -250,14 +250,14 @@ async function supplierSourcePage(detail, sourceDetail, selectedRunId = '') {
   async function loadHistory(page = 1, initialData = null) {
     const request = ++requestNumber, data = initialData || await api(`/api/supplier-sources/${source.id}/imports?page=${page}`);
     if (request !== requestNumber) return;
-    historyHost.replaceChildren(section('История файлов', el('div', {}, table(['Файл / получен', 'Состояние', 'Новые / обновлённые / отклонённые', 'Дата данных поставщика', 'Сохранён', ''], (data.imports || []).map(r => [
+    historyHost.replaceChildren(section('История файлов', el('div', {}, table(['Файл / получен', 'Состояние', 'Новые / обновлённые / отклонённые', 'Обнулено остатков', 'Дата данных поставщика', 'Сохранён', ''], (data.imports || []).map(r => [
       el('div', {}, r.filename, el('div', { class: 'muted' }, date(r.created_at))), supplierRunStatus(r.status), `${r.new_rows ?? '—'} / ${r.updated_rows ?? '—'} / ${r.rejected_rows ?? '—'}`,
-      date(r.supplier_data_at), date(r.published_at), supplierLink('Файл и колонки', `${supplierSourcePath(supplier.id, source.id)}?run=${encodeURIComponent(r.id)}`),
+      r.reset_missing_stock == null ? '—' : r.reset_missing_stock ? String(r.zeroed_stock_rows) : 'Выключено', date(r.supplier_data_at), date(r.published_at), supplierLink('Файл и колонки', `${supplierSourcePath(supplier.id, source.id)}?run=${encodeURIComponent(r.id)}`),
     ])), supplierPager(data, loadHistory))));
   }
   await loadHistory(1, history); area.append(historyHost); return area;
 }
-function supplierUploadPanel(source, supplierId, profiles, availability) {
+function supplierUploadPanel(source, supplierId, defaultProfile, availability) {
   const fileInput = el('input', { id: 'supplier-upload', type: 'file', accept: '.xls,.xlsx,.csv', required: true }), progress = el('p', { class: 'help', role: 'status' });
   const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
     const file = fileInput.files?.[0];
@@ -273,8 +273,9 @@ function supplierUploadPanel(source, supplierId, profiles, availability) {
       await supplierNavigate(`${supplierSourcePath(supplierId, source.id)}?run=${encodeURIComponent(data.id)}`, 'Файл сохранён. Проверьте колонки и строки.');
     } finally { progress.textContent = ''; }
   }); } }, el('div', { class: 'field' }, el('label', { htmlFor: 'supplier-upload' }, 'Исходный файл'), fileInput),
-    el('div', { class: 'fields' }, supplierSelect('Кодировка CSV', 'upload_encoding', [['utf8', 'UTF-8'], ['windows-1251', 'Windows-1251']], profiles[0]?.config?.encoding || 'utf8'),
-      supplierSelect('Разделитель CSV', 'upload_delimiter', [['', 'Автоматически'], [',', 'Запятая'], [';', 'Точка с запятой'], ['\t', 'Табуляция']], profiles[0]?.config?.delimiter || '')),
+    defaultProfile ? el('p', { class: 'help' }, `Будет подставлено сопоставление «${defaultProfile.profile_name}». Проверьте его после загрузки.`) : null,
+    el('div', { class: 'fields' }, supplierSelect('Кодировка CSV', 'upload_encoding', [['utf8', 'UTF-8'], ['windows-1251', 'Windows-1251']], defaultProfile?.encoding || 'utf8'),
+      supplierSelect('Разделитель CSV', 'upload_delimiter', [['', 'Автоматически'], [',', 'Запятая'], [';', 'Точка с запятой'], ['\t', 'Табуляция']], defaultProfile?.delimiter || '')),
     el('p', { class: 'help' }, 'CSV, XLS, XLSX · до 20 МиБ. Для CSV задайте кодировку и разделитель до загрузки. Новые строки сохраняются только после проверки.'),
     el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Загрузить файл'), progress);
   return section('Загрузить новый файл', form);
@@ -284,6 +285,7 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
   const area = el('div', { class: 'supplier-run' }, section(`Файл: ${run.filename || shortId(runId)}`, el('div', {},
     el('div', { class: 'supplier-meta' }, supplierRunStatus(run.status), el('span', {}, `Получен: ${date(run.created_at)}`), el('span', {}, `Данные поставщика: ${date(run.supplier_data_at)}`)),
     el('p', {}, `Строк: ${run.total_rows ?? '—'}; новых: ${run.new_rows ?? '—'}; обновляемых: ${run.updated_rows ?? '—'}; отклонённых: ${run.rejected_rows ?? '—'}.`),
+    run.status === 'published' && run.reset_missing_stock != null ? el('p', {}, run.reset_missing_stock ? `Обнулено остатков: ${run.zeroed_stock_rows}.` : 'Обнуление остатков выключено.') : null,
     run.error ? el('p', { class: 'notice error' }, run.error) : null,
     el('a', { href: `/api/supplier-imports/${runId}/file`, download: '' }, 'Скачать исходник'))));
   const editableStatus = ['uploaded', 'invalid', 'ready'].includes(run.status), sheets = run.sheets || [];
@@ -309,13 +311,17 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
   }))));
   if (has('suppliers.import') && run.status === 'ready') {
     const accepted = run.new_rows + run.updated_rows;
+    const repeated = Boolean(source.last_import_id);
+    const resetStock = el('input', { type: 'checkbox', name: 'reset_missing_stock', checked: true });
     const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
-      const result = await api(`/api/supplier-imports/${runId}/apply`, { method: 'POST', body: { expected_rows: Number(run.total_rows) } }), saved = result.run || result;
+      const result = await api(`/api/supplier-imports/${runId}/apply`, { method: 'POST', body: { expected_rows: Number(run.total_rows), reset_missing_stock: repeated && resetStock.checked } }), saved = result.run || result;
       await renderPage();
-      if (saved.status === 'published') notice(`Сохранено строк: ${saved.new_rows + saved.updated_rows}. Пропущено: ${saved.rejected_rows}.`, 'success');
+      if (saved.status === 'published') notice(`Сохранено строк: ${saved.new_rows + saved.updated_rows}. Пропущено: ${saved.rejected_rows}. Обнулено остатков: ${saved.zeroed_stock_rows}.`, 'success');
       else notice(saved.error || `Позиции не сохранены: ${supplierRunLabels[saved.status] || saved.status || 'статус неизвестен'}.`, 'error');
     }); } }, el('p', {}, `К сохранению: ${accepted}. Будет пропущено: ${run.rejected_rows}.`),
-    el('p', { class: 'muted' }, 'Новые позиции добавятся, совпавшие обновятся. Пропущенные строки не изменят ранее сохранённые позиции.'),
+    el('p', { class: 'muted' }, 'Новые позиции добавятся, совпавшие обновятся. При отсутствии позиции в файле её карточка и прежняя цена сохранятся.'),
+    repeated ? el('div', {}, el('label', { class: 'check' }, resetStock, 'Обнулить остатки при повторной загрузке'),
+      el('p', { class: 'help' }, 'При включённой галочке позиции без корректной строки в новом файле получат остаток 0, включая отклонённые строки. При выключенной их прежний остаток сохранится.')) : null,
     el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Сохранить позиции прайса'));
     area.append(section('Сохранение позиций', form));
   }
@@ -323,9 +329,10 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
 }
 function supplierMappingForm(source, supplierId, profiles, run) {
   const runId = run.id, initialConfig = run.config || run.profile || {}, sheets = run.sheets || [];
-  const savedChoice = supplierSelect('Профиль формата', 'saved_profile', [['', 'Новое сопоставление'], ...profiles.map(p => [p.id || p.name, p.name || p.profile_name])], '');
+  const matchedProfile = profiles.find(p => (p.name || p.profile_name) === initialConfig.profile_name);
+  const savedChoice = supplierSelect('Профиль формата', 'saved_profile', [['', 'Новое сопоставление'], ...profiles.map(p => [p.id || p.name, p.name || p.profile_name])], matchedProfile?.id || matchedProfile?.name || '');
   const fields = el('div'), sample = el('div'); let config = initialConfig;
-  const sheetChoice = supplierSelect('Лист', 'sheet', sheets.map(s => [s.name, `${s.name} · ${s.rows ?? '?'} строк`]), config.sheet || sheets[0].name);
+  const sheetChoice = supplierSelect('Лист', 'sheet', sheets.map(s => [s.name, `${s.name} · ${s.rows ?? '?'} строк`]), sheets.some(s => s.name === config.sheet) ? config.sheet : sheets[0].name);
   const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
     const values = formValues(form), mapping = {};
     for (const [key, label, required] of supplierFields) {
@@ -339,7 +346,8 @@ function supplierMappingForm(source, supplierId, profiles, run) {
     await renderPage();
     if (checked.status === 'ready') notice(`Можно сохранить строк: ${checked.new_rows + checked.updated_rows}. Отклонено: ${checked.rejected_rows}.`, 'success');
     else notice(checked.error || `Проверка завершена: ${supplierRunLabels[checked.status] || checked.status || 'статус неизвестен'}. Позиции не сохранены.`, 'error');
-  }); } }, savedChoice, fields);
+  }); } }, run.status === 'uploaded' && Object.keys(initialConfig.mapping || {}).length ? el('p', { class: 'notice' }, 'Подставлено сохранённое сопоставление колонок. Сверьте его с заголовками и примерами нового файла, затем нажмите «Проверить колонки и строки».') : null,
+  savedChoice, fields);
   function remember() {
     const values = formValues(form);
     config = { ...config, ...values, mapping: Object.fromEntries(supplierFields.filter(([key]) => values[`map_${key}`] !== '').map(([key]) => [key, Number(values[`map_${key}`])])) };
