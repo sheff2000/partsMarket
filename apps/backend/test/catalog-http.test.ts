@@ -738,6 +738,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const tax = ok(await operator.request(path, 'POST', { ...launch, block: 'classification', model:'gpt-6.2-sol' }));
     const recommendation = await finish(tax.id);
     assert.equal(recommendation.model,'gpt-6.2-sol');
+    assert.equal(recommendation.prompt_version,3);
+    assert.match(researchRequests.at(-1)?.instructions,/Форсунка омывателя фары/);
+    assert.match(researchRequests.at(-1)?.instructions,/сторону, место установки, цвет, размеры/);
     assert.equal(researchRequests.at(-1)?.model,'gpt-6.2-sol');
     assert.equal(ok(await owner.request(adminPath)).revision,active.revision);
     assert.equal(recommendation.result.part_type, 'Фильтр');

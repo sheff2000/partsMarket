@@ -103,7 +103,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
         skipped.push({ id:part.id,reason:'Уже заполнено или есть результат' }); continue;
       }
       const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,2,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='classification' THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
         [part.id,row.brand_id,row.brand,row.number,d.block,d.block==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
       if (!run) {
         if (!bulk) fail(409,'Блок уже в работе.');

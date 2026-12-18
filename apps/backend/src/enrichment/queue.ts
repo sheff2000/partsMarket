@@ -88,7 +88,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT id FROM enrichment.runs WHERE status='running' AND dispatched_at IS NULL AND prompt_version=2
+        SELECT id FROM enrichment.runs WHERE status='running' AND dispatched_at IS NULL AND prompt_version IN (2,3)
         AND (SELECT count(*) FROM enrichment.runs WHERE status='running' AND dispatched_at IS NOT NULL)<2
         ORDER BY started_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`)).rows[0];
       await db.query('COMMIT');
