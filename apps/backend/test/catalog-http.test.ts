@@ -27,6 +27,7 @@ let ownerId: string;
 let passwordHash: string;
 let owner: Browser;
 const researchRequests: Json[] = [];
+const claudeRequests: Json[] = [];
 let researchKey = '', claudeKey = '';
 const mockResearch = {
   anthropic: { read: async () => claudeKey, save: async (key:string)=>{claudeKey=key;} },
@@ -35,6 +36,7 @@ const mockResearch = {
     if (url === 'https://api.anthropic.com/v1/messages') {
       assert.equal(new Headers(init?.headers).get('x-api-key'),claudeKey);
       assert.equal(new Headers(init?.headers).get('authorization'),null);
+      claudeRequests.push(JSON.parse(String(init?.body)));
       const source={source_name:'Каталог',original_name:'Filter',findings:'Фильтр',url:'https://example.org/filter'};
       const result={name:'Фильтр',aliases:[],short_description:'Описание',description:'',uncertainty:'',
         sources:[source,{...source,url:'https://invented.example/'}]};
@@ -704,6 +706,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     launch.settings_revision = active.revision;
     status(await reader.request(path, 'POST', launch), 403);
     status(await owner.request(path, 'POST', { ...launch, extra: 'ignored?' }), 400);
+    status(await operator.request(path, 'POST', { ...launch, model:'unknown' }), 400);
+    status(await operator.request(path, 'POST', { ...launch, model:'claude-opus-5-5' }), 400);
+    assert.equal(ok(await owner.request(adminPath)).used,0);
     const job = ok(await operator.request(path, 'POST', launch));
     status(await owner.request(path, 'POST', launch), 409);
     const finish = async (id: string) => {
@@ -722,6 +727,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(result.usage.input_tokens, 120);
     assert.equal(JSON.stringify(result).includes(key), false);
     const request = researchRequests[0]!;
+    assert.equal(request.model, active.model);
     assert.equal(request.tool_choice, 'required');
     assert.equal(request.store, false);
     assert.deepEqual(request.tools, [{ type: 'web_search' }]);
@@ -729,8 +735,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(request.text.format.strict, true);
     assert.equal(request.text.format.schema.additionalProperties, false);
     assert.equal(request.text.format.schema.properties.part_type, undefined);
-    const tax = ok(await owner.request(path, 'POST', { ...launch, block: 'classification' }));
+    const tax = ok(await operator.request(path, 'POST', { ...launch, block: 'classification', model:'gpt-6.2-sol' }));
     const recommendation = await finish(tax.id);
+    assert.equal(recommendation.model,'gpt-6.2-sol');
+    assert.equal(researchRequests.at(-1)?.model,'gpt-6.2-sol');
+    assert.equal(ok(await owner.request(adminPath)).revision,active.revision);
     assert.equal(recommendation.result.part_type, 'Фильтр');
     assert.equal(recommendation.language, 'ru');
     assert.equal(ok(await owner.request('/api/taxonomy/parts/' + p.id)).revision, '0');
@@ -782,7 +791,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(review.texts[0].status,'reviewed');
     assert.equal(review.sources[0].decision,'accepted');
     assert.equal((await list({brand_id:a.brand_id,progress:'draft'})).total,0);
-    const request={...basis(a),settings_revision:current.revision,block:'translation',input_revision:review.texts[0].revision,target_revision:'0'};
+    const request={...basis(a),settings_revision:current.revision,block:'translation',model:'gpt-6-luna',input_revision:review.texts[0].revision,target_revision:'0'};
     ok(await owner.request(path,'POST',request));
     await waitForQueue();
     const translated=ok(await owner.request(contentPath(a)));
@@ -790,6 +799,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(translated.texts[1].status,'draft');
     assert.deepEqual((await list({brand_id:a.brand_id,progress:'mine'})).parts[0].text_states,{ru:'ready',uk:'draft'});
     assert.equal(researchRequests.at(-1)?.tools,undefined);
+    assert.equal(researchRequests.at(-1)?.model,'gpt-6-luna');
     assert.equal(JSON.parse(researchRequests.at(-1)?.input).name,'Масляный фильтр');
     status(await owner.request(path,'POST',request),409);
     ok(await owner.request(contentPath(a)+'/texts/uk','PUT',{ ...translation(a,translated.sources),revision:translated.texts[1].revision,finish:true }));
@@ -824,5 +834,46 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       return;
     }
     assert.fail('Claude run did not complete');
+  });
+
+  it('pins the selected provider for each order without changing defaults or rerouting queued searches', async () => {
+    const settings='/api/research/settings', batch='/api/research/batch';
+    const operator=(await employee(['admin.access','catalog.read','catalog.manage'])).browser;
+    const before=ok(await operator.request(settings));
+    assert.equal(before.model,'claude-sonnet-5-5');
+    const parts=[];
+    for(let i=0;i<4;i++) {
+      const p=await part();
+      parts.push({id:p.id,...basis(p)});
+    }
+    const body={parts,block:'text',settings_revision:before.revision,model:'gpt-6.3-astra'};
+    status(await operator.request(batch,'POST',{...body,model:'not-listed'}),400);
+    const start=researchRequests.length;
+    const group=ok(await operator.request(batch,'POST',body));
+    assert.equal(group.count,4);
+    const unchanged=ok(await operator.request(settings));
+    assert.equal(unchanged.model,before.model);
+    assert.equal(unchanged.revision,before.revision);
+    assert.equal(unchanged.used,before.used+4);
+    ok(await owner.request(settings,'PUT',{revision:before.revision,enabled:true,model:'gpt-5.4-mini',daily_limit:25}));
+    const current=ok(await owner.request(settings));
+    const target=await part(), path='/api/research/parts/'+target.id;
+    const order={...basis(target),block:'text',settings_revision:current.revision,model:'claude-haiku-5-5'};
+    status(await operator.request(path,'POST',{...order,settings_revision:before.revision}),409);
+    const job=ok(await operator.request(path,'POST',order));
+    for(let i=0;i<100;i++){
+      if (!(await db.query("SELECT FROM enrichment.runs WHERE status='running'")).rowCount) break;
+      await delay(40);
+    }
+    const runs=(await db.query('SELECT model,status FROM enrichment.runs WHERE batch_id=$1',[group.batch_id])).rows;
+    assert.deepEqual(runs,parts.map(()=>({model:body.model,status:'completed'})));
+    assert.deepEqual(researchRequests.slice(start).map(r=>r.model),parts.map(()=>body.model));
+    const row=ok(await operator.request(path)).runs[0];
+    assert.equal(row.id,job.id);
+    assert.equal(row.status,'completed',row.error);
+    assert.equal(row.model,order.model);
+    assert.equal(claudeRequests.at(-1)?.model,order.model);
+    assert.equal(ok(await operator.request(settings)).model,current.model);
+    assert.equal((await db.query("SELECT details->>'model' AS model FROM staff.audit_events WHERE event_code='enrichment.run.started' AND resource_id=$1",[job.id])).rows[0].model,order.model);
   });
 });

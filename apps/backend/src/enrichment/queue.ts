@@ -9,7 +9,7 @@ export function secret(options: ResearchOptions, model: string) {
   return provider === 'anthropic' ? options.anthropic : provider === 'openai' ? options.credentials : undefined;
 }
 type Run = SearchInput & { id: string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
-const live = `SELECT r.*,s.enabled,s.model AS current_model,
+const live = `SELECT r.*,s.enabled,
   (p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
   (u.status='active' AND u.deleted_at IS NULL AND (SELECT count(DISTINCT gp.permission_code)=3
     FROM staff.user_groups ug JOIN staff.group_permissions gp ON gp.group_id=ug.group_id
@@ -19,7 +19,7 @@ const live = `SELECT r.*,s.enabled,s.model AS current_model,
   WHERE r.id=$1 AND r.status='running'`;
 async function validate(db: pg.Pool | pg.PoolClient, run: Run, dispatch: boolean) {
   const row = (await db.query(live, [run.id])).rows[0];
-  if (!row || !row.allowed || !row.current_part || (dispatch && (!row.enabled || row.current_model !== run.model)))
+  if (!row || !row.allowed || !row.current_part || (dispatch && !row.enabled))
     throw new SearchError('Изменились права, настройки или идентификаторы детали. Запустите заново после проверки.');
   if (run.block !== 'translation') return;
   const { rows } = await db.query(`SELECT name,aliases,description,short_description FROM content.part_texts t

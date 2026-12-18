@@ -95,22 +95,26 @@ async function partContentBlock(part, actions, requestedLanguage) {
       if (finish && !refs.length) return notice('Отметьте хотя бы один проверенный источник рядом с текстом.','error');
       if (host.querySelector('.pm-source-form[data-dirty]')) return notice('Сохраните открытую ссылку перед сохранением текста.','error');
       const target = byLanguage('uk');
-      const confirmText = [finish ? 'Подтвердить текст и отмеченные источники ('+refs.length+')?' : '',
-        translate ? 'Перевести сохранённый текст на украинский? Это один платный запрос без веб-поиска.' : '',
-        translate && target ? 'Успешный перевод заменит текущую украинскую версию черновиком.' : ''].filter(Boolean);
-      if (confirmText.length && !confirm(confirmText.join('\n'))) return;
+      const approval = finish ? 'Подтвердить текст и отмеченные источники ('+refs.length+')?' : '';
+      if (!translate && approval && !confirm(approval)) return;
       catalogSubmit(form, async () => {
         const values = formValues(form);
         const aliases = values.aliases.split(/\r?\n/).map(a=>a.trim()).filter(Boolean);
         if (aliases.length>50 || aliases.some(a=>a.length>200)) throw new Error('До 50 синонимов по 200 символов.');
         host.inert=true;
         try {
+          const choice = translate ? await researchOrder({
+            title:finish?'Утвердить и перевести':'Сохранить и перевести',
+            detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number+' · На украинский язык',
+            translation:true,approval,replace:!!target,
+          }) : null;
+          if (translate && !choice) return;
           data=await api(endpoint+'/texts/'+lang,{method:'PUT',body:{...basis,...values,aliases,revision:row?.revision||'0',sources:refs,finish}});
           status.textContent=finish?'Текст утверждён.':'Черновик сохранён.';
           render();
-          if (translate) {
+          if (choice && !choice.saveOnly) {
             try {
-              await actions.start('translation',{ input_revision:byLanguage('ru').revision,target_revision:target?.revision||'0' });
+              await actions.start('translation',choice,{ input_revision:byLanguage('ru').revision,target_revision:target?.revision||'0' });
               status.textContent+=' Перевод запущен. Украинский текст появится для проверки.';
             } catch (error) { status.textContent+=' Перевод не запущен. '+errorText(error); }
           }
@@ -145,7 +149,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
   };
   actions.reloadContent=async block=>{
     const next=await api(endpoint);
-    if (dirty() || host.querySelector('.pm-source-form')) {
+    if (host.inert || dirty() || host.querySelector('.pm-source-form')) {
       status.replaceChildren('Есть новые данные. Ввод оставлен в форме. ',button('Обновить',()=>{if(clearToSwitch()){data=next;render();status.textContent='';}}));
       return;
     }

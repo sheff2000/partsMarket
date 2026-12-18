@@ -273,3 +273,15 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-resume-link span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px}
 .pm-resume-link small{color:#526772}
 .pm-list-status{white-space:normal}
+
+/* Per-request model selection */
+.pm-order{width:min(600px,calc(100% - 28px));border:1px solid #c9d6db;border-radius:14px;padding:24px;color:inherit;box-shadow:0 16px 70px #102b3333;overflow-wrap:anywhere}
+.pm-order::backdrop{background:#102b3370}
+.pm-order h2{margin-bottom:6px}
+.pm-order .field{min-width:0}
+.pm-order .pm-hint{margin-bottom:8px;font-size:14px}
+.pm-order .notice.error{margin:12px 0 0}
+.pm-order .actions{justify-content:flex-end;margin-top:22px}
+.pm-cost{display:flex;align-items:baseline;justify-content:space-between;gap:4px 14px;flex-wrap:wrap;padding-top:14px;margin-top:16px;border-top:1px solid #dce2e7;font-size:14px}
+.pm-cost span{color:#526772}
+@media(max-width:550px){.pm-order{padding:16px}.pm-order .actions{display:flex;flex-direction:column-reverse}.pm-order .fields{grid-template-columns:1fr;gap:10px}}

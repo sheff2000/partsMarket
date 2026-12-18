@@ -6,15 +6,18 @@ import { models, providerOf } from './models.js';
 import { drainResearch, secret, type ResearchOptions } from './queue.js';
 export type { ResearchOptions } from './queue.js';
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
+const modelId = z.string().refine(v => Boolean(providerOf(v)));
 const settings = z.strictObject({
-  revision, model: z.string().refine(v => Boolean(providerOf(v))),
+  revision, model: modelId,
   enabled: z.boolean(), daily_limit: z.int().min(1).max(1000),
   key: z.string().trim().regex(/^sk-[a-zA-Z0-9_-]{12,500}$/).optional(),
 });
 const item = z.strictObject({ id: z.uuid(), part_revision: revision, brand_revision: revision });
 const block = z.enum(['text','classification']);
-const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block, settings_revision: revision });
-const launch = z.strictObject({ ...item.omit({ id:true }).shape, settings_revision: revision,
+// Each model ID maps to exactly one provider and its server-side credentials.
+const selection = { settings_revision: revision, model: modelId.optional() };
+const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block, ...selection });
+const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
   block: z.enum(['text','classification','translation']), input_revision: revision.optional(),
   target_revision: z.union([revision,z.literal('0')]).optional() });
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
@@ -68,7 +71,9 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const d = single ? { ...single, parts: [{ ...single, id: z.uuid().parse(req.params.id) }] } : batch.parse(req.body);
     const config = (await c.query('SELECT * FROM enrichment.settings FOR UPDATE')).rows[0];
     if (config.revision !== d.settings_revision) fail(409,'Настройки ИИ изменились. Обновите страницу.');
-    if (!config.enabled || !await secret(options,config.model)?.read()) fail(400,'Настройте и включите ИИ.');
+    const model = d.model ?? config.model;
+    if (!config.enabled) fail(400,'ИИ выключен в настройках.');
+    if (!await secret(options,model)?.read()) fail(400,'Для выбранного провайдера не задан ключ API.');
     const batchId = bulk ? randomUUID() : null;
     const ids: string[] = [];
     const skipped: { id:string; reason:string }[] = [];
@@ -99,13 +104,13 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       }
       const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,2,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
-        [part.id,row.brand_id,row.brand,row.number,d.block,d.block==='translation'?'uk':'ru',config.model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
+        [part.id,row.brand_id,row.brand,row.number,d.block,d.block==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
       if (!run) {
         if (!bulk) fail(409,'Блок уже в работе.');
         skipped.push({ id:part.id,reason:'Уже в очереди' }); continue;
       }
       ids.push(run.id);
-      await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{ part_id: part.id, block: d.block, model: config.model });
+      await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{ part_id: part.id, block: d.block, model });
     }
     if (ids.length > remaining) fail(429,'Недостаточно лимита. Нужно запусков: ' + ids.length + ', осталось: ' + Math.max(remaining,0) + '. Ничего не запущено.');
     if (ids.length) res.locals.afterCommit = () => Promise.all([drainResearch(pool,options), ...(bulk ? [drainResearch(pool,options)] : [])]);

@@ -170,12 +170,13 @@ async function catalogPartsPage(rawParams) {
   } });
   const count = el('strong'), launch = (name,block) => el('button', { type: 'button', class: 'catalog-write', onClick: e => {
     catalogSubmit(e.currentTarget, async hash => {
-      const config = await api('/api/research/settings');
-      if (!config.enabled || !config.configured) throw new Error('Сначала настройте и включите поиск с ИИ.');
-      const parts = data.parts.filter(p => chosen.has(p.id)).map(p => ({ id:p.id,part_revision:p.revision,brand_revision:p.brand_revision }));
-      if (!confirm(name + ' · ' + config.model + '\nВыбрано деталей: ' + parts.length + '. До ' + parts.length +
-        ' платных запусков. Уже заполненные позиции и повторы будут пропущены.\nОсталось запусков: ' + (config.daily_limit-config.used))) return;
-      const result = await api('/api/research/batch', { method:'POST', body:{ block,parts,settings_revision:config.revision } });
+      const selected = data.parts.filter(p => chosen.has(p.id));
+      const detail = selected.length===1 ? selected[0].brand_name+' · '+selected[0].primary_number
+        : 'Выбрано деталей — '+selected.length+'. Одна модель для всей группы.';
+      const choice = await researchOrder({ title:name,detail,batchSize:selected.length });
+      if (!choice) return;
+      const parts = selected.map(p => ({ id:p.id,part_revision:p.revision,brand_revision:p.brand_revision }));
+      const result = await api('/api/research/batch', { method:'POST', body:{ block,parts,...choice } });
       if (location.hash === hash) await renderPage('Добавлено в очередь: ' + result.count + '. Пропущено: ' + result.skipped.length + '. Ход работы виден в разделе «В работе».');
     });
   } }, name);
