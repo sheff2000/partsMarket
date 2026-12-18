@@ -168,7 +168,7 @@ async function catalogPartsPage(rawParams) {
     for (const box of list.querySelectorAll('.pm-select')) { box.checked = all.checked; if (all.checked) chosen.add(box.value); else chosen.delete(box.value); }
     sync();
   } });
-  const count = el('strong'), launch = (name,block) => el('button', { type: 'button', class: 'catalog-write', onClick: e => {
+  const count = el('strong'), launch = name => el('button', { type: 'button', class: 'catalog-write', onClick: e => {
     catalogSubmit(e.currentTarget, async hash => {
       const selected = data.parts.filter(p => chosen.has(p.id));
       const detail = selected.length===1 ? selected[0].brand_name+' · '+selected[0].primary_number
@@ -176,7 +176,7 @@ async function catalogPartsPage(rawParams) {
       const choice = await researchOrder({ title:name,detail,batchSize:selected.length });
       if (!choice) return;
       const parts = selected.map(p => ({ id:p.id,part_revision:p.revision,brand_revision:p.brand_revision }));
-      const result = await api('/api/research/batch', { method:'POST', body:{ block,parts,...choice } });
+      const result = await api('/api/research/batch', { method:'POST', body:{ parts,...choice } });
       if (location.hash === hash) await renderPage('Добавлено в очередь: ' + result.count + '. Пропущено: ' + result.skipped.length + '. Ход работы виден в разделе «В работе».');
     });
   } }, name);
@@ -186,8 +186,7 @@ async function catalogPartsPage(rawParams) {
     batch.hidden = !chosen.size;
     count.textContent = 'Выбрано: ' + chosen.size;
   }
-  if (manage) batch.append(count, launch('Подготовить описания','text'), launch('Предложить категории','classification'),
-    launch('Найти характеристики','specifications'),
+  if (manage) batch.append(count, launch('Заполнить с ИИ'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
   function openPart(p, label, lang, className = '', block = '') {
     const target = block ? new URLSearchParams({block}) : lang ? new URLSearchParams({lang}) : null;
@@ -207,8 +206,8 @@ async function catalogPartsPage(rawParams) {
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
-        el('small',{},'Черновик · ',partLanguages[d.language] || 'Характеристики',' · ',date(d.updated_at)),
-      ],d.language,'pm-resume-link',d.language?'':'specifications'))));
+        el('small',{},'Черновик · ',partLanguages[d.language] || (d.block==='media'?'Фото и схемы':'Характеристики'),' · ',date(d.updated_at)),
+      ],d.language,'pm-resume-link',d.language?'':d.block))));
   }
   renderRecent(data.recent_drafts);
   function languageLink(p, lang, label) {
@@ -224,7 +223,9 @@ async function catalogPartsPage(rawParams) {
       languageLink(p,'ru','RU'),languageLink(p,'uk','UA'),
       p.spec_review || p.spec_count ? openPart(p,
         p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
-        null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null),
+        null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null,
+      p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,
+        null,'pm-state '+(p.media_stale || p.media_review?'review':'ready'),'media') : null),
     el('div', { class:'help' }, 'Источников: ', p.source_count),
     p.last_at ? el('div', { class:'help' }, date(p.last_at)) : null);
   const rows = data.parts.map(p => [

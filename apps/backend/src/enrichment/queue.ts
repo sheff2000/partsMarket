@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
 import { providerOf } from './models.js';
@@ -46,6 +47,19 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
         await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,original_name,findings,recorded_by,run_id)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(part_id,url) DO NOTHING`,
           [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
+      }
+    }
+    if ('materials' in result) {
+      for (const item of result.materials) {
+        // A second search must not reset decisions, including a rejection. Retain competing callouts.
+        const key=createHash('sha256').update(JSON.stringify([item.kind,item.view,item.title,item.code,item.configuration,item.callout])).digest('hex');
+        await db.query(`INSERT INTO media.items(part_id,source_id,source_revision,run_id,proposal_key,kind,caption,
+          view,group_name,title,code,configuration,callout,note,updated_by)
+          SELECT part_id,id,revision,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14 FROM evidence.part_sources
+          WHERE part_id=$1 AND url=$2 AND decision<>'rejected' AND brand_id=$15
+            AND catalog.strict_key(number)=catalog.strict_key($16) AND catalog.strict_key(brand_name)=catalog.strict_key($17)
+          ON CONFLICT DO NOTHING`,[run.part_id,item.source_url,run.id,key,item.kind,item.caption,item.view,item.group_name,
+          item.title,item.code,item.configuration,item.callout,item.note,run.started_by,run.brand_id,run.number,run.brand]);
       }
     }
     if ('name' in result && (result.name.trim() || result.short_description.trim())) {

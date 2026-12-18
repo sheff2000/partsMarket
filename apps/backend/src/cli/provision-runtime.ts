@@ -70,6 +70,10 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     REVOKE ALL ON ALL TABLES IN SCHEMA evidence, content FROM partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON evidence.part_sources, content.part_texts TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON content.text_sources TO partsmarket_app;
+    GRANT USAGE ON SCHEMA media TO partsmarket_app;
+    GRANT SELECT, INSERT ON media.assembly_groups, media.diagrams, media.positions TO partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE ON media.items TO partsmarket_app;
+    GRANT SELECT ON media.checked_items TO partsmarket_app;
     GRANT USAGE ON SCHEMA specs TO partsmarket_app;
     GRANT SELECT, INSERT ON specs.parameters TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON specs.type_parameters TO partsmarket_app;

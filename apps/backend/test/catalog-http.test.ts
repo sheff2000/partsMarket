@@ -51,7 +51,12 @@ const mockResearch = {
     await delay(250);
     const specs = body.text.format.name==='part_specifications';
     const pages = ['https://example.org/part','https://example.org/manual'];
-    const result = specs ? {
+    const material={kind:'diagram',source_url:pages[0]+'#position',caption:'Фильтр',view:'',group_name:'Масляная система',
+      title:'Узел фильтра',code:'A1',configuration:'F1',callout:'03A',note:'Сверить на схеме'};
+    const result = body.text.format.name==='part_media' ? {
+      sources:[{url:pages[0],source_name:'Test',original_name:'Filter',findings:'Две позиции'}],uncertainty:'',
+      materials:[material,{...material,callout:'04'},material,{...material,source_url:'https://fabricated.example/'}],
+    } : specs ? {
       sources:pages.map((url,i)=>({url,source_name:'Source '+i,original_name:'Lamp',findings:'Voltage '+(i?24:12)})),
       uncertainty:'Проверьте напряжение.',
       attributes:[
@@ -1022,5 +1027,90 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await save(p,{number:'REPLACED'});
     assert.equal(ok(await owner.request(path)).latest_spec_id,undefined);
     status(await owner.request(path+'/'+next.id+'/seen','POST',{}),409);
+  });
+
+  it('separates identifying a photo from rights, validates decisions and invalidates changed evidence',async()=>{
+    const p=await part(),path='/api/media/parts/'+p.id;
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const body={...basis(p),revision:'0',kind:'photo',caption:'Маркировка',url:'https://example.org/source',
+      image_url:'https://example.org/image.jpg',decision:'exact',rights:'unknown'};
+    status(await reader.request(path,'PUT',body),403);
+    status(await owner.request(path,'PUT',body,{csrf:false}),403);
+    status(await owner.request(path,'PUT',{...body,image_url:'javascript:bad'}),400);
+    status(await owner.request(path,'PUT',{...body,rights:'allowed'}),400);
+    const row=ok(await owner.request(path,'PUT',body)).items[0];
+    assert.equal(row.eligible,false);
+    assert.equal(ok(await reader.request(path)).items[0].caption,body.caption);
+    const edit={...body,id:row.id,revision:row.revision,source_revision:row.current_revision,rights:'allowed',rights_note:'Собственное фото'};
+    status(await owner.request(path,'PUT',{...edit,decision:'rejected'}),400);
+    const reviewed=ok(await owner.request(path,'PUT',edit)).items[0];
+    assert.equal(reviewed.eligible,true);
+    status(await owner.request(path,'PUT',edit),409);
+    const other=await part();
+    status(await owner.request('/api/media/parts/'+other.id,'PUT',{...edit,...basis(other)}),404);
+    ok(await owner.request(contentPath(p)+'/sources/'+row.source_id+'/review','POST',
+      {...basis(p),revision:row.current_revision,decision:'rejected',review_note:'Неверный номер'}));
+    const stale=ok(await owner.request(path)).items[0];
+    assert.ok(stale.stale && !stale.eligible);
+    assert.equal((await list({brand_id:p.brand_id,progress:'stale'})).parts[0].media_stale,true);
+    status(await owner.request(path,'PUT',{...edit,revision:reviewed.revision}),409);
+    status(await owner.request(path,'PUT',{...edit,revision:reviewed.revision,source_revision:stale.current_revision}),409);
+  });
+
+  it('reserves missing blocks together, saves separate diagram leads and links only reviewed positions in context',async()=>{
+    const p=await part(),path='/api/media/parts/'+p.id,history='/api/research/parts/'+p.id;
+    const settings=ok(await owner.request('/api/research/settings'));
+    const order={settings_revision:settings.revision,model:'gpt-5.4-mini',parts:[{id:p.id,...basis(p)}],blocks:['media','classification']};
+    const batch='/api/research/batch';
+    status(await owner.request(batch,'POST',{...order,blocks:['media','media']}),400);
+    status(await owner.request(batch,'POST',{...order,block:'text'}),400);
+    await db.query('UPDATE enrichment.settings SET daily_limit=$1',[settings.used+1]);
+    status(await owner.request(batch,'POST',order),429);
+    assert.equal(ok(await owner.request(history)).runs.length,0);
+    await db.query('UPDATE enrichment.settings SET daily_limit=100');
+    const jobs=ok(await owner.request(batch,'POST',order));
+    assert.equal(jobs.count,2);
+    const complete=async()=>{
+      for(let i=0;i<100;i++){
+        const runs=ok(await owner.request(history)).runs;
+        if(runs.some((r:Json)=>r.status==='running')){await delay(40);continue;}
+        for(const run of runs) assert.equal(run.status,'completed',run.error);
+        return runs;
+      }
+      assert.fail('Search timed out');
+    };
+    const runs=await complete();
+    assert.ok(runs.every((r:Json)=>r.batch_id===jobs.batch_id));
+    assert.match(runs.find((r:Json)=>r.block==='media').result.uncertainty,/исключена/);
+    const first=ok(await owner.request(path));
+    assert.equal(first.items.length,2);
+    assert.equal(first.groups.length,0);
+    assert.equal(ok(await owner.request(contentPath(p))).sources.length,1);
+    assert.equal((await list()).recent_drafts[0].block,'media');
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].media_review,true);
+    const row=first.items.find((i:Json)=>i.callout==='03A');
+    const body={...basis(p),kind:'diagram',caption:'Фильтр',url:row.url,group_name:row.group_name,title:row.title,
+      code:row.code,configuration:row.configuration,callout:row.callout,decision:'exact',rights:'unknown'};
+    const edit={...body,id:row.id,revision:row.revision,source_revision:row.current_revision};
+    status(await owner.request(path,'PUT',{...edit,callout:''}),400);
+    const checked=ok(await owner.request(path,'PUT',edit));
+    assert.deepEqual(checked.groups,[row.group_name]);
+    const second=first.items.find((i:Json)=>i.callout==='04');
+    ok(await owner.request(path,'PUT',{...edit,id:second.id,callout:'04',decision:'rejected',note:'Соседняя деталь'}));
+    const other=await part(),otherPath='/api/media/parts/'+other.id;
+    const neighbor={...body,...basis(other),revision:'0',callout:'07'};
+    ok(await owner.request(otherPath,'PUT',{...neighbor,configuration:'F2'}));
+    const current=async()=>ok(await owner.request(path)).items.find((i:Json)=>i.id===row.id);
+    assert.deepEqual((await current()).neighbors,[]);
+    ok(await owner.request(otherPath,'PUT',neighbor));
+    assert.equal((await current()).neighbors[0].callout,'07');
+    assert.equal(ok(await owner.request(batch,'POST',order)).count,0);
+    ok(await owner.request(history,'POST',{...basis(p),block:'media',model:order.model,settings_revision:settings.revision}));
+    await complete();
+    const repeat=ok(await owner.request(path));
+    assert.equal(repeat.items.length,2);
+    assert.deepEqual(repeat.items.map((i:Json)=>i.decision).sort(),['exact','rejected']);
+    await save(other,{number:'CHANGED'});
+    assert.deepEqual((await current()).neighbors,[]);
   });
 });

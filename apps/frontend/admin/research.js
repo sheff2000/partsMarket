@@ -35,21 +35,33 @@ async function researchOrder({title,detail,batchSize,translation=false,approval=
   const problem = el('p',{class:'notice error',role:'status'});
   const launch = el('button',{type:'submit',class:'primary'},translation ? title : 'Запустить поиск');
   const current = config.models.find(m => m.id === config.model);
+  const cost = el('strong',{},'Один платный запрос');
+  const blocks = batchSize ? checks('blocks',[
+    {id:'text',label:'Описание'},{id:'classification',label:'Тип и рубрики'},
+    {id:'specifications',label:'Характеристики'},{id:'media',label:'Фото и схемы'},
+  ],['text','classification','specifications','media']) : null;
+  function updateOrder() {
+    const count=blocks?.querySelectorAll('input:checked').length;
+    if (blocks) cost.textContent=count ? 'Платных запусков — до '+batchSize*count : 'Выберите хотя бы один блок';
+    launch.disabled=!!problem.textContent || count===0;
+  }
+  if (blocks) blocks.onchange=updateOrder;
   const picker = researchPicker(config,false,(key,model) => {
     problem.textContent = !config.enabled ? 'ИИ выключен в настройках.' :
       !config.providers[key].configured ? 'Для этого провайдера нужен ключ API. Выберите другого или добавьте ключ в настройках ИИ.' :
       !remaining ? 'Дневной лимит исчерпан.' : !model ? 'Выберите модель.' : '';
-    launch.disabled = !!problem.textContent;
+    updateOrder();
   });
   const dialog = el('dialog',{class:'pm-order','aria-labelledby':'pm-order-title'});
   const form = el('form',{},
     el('h2',{id:'pm-order-title'},title),el('p',{class:'muted'},detail),
+    blocks ? el('fieldset',{class:'pm-blocks'},el('legend',{},'Что собрать для каждой детали'),blocks) : null,
     approval ? el('p',{},approval) : null,
     replace ? el('p',{class:'notice'},'Успешный перевод заменит текущую украинскую версию черновиком.') : null,
     picker,
     el('p',{class:'help'},'По умолчанию — ',current ? providerNames[current.provider]+' / '+current.name : config.model,
       '. Выбор действует только для этого запуска.'),
-    el('div',{class:'pm-cost'},el('strong',{},batchSize ? 'Платных запусков — до '+batchSize : 'Один платный запрос'),
+    el('div',{class:'pm-cost'},cost,
       el('span',{},'Осталось сегодня — ',remaining,' из ',config.daily_limit)),
     batchSize ? el('p',{class:'help'},'Заполненные позиции и повторы пропускаются. Если лимита не хватит, группа не запустится.') : null,
     translation ? el('p',{class:'help'},'Провайдер получит сохранённый русский текст. Перевод выполняется без веб-поиска.') : null,
@@ -67,6 +79,7 @@ async function researchOrder({title,detail,batchSize,translation=false,approval=
       event.preventDefault();
       if (launch.disabled) return;
       choice = { model:form.elements.namedItem('model').value,settings_revision:config.revision };
+      if (blocks) choice.blocks=selected(form,'blocks');
       dialog.close();
     };
     dialog.onclose = () => {
@@ -140,11 +153,11 @@ function specificationTable(result,apply) {
 
 async function researchPanel(part,actions) {
   const path='/api/research/parts/'+part.id;
-  const specs=specificationBlock(part,actions);
+  const specs=specificationBlock(part,actions), media=mediaBlock(part,actions);
   const host=el('div'), historyHost=el('div');
-  const panel=el('div',{class:'research-panel'},host,specs.panel,historyHost);
+  const panel=el('div',{class:'research-panel'},host,specs.panel,media.panel,historyHost);
   const manage=has('catalog.manage');
-  const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики'};
+  const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы'};
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
   let config, page=1, timer, version=0;
   const watching=new Set();
@@ -165,6 +178,9 @@ async function researchPanel(part,actions) {
     if (result.uncertainty) info.append(el('p',{class:'notice'},result.uncertainty));
     if (run.block==='specifications') {
       info.append(specificationTable(result));
+    } else if (run.block==='media') {
+      for (const item of result.materials) info.append(el('p',{},sourceLink({url:item.source_url,source_name:item.caption}),
+        ' ',[item.title,item.code,item.configuration,item.callout && '№ '+item.callout,item.note].filter(Boolean).join(' · ')));
     } else if (run.block!=='classification') {
       info.append(el('strong',{},result.name),el('p',{},result.aliases.join(' · ')),el('p',{},result.short_description),
         el('p',{class:'content-copy'},result.description));
@@ -179,7 +195,7 @@ async function researchPanel(part,actions) {
       for (const names of result.category_paths) info.append(proposal('categories',names));
     }
     if (run.block!=='specifications') for (const source of result.sources||[]) info.append(el('div',{class:'research-source'},sourceLink(source),el('div',{},source.findings)));
-    if (usable && !run.seen_at && run.block!=='translation') info.append(button('Отклонить предложение',e=>{
+    if (usable && !run.seen_at && !['translation','media'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
       if(!confirm('Отклонить предложение? Уже сохранённые материалы останутся.')) return;
       catalogSubmit(e.currentTarget,async()=>{await api(path+'/'+run.id+'/dismiss',{method:'POST',body:{}});await load();});
     }));
@@ -205,11 +221,11 @@ async function researchPanel(part,actions) {
     for(const run of runs) {
       if (run.status!=='running' && watching.delete(run.id) && run.status==='completed') {
         await actions.reloadContent(run.block);
-        await actions.refreshSpecifications();
+        await Promise.all([actions.refreshSpecifications(),actions.refreshMedia()]);
       }
     }
     function launch(block) {
-      const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики'}[block];
+      const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы'}[block];
       const b=button(title,()=>catalogSubmit(b,async()=>{
         const choice=await researchOrder({title,detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number});
         if (choice) await actions.start(block,choice);
@@ -220,6 +236,7 @@ async function researchPanel(part,actions) {
     const latest=data.runs[0];
     const showSpecs = spec?.status==='completed' && !spec.dismissed_at && !spec.stale;
     specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
+    if (manage) media.launch.replaceChildren(launch('media'));
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
     if (showSpecs) {
@@ -245,7 +262,7 @@ async function researchPanel(part,actions) {
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
     else if(latest?.error) feedback.append(el('span',{class:'pm-error'},latest.error));
-    else if(latest?.block!=='specifications' && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
+    else if(!['specifications','media'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
     host.replaceChildren(el('div',{class:'pm-ai-tools'},el('div',{},el('strong',{},'Поиск с ИИ'),el('div',{class:'help'},
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),

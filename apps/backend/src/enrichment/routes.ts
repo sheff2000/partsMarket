@@ -13,12 +13,14 @@ const settings = z.strictObject({
   key: z.string().trim().regex(/^sk-[a-zA-Z0-9_-]{12,500}$/).optional(),
 });
 const item = z.strictObject({ id: z.uuid(), part_revision: revision, brand_revision: revision });
-const block = z.enum(['text','classification','specifications']);
+const block = z.enum(['text','classification','specifications','media']);
 // Each model ID maps to exactly one provider and its server-side credentials.
 const selection = { settings_revision: revision, model: modelId.optional() };
-const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block, ...selection });
+const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block:block.optional(),
+  blocks:z.array(block).min(1).max(4).optional(), ...selection })
+  .refine(d=>!!d.block!==!!d.blocks && (!d.blocks || new Set(d.blocks).size===d.blocks.length));
 const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
-  block: z.enum(['text','classification','translation','specifications']), input_revision: revision.optional(),
+  block: z.enum(['text','classification','translation','specifications','media']), input_revision: revision.optional(),
   target_revision: z.union([revision,z.literal('0')]).optional() });
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
@@ -84,7 +86,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     if (!await secret(options,model)?.read()) fail(400,'Для выбранного провайдера не задан ключ API.');
     const batchId = bulk ? randomUUID() : null;
     const ids: string[] = [];
-    const skipped: { id:string; reason:string }[] = [];
+    const blocks=single ? [single.block] : ('blocks' in d && d.blocks ? d.blocks : [d.block!]);
+    const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = config.daily_limit - (await c.query(today)).rows[0].used;
     await c.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Запуск прерван.'
       WHERE status='running' AND dispatched_at<now()-interval '5 minutes'`);
@@ -92,33 +95,37 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number
         FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
         WHERE p.id=$1`, [part.id])).rows[0];
-      if (!row || row.revision !== part.part_revision || row.brand_revision !== part.brand_revision) {
-        if (!bulk) fail(row ? 409 : 404,'Данные детали изменились.');
-        skipped.push({ id:part.id, reason:'Данные изменились' }); continue;
+      for (const target of blocks) {
+        if (!row || row.revision !== part.part_revision || row.brand_revision !== part.brand_revision) {
+          if (!bulk) fail(row ? 409 : 404,'Данные детали изменились.');
+          skipped.push({ id:part.id,block:target, reason:'Данные изменились' }); continue;
+        }
+        if (target === 'translation') {
+          const revisions = (await c.query(`SELECT language,revision FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
+          const ru = revisions.find(t => t.language === 'ru'), uk = revisions.find(t => t.language === 'uk');
+          if (!ru || ru.revision !== single?.input_revision || (uk?.revision ?? '0') !== single?.target_revision)
+            fail(409,'Тексты изменились. Сверьте версии перед переводом.');
+        }
+        if (bulk && (await c.query(`SELECT FROM enrichment.runs WHERE part_id=$1 AND block=$2 AND status='completed'
+            AND dismissed_at IS NULL AND brand_id=$3 AND catalog.strict_key(number)=catalog.strict_key($4)
+            AND catalog.strict_key(brand)=catalog.strict_key($5)
+          UNION ALL SELECT FROM content.part_texts WHERE part_id=$1 AND language='ru' AND $2='text'
+          UNION ALL SELECT FROM taxonomy.part_type_assignments WHERE part_id=$1 AND type_id IS NOT NULL AND $2='classification'
+          UNION ALL SELECT FROM specs.checked_values WHERE part_id=$1 AND state<>'unknown' AND NOT stale AND $2='specifications'
+          UNION ALL SELECT FROM media.checked_items WHERE part_id=$1 AND decision<>'rejected' AND NOT stale AND $2='media'
+          LIMIT 1`, [part.id,target,row.brand_id,row.number,row.brand])).rowCount) {
+          skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
+        }
+        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
+        if (!run) {
+          if (!bulk) fail(409,'Блок уже в работе.');
+          skipped.push({ id:part.id,block:target,reason:'Уже в очереди' }); continue;
+        }
+        ids.push(run.id);
+        await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{ part_id: part.id, block: target, model });
       }
-      if (d.block === 'translation') {
-        const revisions = (await c.query(`SELECT language,revision FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
-        const ru = revisions.find(t => t.language === 'ru'), uk = revisions.find(t => t.language === 'uk');
-        if (!ru || ru.revision !== single?.input_revision || (uk?.revision ?? '0') !== single?.target_revision)
-          fail(409,'Тексты изменились. Сверьте версии перед переводом.');
-      }
-      if (bulk && (await c.query(`SELECT FROM enrichment.runs WHERE part_id=$1 AND block=$2 AND status='completed'
-          AND dismissed_at IS NULL AND brand_id=$3 AND catalog.strict_key(number)=catalog.strict_key($4)
-          AND catalog.strict_key(brand)=catalog.strict_key($5)
-        UNION ALL SELECT FROM content.part_texts WHERE part_id=$1 AND language='ru' AND $2='text'
-        UNION ALL SELECT FROM taxonomy.part_type_assignments WHERE part_id=$1 AND type_id IS NOT NULL AND $2='classification'
-        LIMIT 1`, [part.id,d.block,row.brand_id,row.number,row.brand])).rowCount) {
-        skipped.push({ id:part.id,reason:'Уже заполнено или есть результат' }); continue;
-      }
-      const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','specifications') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
-        [part.id,row.brand_id,row.brand,row.number,d.block,d.block==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
-      if (!run) {
-        if (!bulk) fail(409,'Блок уже в работе.');
-        skipped.push({ id:part.id,reason:'Уже в очереди' }); continue;
-      }
-      ids.push(run.id);
-      await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{ part_id: part.id, block: d.block, model });
     }
     if (ids.length > remaining) fail(429,'Недостаточно лимита. Нужно запусков: ' + ids.length + ', осталось: ' + Math.max(remaining,0) + '. Ничего не запущено.');
     if (ids.length) res.locals.afterCommit = () => Promise.all([drainResearch(pool,options), ...(bulk ? [drainResearch(pool,options)] : [])]);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
+import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
 
 const source = z.strictObject({ url: z.string(), source_name: z.string(), original_name: z.string(), findings: z.string() });
@@ -10,8 +11,12 @@ const classification = z.strictObject({ ...common, part_type: z.string(), catego
 const specifications = z.strictObject({ ...common, attributes: z.array(z.strictObject({
   parameter: z.string(), value: z.string(), unit: z.string(), source_urls: z.array(z.string()),
 })) });
+const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
+  kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
+  title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
+})) });
 export type Copy = z.infer<typeof translation>;
-export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications'; model: string; prompt_version: number };
+export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media'; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
 function canonical(value: string) {
@@ -53,6 +58,12 @@ const specificationInstructions = [
   'Если источники расходятся, верни отдельные варианты с одинаковым parameter и их собственными ссылками. Опиши расхождения в uncertainty. Не делай вывод об отсутствии из умолчания.',
   'Не добавляй артикулы, типы, автомобили, применяемость, цены и номера на схемах. Если сведений нет, верни пустой массив attributes и поясни пробелы.',
 ].join('\n');
+const mediaInstructions = [
+  'Найди до 16 страниц с фотографиями конкретной детали, маркировкой и каталожными схемами. Для каждого материала укажи source_url страницы из sources. Не сочиняй адрес изображения. Не делай выводов о правах.',
+  'kind: photo — деталь, marking — маркировка, installed — на машине, packaging — упаковка, diagram — схема, crop — фрагмент схемы, location — ориентир. В caption дай короткую предметную подпись, в view — ракурс.',
+  'Для схемы укажи группу узла group_name, название title, код code, конфигурацию configuration и callout ровно как в списке позиций для артикула, включая буквы и нули. Разделяй разные схемы и комплектации. Не выдавай соседнюю позицию за искомую.',
+  'В note поясни связь с номером и сомнения. Не утверждай, что видел фото, если есть только описание страницы. Пропускай страницы без признаков материала. Неизвестные поля оставь пустыми строками, при отсутствии материалов верни пустой materials.',
+].join('\n');
 const openaiResponse = z.object({
   status: z.literal('completed'),
   usage: z.object({ input_tokens: z.int(), output_tokens: z.int() }).nullish(),
@@ -74,10 +85,10 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { translation, text:copy, classification, specifications }[input.block];
+  const schema = { translation, text:copy, classification, specifications, media }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions }[input.block];
+  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions }[input.block];
   const instructions = translating ? task : guidance + '\n' + task;
   const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru' });
   const limit = translating ? 5000 : 8500;
@@ -148,6 +159,21 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     }).slice(0,12);
     if (!result.sources.length) throw new SearchError('Ссылка на подтверждённую страницу не найдена. Проверьте бренд и артикул.');
     if (originalCount !== result.sources.length) result.uncertainty += ' Часть ссылок исключена. Сверьте утверждения с оставшимися источниками.';
+    if ('materials' in result) {
+      const allowed=new Set(result.sources.map(s=>s.url));
+      const count=result.materials.length;
+      result.materials=result.materials.flatMap(item=>{
+        const url=canonical(item.source_url);
+        if (!url || !allowed.has(url) || !item.caption.trim() || item.caption.length>400 || item.note.length>1000 ||
+            item.view.length>100 || item.group_name.length>160 || item.title.length>240 || item.code.length>100 ||
+            item.configuration.length>300 || item.callout.length>60) return [];
+        const diagram=['diagram','crop'].includes(item.kind);
+        return [{kind:item.kind,source_url:url,caption:item.caption.trim(),view:item.view.trim(),note:item.note.trim(),
+          configuration:item.configuration.trim(),group_name:diagram?item.group_name.trim():'',title:diagram?item.title.trim():'',
+          code:diagram?item.code.trim():'',callout:diagram?item.callout.trim():''}];
+      }).slice(0,16);
+      if (count!==result.materials.length) result.uncertainty+=' Часть материалов исключена из-за формата, объёма или неподтверждённых ссылок.';
+    }
     if ('attributes' in result) {
       const allowed = new Set(result.sources.map(s => s.url));
       const count = result.attributes.length;
