@@ -106,6 +106,7 @@ function mediaBlock(part,actions) {
           data=await api(path,{method:'PUT',body});
           version++;editor.replaceChildren();render();
           status.textContent='Сохранено · '+decisions[body.decision]+'.';
+          await actions.refreshFitment();
           if(!row.id) await Promise.all([actions.reloadContent('media'),actions.refreshSpecifications()]);
         } finally {form.inert=false;}
       });

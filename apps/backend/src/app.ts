@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { hashPassword } from './password.js';
 import { registerSuppliers } from './suppliers/routes.js';
 import { registerResearch, type ResearchOptions } from './enrichment/routes.js';
+import { registerFitment } from './fitment/routes.js';
 import { registerMedia } from './media/routes.js';
 import { registerSpecifications } from './specifications/routes.js';
 import { registerContent } from './content/routes.js';
@@ -258,6 +259,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     options.research ?? { credentials: { read: async () => '' } });
   registerSpecifications((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerMedia((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
+  registerFitment((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerContent((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerTaxonomy((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);

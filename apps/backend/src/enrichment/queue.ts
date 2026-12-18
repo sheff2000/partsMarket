@@ -1,3 +1,4 @@
+import { saveLeads } from '../fitment/claims.js';
 import { contextFor, dictionary, draftValues, matchDraft } from './drafts.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
@@ -53,6 +54,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
           [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
       }
     }
+    if ('vehicles' in result) Object.assign(output,{drafted:await saveLeads(db,run,result.vehicles)});
     if ('attributes' in result) Object.assign(output,{drafted:await draftValues(db,run,result.attributes)});
     if ('materials' in result) {
       for (const item of result.materials) {

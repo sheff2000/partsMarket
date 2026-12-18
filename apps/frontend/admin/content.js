@@ -29,7 +29,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
         data = await api(endpoint + '/sources' + (s.id ? '/' + s.id : ''), {
           method:s.id ? 'PUT' : 'POST',body:{ ...basis,...values,...(s.id ? { revision:s.revision } : {}) },
         });
-        actions.refreshSpecifications?.(); actions.refreshMedia?.();
+        actions.refreshSpecifications?.(); actions.refreshMedia?.(); actions.refreshFitment?.();
         status.textContent = 'Источник добавлен для проверки. Отметьте его при утверждении текста.';
         render();
       });
@@ -71,7 +71,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
             const reason = prompt('Почему источник не подходит?');
             if (reason?.trim()) catalogSubmit(e.currentTarget,async()=>{
               data=await api(endpoint+'/sources/'+s.id+'/review',{method:'POST',body:{...basis,revision:s.revision,decision:'rejected',review_note:reason}});
-              actions.refreshSpecifications?.(); actions.refreshMedia?.();
+              actions.refreshSpecifications?.(); actions.refreshMedia?.(); actions.refreshFitment?.();
               render();
             });
           }) : null) : null));
@@ -112,7 +112,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
           }) : null;
           if (translate && !choice) return;
           data=await api(endpoint+'/texts/'+lang,{method:'PUT',body:{...basis,...values,aliases,revision:row?.revision||'0',sources:refs,finish}});
-          if (finish) { actions.refreshSpecifications?.(); actions.refreshMedia?.(); }
+          if (finish) { actions.refreshSpecifications?.(); actions.refreshMedia?.(); actions.refreshFitment?.(); }
           status.textContent=finish?'Текст утверждён.':'Черновик сохранён.';
           render();
           if (choice && !choice.saveOnly) {

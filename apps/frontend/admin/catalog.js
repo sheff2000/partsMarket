@@ -137,12 +137,20 @@ async function catalogPage() {
 }
 async function catalogPartsPage(rawParams) {
   const canReadLinks = has('suppliers.read');
-  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'classification', 'progress'];
+  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'classification', 'progress'];
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
-  const [data, taxonomy, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),
+  const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles'),
     params.get('brand_id') ? api(`/api/catalog/brands/${encodeURIComponent(params.get('brand_id'))}`) : Promise.resolve({ brand: null })]);
   const picker = await catalogBrandPicker(selected.brand, { all: true });
+  const vehicle=catalogSelect('Автомобиль · подтверждённая применяемость','vehicle_id',
+    [['','Все версии'],...cars.vehicles.map(v=>[v.id,vehicleLabel(v)])],params.get('vehicle_id'));
+  if (cars.vehicles.length>10) {
+    const select=vehicle.querySelector('select');
+    vehicle.insertBefore(taxonomySearch('Поиск марки, модели или модификации',query=>{
+      for(const option of select.options) option.hidden=!!option.value && !option.selected && !taxonomyMatches(option.text,query);
+    }),select);
+  }
   const filters = el('form', { class: 'catalog-filters', onSubmit: event => {
     event.preventDefault(); const values = formValues(filters), next = new URLSearchParams();
     if (params.has('progress')) next.set('progress',params.get('progress'));
@@ -151,7 +159,12 @@ async function catalogPartsPage(rawParams) {
   } }, el('div', { class: 'fields' }, catalogField('Название содержит', 'name', params.get('name'), { type: 'search', maxLength: 500 }),
     catalogField('Артикул', 'number', params.get('number'), { type: 'search', maxLength: 200 }),
     catalogSelect('Сравнение артикула', 'number_mode', [['strict', 'Точный номер или вариант записи'], ['candidate', 'Упрощённый поиск']], params.get('number_mode') || 'strict')),
-    picker, taxonomyFilters(taxonomy, params), el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
+    picker, taxonomyFilters(taxonomy, params),
+    vehicle,el('div',{class:'fields'},
+      catalogField('Модельный год','model_year',params.get('model_year'),{type:'number',min:1886,max:2200}),
+      catalogField('Рынок автомобиля','vehicle_market',params.get('vehicle_market'),{maxLength:100,placeholder:'Например, EU'})),
+    params.has('vehicle_id')?el('p',{class:'notice'},'Проверьте годы, рынок и условия в карточке. Поиск не проверяет VIN.'):null,
+    el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
   const sections = { '': 'Все', working: 'В работе', mine:'Мои черновики', draft:'Черновики', running: 'В очереди', review: 'Проверить ИИ',
     stale: 'Пересмотреть', failed: 'Ошибки', ready: 'Готово', empty: 'Не начато', done: 'Есть данные' };
@@ -206,7 +219,7 @@ async function catalogPartsPage(rawParams) {
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
-        el('small',{},'Черновик · ',partLanguages[d.language] || ({media:'Фото и схемы',classification:'Тип и рубрики'}[d.block]||'Характеристики'),' · ',date(d.updated_at)),
+        el('small',{},'Черновик · ',partLanguages[d.language] || ({media:'Фото и схемы',classification:'Тип и рубрики',fitment:'Автомобили'}[d.block]||'Характеристики'),' · ',date(d.updated_at)),
       ],d.language,'pm-resume-link',d.language?'':d.block))));
   }
   renderRecent(data.recent_drafts);
@@ -225,6 +238,8 @@ async function catalogPartsPage(rawParams) {
         p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
         null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null,
       p.tax_review ? openPart(p,'Проверить · Рубрики',null,'pm-state review','classification') : null,
+      p.fitment_count ? openPart(p,(p.fitment_stale?'Сверить · ':p.fitment_review?'Проверить · ':'')+'Автомобили · '+p.fitment_count,
+        null,'pm-state '+(p.fitment_stale || p.fitment_review?'review':'ready'),'fitment') : null,
       p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,
         null,'pm-state '+(p.media_stale || p.media_review?'review':'ready'),'media') : null),
     el('div', { class:'help' }, 'Источников: ', p.source_count),

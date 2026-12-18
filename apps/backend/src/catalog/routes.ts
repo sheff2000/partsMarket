@@ -92,14 +92,25 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
   });
 
   route('get', '/api/catalog/parts', 'catalog.read', async (c, req, _res, actor) => {
+    // Compiling the nested progress views costs more than executing these short admin reads.
+    await c.query('SET LOCAL jit=off');
     const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
-      type_id: uuid.optional(), category_id: uuid.optional(),
+      type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),
+      model_year:z.coerce.number().int().min(1886).max(2200).optional(),vehicle_market:z.string().trim().min(1).max(100).optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
       classification: z.enum(['none','no_type','no_categories']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
     if (q.brand_id) conditions.push(`p.brand_id=${bind(q.brand_id)}`);
+    if (q.vehicle_id || q.model_year || q.vehicle_market) {
+      const scope=[];
+      if (q.vehicle_id) scope.push('f.vehicle_id='+bind(q.vehicle_id));
+      if (q.model_year) scope.push(bind(q.model_year)+' BETWEEN f.year_from AND f.year_to');
+      if (q.vehicle_market) scope.push('catalog.strict_key(f.market)=catalog.strict_key('+bind(q.vehicle_market)+')');
+      conditions.push(`EXISTS(SELECT FROM fitment.checked_claims f WHERE f.part_id=p.id
+        AND f.verdict='fits' AND f.decision='confirmed' AND NOT f.stale AND NOT f.conflict AND ${scope.join(' AND ')})`);
+    }
     if (q.type_id) conditions.push(`EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id=${bind(q.type_id)})`);
     if (q.category_id) conditions.push(`p.id IN (
       WITH RECURSIVE branch AS (
@@ -123,7 +134,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM specs.part_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'media'
       FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by
-      UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending`;
+      UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending
+      UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'fitment'
+      FROM fitment.claims WHERE decision='pending' GROUP BY part_id,updated_by`;
     const mine = q.progress === 'mine';
     const personalJoin = mine ? ` JOIN (
       SELECT part_id, max(updated_at) AS saved_at FROM (${drafts}) draft
@@ -143,7 +156,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
       progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
-      progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,
+      progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,progress.fitment_count,progress.fitment_review,progress.fitment_stale,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id

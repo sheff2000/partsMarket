@@ -53,7 +53,14 @@ const mockResearch = {
     const pages = ['https://example.org/part','https://example.org/manual'];
     const material={kind:'diagram',source_url:pages[0]+'#position',caption:'Фильтр',view:'',group_name:'Масляная система',
       title:'Узел фильтра',code:'A1',configuration:'F1',callout:'03A',note:'Сверить на схеме'};
-    const result = body.text.format.name==='part_media' ? {
+    const car={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
+      market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
+      trim:'',transmission:'',drive:'',equipment:'',source_url:pages[0]};
+    const result = body.text.format.name==='part_fitment' ? {
+      sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta'})),uncertainty:'Сверить годы',
+      vehicles:[car,{...car,verdict:'excluded',source_url:pages[1],year_from:'2023'},car,
+        {...car,source_url:'https://invented.example/'},{...car,year_to:'2019'}],
+    } : body.text.format.name==='part_media' ? {
       sources:[{url:pages[0],source_name:'Test',original_name:'Filter',findings:'Две позиции'}],uncertainty:'',
       materials:[material,{...material,callout:'04'},material,{...material,source_url:'https://fabricated.example/'}],
     } : specs ? {
@@ -75,7 +82,7 @@ const mockResearch = {
           {path:['Двигатель'],parent:['Двигатель'],name:'Цикл',reason:'Недопустимо'}] }),
     };
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
-      { type: 'web_search_call', status: 'completed', action: { sources: (specs?pages:pages.slice(0,1)).map(url=>({url})) } },
+      { type: 'web_search_call', status: 'completed', action: { sources: (specs || body.text.format.name==='part_fitment'?pages:pages.slice(0,1)).map(url=>({url})) } },
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] },
     ] });
   },
@@ -1171,5 +1178,81 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await tree()).categories.length,after.categories.length);
     const other=await save(p,{number:'NEW-CODE'});
     status(await owner.request(path,'PUT',{...repeat,part_revision:other.revision,proposal}),409);
+  });
+
+  const vehicleClaim={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
+    market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
+    trim:'',transmission:'',drive:'',equipment:''};
+  it('keeps competing fitment drafts, reuses vehicles and filters only confirmed conflict-free matches',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id,history='/api/research/parts/'+p.id;
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const settings=ok(await owner.request('/api/research/settings'));
+    const order={settings_revision:settings.revision,model:'gpt-5.4-mini',parts:[{id:p.id,...basis(p)}],blocks:['fitment']};
+    const search=async()=>{
+      for(let i=0;i<100;i++){
+        const job=ok(await owner.request(history)).runs[0];
+        if(job.status==='running'){await delay(40);continue;}
+        assert.equal(job.status,'completed',job.error);
+        return job.result;
+      }
+      assert.fail('Fitment timed out');
+    };
+    assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,1);
+    const result=await search();
+    assert.equal(result.drafted,2);
+    assert.match(result.uncertainty,/исключена/);
+    const read=async()=>ok(await reader.request(path)).claims;
+    const rows=await read();
+    assert.equal(rows.length,2);
+    assert.ok(rows.every((f:Json)=>f.conflict && !f.vehicle_id && f.decision==='pending'));
+    assert.equal(ok(await owner.request('/api/fitment/vehicles')).vehicles.length,0);
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].fitment_review,true);
+    assert.equal((await list()).recent_drafts[0].block,'fitment');
+    const edit=(f:Json)=>({...basis(p),id:f.id,revision:f.revision,source_revision:f.current_revision,url:f.url,
+      decision:'confirmed',claim:{...vehicleClaim,verdict:f.verdict,year_from:String(f.year_from)}});
+    const yes=edit(rows.find((f:Json)=>f.verdict==='fits')),no=edit(rows.find((f:Json)=>f.verdict==='excluded'));
+    status(await reader.request(path,'PUT',yes),403);
+    status(await owner.request(path,'PUT',yes,{csrf:false}),403);
+    status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,year_to:'2018'}}),400);
+    status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,verdict:'uncertain'}}),400);
+    ok(await owner.request(path,'PUT',yes));
+    status(await owner.request(path,'PUT',yes),409);
+    const vehicle_id=ok(await owner.request('/api/fitment/vehicles')).vehicles[0].id;
+    assert.equal((await list({vehicle_id})).total,0);
+    ok(await owner.request(path,'PUT',{...no,decision:'rejected',claim:{...no.claim,note:'Другой артикул'}}));
+    assert.equal((await list({vehicle_id})).parts[0].id,p.id);
+    assert.equal((await list({vehicle_id,type_id:randomUUID()})).total,0);
+    assert.equal((await list({vehicle_id,model_year:2023,vehicle_market:'eu'})).total,1);
+    assert.equal((await list({vehicle_id,model_year:2024})).total,0);
+    assert.equal((await list({vehicle_id,vehicle_market:'US'})).total,0);
+    assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,0);
+    ok(await owner.request(history,'POST',{...basis(p),block:'fitment',model:order.model,settings_revision:settings.revision}));
+    assert.equal((await search()).drafted,0);
+    const q=await part(),other='/api/fitment/parts/'+q.id;
+    status(await owner.request(other,'PUT',{...yes,...basis(q)}),404);
+    const body={...basis(q),revision:'0',decision:'confirmed',url:'https://example.org/second',claim:{...vehicleClaim,make:'example'}};
+    const added=ok(await owner.request(other,'PUT',body)).claims[0];
+    assert.equal(added.vehicle_id,vehicle_id);
+    assert.equal((await list({vehicle_id})).total,2);
+    ok(await owner.request(contentPath(q)+'/sources/'+added.source_id+'/review','POST',
+      {...basis(q),revision:added.current_revision,decision:'rejected',review_note:'Ошибка'}));
+    assert.equal((await list({vehicle_id})).total,1);
+    await save(p,{number:'NEW-FITMENT'});
+    assert.equal((await list({vehicle_id})).total,0);
+    assert.ok((await read())[0].stale);
+  });
+
+  it('requires a separately verified diagram from the same part and invalidates changed positions',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id,media='/api/media/parts/'+p.id;
+    const diagram={...basis(p),revision:'0',kind:'diagram',caption:'Схема',url:'https://example.org/diagram',
+      group_name:'Group',title:'Diagram',callout:'2',decision:'exact',rights:'unknown'};
+    const item=ok(await owner.request(media,'PUT',diagram)).items[0];
+    const body={...basis(p),revision:'0',url:'https://example.org/car',claim:vehicleClaim,decision:'confirmed',diagram_id:item.id};
+    status(await owner.request(path,'PUT',{...body,diagram_id:randomUUID()}),409);
+    status(await owner.request(path,'PUT',{...body,claim:{...vehicleClaim,production_from:'2024-02-30'}}),400);
+    const saved=ok(await owner.request(path,'PUT',body)).claims[0];
+    assert.equal(saved.stale,false);
+    ok(await owner.request(media,'PUT',{...diagram,id:item.id,revision:item.revision,source_revision:item.current_revision,callout:'3'}));
+    assert.equal(ok(await owner.request(path)).claims[0].stale,true);
   });
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
+import { claim, proposed } from '../fitment/claims.js';
 import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
 
@@ -14,12 +15,13 @@ const guidedClassification = classification.extend({changes:z.array(z.strictObje
 const specifications = z.strictObject({ ...common, attributes: z.array(z.strictObject({
   parameter: z.string(), value: z.string(), unit: z.string(), source_urls: z.array(z.string()),
 })) });
+const fitment = z.strictObject({ ...common,vehicles:z.array(proposed) });
 const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
 })) });
 export type Copy = z.infer<typeof translation>;
-export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media'; model: string; prompt_version: number };
+export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media' | 'fitment'; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
 function canonical(value: string) {
@@ -61,6 +63,13 @@ const specificationInstructions = [
   'Если источники расходятся, верни отдельные варианты с одинаковым parameter и их собственными ссылками. Опиши расхождения в uncertainty. Не делай вывод об отсутствии из умолчания.',
   'Не добавляй артикулы, типы, автомобили, применяемость, цены и номера на схемах. Если сведений нет, верни пустой массив attributes и поясни пробелы.',
 ].join('\n');
+const fitmentInstructions=[
+  'Собери до 24 утверждений о применяемости только для полного артикула. Одно сочетание автомобиля, условий и источника на строку. source_url строго из sources. Проверь каталоги изготовителя, дилерские таблицы и ограничения применения.',
+  'make и model — марка и модель автомобиля. generation — поколение или код кузова, modification — модификация. engine — двигатель с кодом, trim — комплектация, body — кузов, transmission, drive, equipment — коробка, привод, оборудование и коды опций. market — рынок автомобиля, не страна магазина.',
+  'year_from и year_to — только модельные годы YYYY, для одного года укажи одинаковые границы. production_from и production_to — даты выпуска YYYY-MM либо YYYY-MM-DD без выдуманного дня. Не расширяй диапазоны. Для неизвестного поля верни пустую строку.',
+  'verdict fits только при прямом указании номера для этой конфигурации, excluded только для явного исключения, uncertain для сомнений. В note запиши обоснование и ограничения. Верни противоречия отдельными строками, поясни их в uncertainty. Пустой vehicles допустим.',
+  'Не переноси совместимость с аналогов, соседей по схеме, моделей того же поколения или платформы. Не делай вывод по VIN, не возвращай VIN и персональные сведения.',
+].join('\n');
 const mediaInstructions = [
   'Найди до 16 страниц с фотографиями конкретной детали, маркировкой и каталожными схемами. Для каждого материала укажи source_url страницы из sources. Не сочиняй адрес изображения. Не делай выводов о правах.',
   'kind: photo — деталь, marking — маркировка, installed — на машине, packaging — упаковка, diagram — схема, crop — фрагмент схемы, location — ориентир. В caption дай короткую предметную подпись, в view — ракурс.',
@@ -88,14 +97,14 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media }[input.block];
+  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
     'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
     'Если partial=true, справочник неполный. Для category_paths используй текущие пути, даже если предлагаешь изменение дерева.',
     'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions }[input.block];
+  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions }[input.block];
   const instructions = translating ? task : guidance + '\n' + task;
   const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy });
   const limit = translating ? 5000 : 8500;
@@ -166,6 +175,15 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     }).slice(0,12);
     if (!result.sources.length) throw new SearchError('Ссылка на подтверждённую страницу не найдена. Проверьте бренд и артикул.');
     if (originalCount !== result.sources.length) result.uncertainty += ' Часть ссылок исключена. Сверьте утверждения с оставшимися источниками.';
+    if ('vehicles' in result) {
+      const allowed=new Set(result.sources.map(s=>s.url)), count=result.vehicles.length;
+      result.vehicles=result.vehicles.flatMap(({source_url,...data})=>{
+        const url=canonical(source_url), checked=claim.safeParse(data);
+        if (!url || !allowed.has(url) || !checked.success) return [];
+        return [{...checked.data,source_url:url}];
+      }).slice(0,24);
+      if (count!==result.vehicles.length) result.uncertainty+=' Часть строк исключена из-за формата, диапазона дат, объёма или отсутствия ссылки.';
+    }
     if ('materials' in result) {
       const allowed=new Set(result.sources.map(s=>s.url));
       const count=result.materials.length;

@@ -13,14 +13,14 @@ const settings = z.strictObject({
   key: z.string().trim().regex(/^sk-[a-zA-Z0-9_-]{12,500}$/).optional(),
 });
 const item = z.strictObject({ id: z.uuid(), part_revision: revision, brand_revision: revision });
-const block = z.enum(['text','classification','specifications','media']);
+const block = z.enum(['text','classification','specifications','media','fitment']);
 // Each model ID maps to exactly one provider and its server-side credentials.
 const selection = { settings_revision: revision, model: modelId.optional() };
 const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block:block.optional(),
-  blocks:z.array(block).min(1).max(4).optional(), ...selection })
+  blocks:z.array(block).min(1).max(5).optional(), ...selection })
   .refine(d=>!!d.block!==!!d.blocks && (!d.blocks || new Set(d.blocks).size===d.blocks.length));
 const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
-  block: z.enum(['text','classification','translation','specifications','media']), input_revision: revision.optional(),
+  block: z.enum(['text','classification','translation','specifications','media','fitment']), input_revision: revision.optional(),
   target_revision: z.union([revision,z.literal('0')]).optional() });
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
@@ -113,12 +113,13 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           UNION ALL SELECT FROM content.part_texts WHERE part_id=$1 AND language='ru' AND $2='text'
           UNION ALL SELECT FROM taxonomy.part_type_assignments WHERE part_id=$1 AND type_id IS NOT NULL AND $2='classification'
           UNION ALL SELECT FROM specs.checked_values WHERE part_id=$1 AND state<>'unknown' AND NOT stale AND $2='specifications'
+          UNION ALL SELECT FROM fitment.current_claims WHERE part_id=$1 AND decision<>'rejected' AND NOT stale AND $2='fitment'
           UNION ALL SELECT FROM media.checked_items WHERE part_id=$1 AND decision<>'rejected' AND NOT stale AND $2='media'
           LIMIT 1`, [part.id,target,row.brand_id,row.number,row.brand])).rowCount) {
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
         const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='classification' THEN 4 WHEN $5 IN ('specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','fitment') THEN 4 WHEN $5 IN ('specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
           [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');
