@@ -1,3 +1,4 @@
+import {diagram} from './location.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -20,8 +21,9 @@ const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block:block
   blocks:z.array(block).min(1).max(6).optional(), ...selection })
   .refine(d=>!!d.block!==!!d.blocks && (!d.blocks || new Set(d.blocks).size===d.blocks.length));
 const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
-  block: z.enum(['text','classification','translation','specifications','media','fitment','relations']), input_revision: revision.optional(),
-  target_revision: z.union([revision,z.literal('0')]).optional() });
+  block: z.enum(['text','classification','translation','specifications','media','fitment','relations','locate']), diagram_id:z.uuid().optional(), input_revision: revision.optional(),
+  target_revision: z.union([revision,z.literal('0')]).optional() })
+  .refine(d=>d.block==='locate'?!!d.diagram_id && !!d.input_revision:!d.diagram_id);
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
 export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: pg.Pool, options: ResearchOptions) {
@@ -60,7 +62,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const { page } = z.strictObject({ page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
     const history = `SELECT r.*,u.display_name AS author,
       (r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
-       OR catalog.strict_key(r.number)<>n.strict_key) AS stale,
+       OR catalog.strict_key(r.number)<>n.strict_key OR (r.block='locate' AND NOT EXISTS (
+        SELECT FROM media.checked_items i WHERE i.id=r.diagram_id AND i.revision=r.input_revision AND NOT i.stale))) AS stale,
       (r.status='running' AND r.dispatched_at<now()-interval '5 minutes') AS expired
       FROM enrichment.runs r JOIN staff.users u ON u.id=r.started_by JOIN catalog.parts p ON p.id=r.part_id
       JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
@@ -101,6 +104,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           if (!bulk) fail(row ? 409 : 404,'Данные детали изменились.');
           skipped.push({ id:part.id,block:target, reason:'Данные изменились' }); continue;
         }
+        if(target==='locate' && !await diagram(c,part.id,single!.diagram_id!,single!.input_revision!))
+          fail(409,'Нужна актуальная сохранённая схема с номером позиции. Сверьте её и повторите запрос.');
         if (target === 'translation') {
           const revisions = (await c.query(`SELECT language,revision FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
           const ru = revisions.find(t => t.language === 'ru'), uk = revisions.find(t => t.language === 'uk');
@@ -119,9 +124,9 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           LIMIT 1`, [part.id,target,row.brand_id,row.number,row.brand])).rowCount) {
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
-        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','fitment','relations') THEN 4 WHEN $5 IN ('specifications','media') THEN 3 ELSE 2 END,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
-          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision])).rows[0];
+        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5 IN ('classification','fitment','relations','locate') THEN 4 WHEN $5 IN ('specifications','media') THEN 3 ELSE 2 END,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING id`,
+          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');
           skipped.push({ id:part.id,block:target,reason:'Уже в очереди' }); continue;

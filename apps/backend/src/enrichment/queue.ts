@@ -1,3 +1,4 @@
+import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
 import { contextFor, dictionary, draftValues, matchDraft } from './drafts.js';
@@ -12,7 +13,7 @@ export function secret(options: ResearchOptions, model: string) {
   const provider = providerOf(model);
   return provider === 'anthropic' ? options.anthropic : provider === 'openai' ? options.credentials : undefined;
 }
-type Run = SearchInput & { id: string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
+type Run = SearchInput & { id: string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
 const live = `SELECT r.*,s.enabled,
   (p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
   (u.status='active' AND u.deleted_at IS NULL AND (SELECT count(DISTINCT gp.permission_code)=3
@@ -39,13 +40,17 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   if (!key) throw new SearchError('Нет ключа провайдера.');
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name) : undefined;
-  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy);
+  const image=run.block==='locate'?await diagram(pool,run.part_id,run.diagram_id,run.input_revision,true):null;
+  if(run.block==='locate' && !image) throw new SearchError('Схема изменилась до отправки.');
+  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy,image?await visualInput(image):undefined);
   const output=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
     await db.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE',[run.part_id]);
     await validate(db,run,false);
+    if(image && !await diagram(db,run.part_id,run.diagram_id,run.input_revision))
+      throw new SearchError('Схема изменилась. Выделение не применено.');
     const urls: string[] = [];
     if ('sources' in result) {
       for (const source of result.sources) {
@@ -89,7 +94,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       }
     } else if (run.block === 'translation') throw new SearchError('Получен пустой перевод.');
     const done = await db.query(`UPDATE enrichment.runs SET result=$2,usage=$3,status='completed',finished_at=clock_timestamp()
-      WHERE id=$1 AND status='running'`, [run.id,output,usage]);
+      WHERE id=$1 AND status='running'`, [run.id,'found' in result?proposal(result,image):output,usage]);
     if (!done.rowCount) throw new SearchError('Запуск устарел.');
     await db.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
       VALUES($1,'enrichment.run.completed','success','enrichment.runs',$2,$3)`, [run.started_by,run.id,{ part_id: run.part_id, block: run.block, sources: urls.length }]);

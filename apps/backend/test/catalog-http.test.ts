@@ -38,6 +38,9 @@ const mockResearch = {
       assert.equal(new Headers(init?.headers).get('x-api-key'),claudeKey);
       assert.equal(new Headers(init?.headers).get('authorization'),null);
       claudeRequests.push(JSON.parse(String(init?.body)));
+      if(Array.isArray(claudeRequests.at(-1)?.messages[0].content))
+        return Response.json({stop_reason:'end_turn',usage:{input_tokens:100,output_tokens:50},content:[{type:'text',text:JSON.stringify({
+          found:true,label:'1A',certainty:'high',reason:'Метка без нуля',left:100,top:200,right:500,bottom:600})}]});
       const source={source_name:'Каталог',original_name:'Filter',findings:'Фильтр',url:'https://example.org/filter'};
       const result={name:'Фильтр',aliases:[],short_description:'Описание',description:'',uncertainty:'',
         sources:[source,{...source,url:'https://invented.example/'}]};
@@ -50,6 +53,9 @@ const mockResearch = {
     const body = JSON.parse(String(init?.body));
     researchRequests.push(body);
     await delay(250);
+    if(body.text.format.name==='part_locate') return Response.json({status:'completed',usage:{input_tokens:100,output_tokens:50},
+      output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({
+        found:true,label:'01A',certainty:'high',reason:'Видна линия',left:100,top:200,right:500,bottom:600})}]}]});
     const specs = body.text.format.name==='part_specifications';
     const pages = ['https://example.org/part','https://example.org/manual'];
     const material={kind:'diagram',source_url:pages[0]+'#position',caption:'Фильтр',view:'',group_name:'Масляная система',
@@ -1565,5 +1571,78 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const b=await sharp({create:{width:230,height:200,channels:3,background:'blue'}}).jpeg().toBuffer();
     assert.equal(ok(await owner.request(upload,'POST',b)).id,other.id);
     assert.equal(ok(await owner.request(base)).items.find((x:Json)=>x.id===other.id).url,other.url);
+  });
+
+  it('keeps a stable gallery order independent of evidence and falls back to an eligible image',async()=>{
+    const p=await part(),base='/api/media/parts/'+p.id,ids:string[]=[];
+    for(const color of ['blue','yellow','green']){
+      const file=await sharp({create:{width:220,height:150,channels:3,background:color}}).png().toBuffer();
+      const {id}=ok(await owner.request(base+'/upload?'+new URLSearchParams({...basis(p),caption:color,kind:'photo'}),'POST',file));
+      ids.push(id);
+      if(color!=='green') ok(await owner.request(base,'PUT',{...basis(p),id,revision:'1',kind:'photo',caption:color,
+        decision:'exact',rights:'allowed',rights_note:'Своя съёмка'}));
+    }
+    const url=base+'/gallery',reader=(await employee(['admin.access','catalog.read'])).browser;
+    const order=[...ids].reverse(),body={...basis(p),main_id:ids[2],revision:'0',order};
+    status(await reader.request(url,'PUT',body),403);
+    status(await owner.request(url,'PUT',body,{csrf:false}),403);
+    status(await owner.request(url,'PUT',{...body,order:[ids[0],ids[0],ids[2]]}),409);
+    status(await owner.request(url,'PUT',{...body,main_id:randomUUID()}),409);
+    assert.equal(ok(await owner.request(url,'PUT',body)).revision,'1');
+    status(await owner.request(url,'PUT',body),409);
+    const state=ok(await reader.request(base));
+    assert.equal(state.items.find((x:Json)=>x.is_main).id,ids[2]);
+    assert.equal(state.items.find((x:Json)=>x.id===ids[0]).revision,'2');
+    assert.deepEqual((await preview(p)).card.media.map((x:Json)=>[x.caption,x.main]),[['yellow',true],['blue',false]]);
+    ok(await owner.request(url,'PUT',{...body,revision:'1',main_id:ids[0]}));
+    assert.deepEqual((await preview(p)).card.media.map((x:Json)=>[x.caption,x.main]),[['yellow',false],['blue',true]]);
+  });
+
+  it('binds recognition to a saved diagram and position, with separate review of the extracted area',async()=>{
+    const p=await part(),base='/api/media/parts/'+p.id,path='/api/research/parts/'+p.id;
+    const file=await sharp({create:{width:800,height:600,channels:3,background:'white'}}).png().toBuffer();
+    const {id}=ok(await owner.request(base+'/upload?'+new URLSearchParams({...basis(p),caption:'Схема',kind:'diagram'}),'POST',file));
+    const settings=ok(await owner.request('/api/research/settings'));
+    const order={...basis(p),settings_revision:settings.revision,block:'locate',diagram_id:id,model:'gpt-5.4-mini',input_revision:'1'};
+    status(await owner.request(path,'POST',order),409);
+    const edit={...basis(p),id,revision:'1',kind:'diagram',caption:'Схема',decision:'exact',rights:'allowed',
+      rights_note:'Собственная',group_name:'Электрика',title:'Свет',callout:'01A'};
+    ok(await owner.request(base,'PUT',edit));
+    order.input_revision='2';
+    status(await owner.request(path,'POST',{...order,diagram_id:randomUUID()}),409);
+    const search=async(model:string)=>{
+      const launched=ok(await owner.request(path,'POST',{...order,model}));
+      for(let i=0;i<120;i++){
+        const run=ok(await owner.request(path)).runs[0];
+        if(run.status==='running'){await delay(40);continue;}
+        assert.equal(run.id,launched.id);
+        assert.equal(run.status,'completed',run.error);
+        assert.equal(run.usage.web_calls,0);
+        return run;
+      }
+      assert.fail('No result');
+    };
+    const uncertain=await search('claude-sonnet-5-5');
+    assert.equal(uncertain.result.region,null);
+    assert.equal(claudeRequests.at(-1)?.messages[0].content[0].type,'image');
+    assert.equal(claudeRequests.at(-1)?.tools,undefined);
+    const run=await search(order.model);
+    assert.equal(researchRequests.at(-1)?.tools,undefined);
+    assert.equal(researchRequests.at(-1)?.input[0].content[1].type,'input_image');
+    assert.deepEqual(run.result.region,{left:80,top:120,width:320,height:240});
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).total,1);
+    assert.equal((await preview(p)).card.media[0].regions.length,0);
+    const region={...run.result.region,left:95};
+    const crop={...basis(p),item:id,revision:'2',region,recognition_run:run.id};
+    status(await owner.request(base+'/crop','POST',{...crop,recognition_run:uncertain.id}),409);
+    const result=ok(await owner.request(base+'/crop','POST',crop));
+    assert.equal((await preview(p)).card.media[0].regions.length,0);
+    const child={...basis(p),id:result.id,revision:'1',kind:'outline',caption:'Деталь',decision:'exact',rights:'allowed',rights_note:'Своя'};
+    ok(await owner.request(base,'PUT',child));
+    assert.deepEqual((await preview(p)).card.media[0].regions,[region]);
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).total,0);
+    ok(await owner.request(base,'PUT',{...edit,revision:'2',callout:'02B'}));
+    assert.deepEqual((await preview(p)).card.media[0].regions,[]);
+    status(await owner.request(base+'/crop','POST',crop),409);
   });
 });

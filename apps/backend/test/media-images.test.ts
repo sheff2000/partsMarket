@@ -18,3 +18,12 @@ it('ranks full part numbers, handles responsive and deferred photos and excludes
   assert.ok(links.includes('https://cdn.example/cover.png') && links.includes('https://example.org/path/view2.jpg'));
   assert.equal(links.length,5);
 });
+
+import {proposal} from '../src/enrichment/location.js';
+it('suppresses uncertain, mismatched and out-of-range diagram locations',()=>{
+  const row={width:500,height:400,callout:'A01'};
+  const result={found:true,label:'A01',reason:'',certainty:'medium' as const,left:10,right:500,top:70,bottom:600};
+  assert.ok(proposal(result,row).region);
+  for(const change of [{found:false},{label:'A1'},{certainty:'low' as const},{left:-1},{right:1001},{top:700},{bottom:71}])
+    assert.equal(proposal({...result,...change},row).region,null);
+});

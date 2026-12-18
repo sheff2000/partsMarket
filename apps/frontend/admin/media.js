@@ -9,7 +9,7 @@ function mediaBlock(part,actions) {
   const button=(title,onClick,cls='')=>el('button',{type:'button',onClick,class:cls},title);
   const count=el('span'),launch=el('span'),editor=el('div',{class:'pm-spec-editor'}),list=el('div');
   const status=el('div',{class:'pm-feedback',role:'status'});
-  const files=mediaFiles(part,kinds,refresh,status);
+  const files=mediaFiles(part,kinds,refresh,status,actions);
   const origin=row=>row.url?sourceLink({url:row.url,source_name:row.stale?row.source_name:row.search_name||row.source_name}):'Ручная загрузка';
   const panel=el('details',{class:'pm-spec-panel pm-media',open:catalogLocation().params.get('block')==='media'},
     el('summary',{},'Фото и схемы',count),
@@ -37,13 +37,13 @@ function mediaBlock(part,actions) {
   }
   function render() {
     const visible=data.items.filter(i=>i.decision!=='rejected'), rejected=data.items.filter(i=>i.decision==='rejected');
-    const pending=visible.filter(i=>i.stale || i.decision==='pending').length;
+    const pending=visible.filter(i=>i.stale || i.decision==='pending' || (i.location?.region && !i.location_saved)).length;
     count.textContent=visible.length?' · '+visible.length+(pending?' · Проверить '+pending:''):'';
     files.reset();list.replaceChildren();
     if (data.latest?.uncertainty) list.append(el('p',{class:'notice'},data.latest.uncertainty));
     if (data.latest?.count===0) list.append(el('p',{},'Последний поиск не дал подходящих материалов.'));
     if (!data.items.length) list.append(el('p',{class:'help'},'Добавьте фото, схему или контур с компьютера либо найдите материалы через ИИ. Права на публикацию проверяются отдельно.'));
-    list.append(...visible.map(entry));
+    list.append(galleryOrder(part,data,refresh),...visible.map(entry));
     if (rejected.length) list.append(el('details',{},el('summary',{},'Отклонено · ',rejected.length),rejected.map(entry)));
   }
   async function refresh() {

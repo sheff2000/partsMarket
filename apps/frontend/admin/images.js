@@ -1,6 +1,6 @@
 'use strict';
 
-function mediaPicture(url,caption,small=true) {
+function mediaPicture(url,caption,small=true,regions=[]) {
   const link=el('a',{href:url,class:'pm-picture',target:'_blank',rel:'noopener noreferrer',title:'Увеличить · '+caption},
     el('img',{loading:'lazy',src:url+(small?'?size=thumb':''),alt:caption}));
   link.onclick=e=>{
@@ -9,13 +9,15 @@ function mediaPicture(url,caption,small=true) {
     const dlg=el('dialog',{class:'pm-lightbox','aria-label':caption},
       el('div',{class:'toolbar'},el('strong',{},caption),el('button',{type:'button',onClick:()=>dlg.close()},'Закрыть')),
       el('a',{href:url,target:'_blank',rel:'noopener noreferrer',title:'Открыть в полном размере'},el('img',{src:url,alt:caption})));
+    const large=dlg.querySelector('img');
+    if(regions.length) large.onload=()=>large.replaceWith(markDiagram(large,regions));
     dlg.onclose=()=>dlg.remove();
     document.body.append(dlg);dlg.showModal();
   };
   return link;
 }
 
-function mediaFiles(part,kinds,refresh,status) {
+function mediaFiles(part,kinds,refresh,status,actions) {
   const path='/api/media/parts/'+part.id,manage=has('catalog.manage');
   const basis={part_revision:part.revision,brand_revision:part.brand_revision};
   const ref=row=>({...basis,item:row.id,revision:row.revision});
@@ -83,7 +85,7 @@ function mediaFiles(part,kinds,refresh,status) {
     dlg.showModal();
   }
 
-  function outline(row) {
+  function outline(row,proposed=false) {
     const dlg=modal('Контур детали из схемы'),canvas=el('canvas',{'aria-label':'Область выделения на схеме'});
     const image=new Image(),info=el('div',{role:'status'},'Загрузка схемы…');
     const ctx=canvas.getContext('2d');
@@ -91,7 +93,7 @@ function mediaFiles(part,kinds,refresh,status) {
     const save=button('Сохранить контур отдельно',async()=>{
       dlg.inert=true;
       try{
-        const result=await api(path+'/crop',{method:'POST',body:{...ref(row),region}});
+        const result=await api(path+'/crop',{method:'POST',body:{...ref(row),region,recognition_run:proposed?row.location_id:undefined}});
         dlg.close();await refresh();status.textContent=message([result]);
       }catch(error){info.textContent=errorText(error);}
       finally{dlg.inert=false;}
@@ -105,6 +107,9 @@ function mediaFiles(part,kinds,refresh,status) {
     function draw(e){
       if(!start)return;
       const [x,y]=at(e),left=Math.min(start[0],x),top=Math.min(start[1],y),width=Math.abs(x-start[0]),height=Math.abs(y-start[1]);
+      paint({left,top,width,height});
+    }
+    function paint({left,top,width,height}){
       region={left,top,width,height};save.disabled=width<8||height<8;
       ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
       ctx.fillStyle='#102b3366';ctx.beginPath();ctx.rect(0,0,canvas.width,canvas.height);
@@ -115,6 +120,11 @@ function mediaFiles(part,kinds,refresh,status) {
     image.onload=()=>{
       canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;ctx.drawImage(image,0,0);
       info.textContent='Обведите деталь прямоугольником. Исходная схема сохранится.';
+      if(proposed) {
+        paint(row.location.region);
+        info.replaceChildren(el('strong',{},'Позиция ',row.callout),' · ',row.location.reason,
+          el('div',{},'При необходимости выделите область заново.'));
+      }
       canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);start=at(e);draw(e);};
       canvas.onpointermove=draw;canvas.onpointerup=e=>{draw(e);start=null;};
       canvas.onpointercancel=()=>{start=null;};
@@ -190,6 +200,33 @@ function mediaFiles(part,kinds,refresh,status) {
       box.append(mediaPicture(file(row),row.caption),el('small',{},row.width+' × '+row.height+' px'));
       if(manage && active && ['diagram','crop','outline'].includes(row.kind))
         box.append(button('Выделить контур',()=>outline(row),'pm-spec-link'));
+    }
+    if(saved && active && manage && ['diagram','crop'].includes(row.kind) && row.decision!=='reference') {
+      const loc=row.location,pending=row.location_status==='running';
+      const controls=el('div',{class:'pm-locate'});
+      const launch=button(pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
+        const choice=await researchOrder({title:'Найти деталь на схеме',vision:true,
+          detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number+' · Позиция '+row.callout,
+          approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.'});
+        if(choice) {
+          await actions.start('locate',choice,{diagram_id:row.id,input_revision:row.revision});
+          await refresh();
+        }
+      }),'pm-spec-link');
+      launch.disabled=pending;
+      if(!row.callout) controls.append(el('div',{class:'help'},'Для распознавания укажите позицию в форме схемы и сохраните её.'));
+      else {
+        if(row.location_error) controls.append(el('div',{class:'pv-warning'},row.location_error));
+        if(loc?.region && !row.location_saved) {
+          controls.append(button('Проверить выделение · '+row.callout,()=>outline(row,true),'primary'),
+            button('Отклонить выделение',e=>catalogSubmit(e.currentTarget,async()=>{
+              await api('/api/research/parts/'+part.id+'/'+row.location_id+'/dismiss',{method:'POST',body:{}});
+              await refresh();
+            })));
+        } else if(loc && !loc.region) controls.append(el('div',{class:'help'},'Позиция не определена надёжно. '+loc.reason));
+        controls.append(launch);
+      }
+      box.append(controls);
     }
     if(row.url && active) {
       const host=el('div',{class:'pm-page-images'});

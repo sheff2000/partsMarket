@@ -1,3 +1,4 @@
+import {locate,locateInstructions} from './location.js';
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
 import { relation, proposal as relationProposal } from '../relations/claims.js';
@@ -23,7 +24,7 @@ const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
 })) });
 export type Copy = z.infer<typeof translation>;
-export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media' | 'fitment' | 'relations'; model: string; prompt_version: number };
+export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'specifications' | 'media' | 'fitment' | 'relations' | 'locate'; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
 function canonical(value: string) {
@@ -101,28 +102,33 @@ const claudeResponse = z.object({
 });
 const returnedPages = z.array(z.object({ url: z.string(), type: z.literal('web_search_result') }));
 
-export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown) {
+export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown, vision?:{callout:string;base64:string}) {
+  if((input.block==='locate')!==!!vision) throw new SearchError('Изображение схемы недоступно.');
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
   if (translating && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment, relations }[input.block];
+  const schema = { translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment, relations, locate }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
     'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
     'Если partial=true, справочник неполный. Для category_paths используй текущие пути, даже если предлагаешь изменение дерева.',
     'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions }[input.block];
-  const instructions = translating ? task : guidance + '\n' + task;
-  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy });
-  const limit = translating ? 5000 : 8500;
+  const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
+  const instructions = translating || vision ? task : guidance + '\n' + task;
+  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, callout:vision?.callout });
+  const limit = vision ? 1800 : translating ? 5000 : 8500;
   const requestBody = isClaude ? {
-    model: input.model, max_tokens: limit, messages: [{ role: 'user', content: payload }],
+    model: input.model, max_tokens: limit, messages: [{ role: 'user', content: vision?[
+      {type:'image',source:{type:'base64',media_type:'image/webp',data:vision.base64}},{type:'text',text:payload},
+    ]:payload }],
     system: instructions + '\nВерни только JSON без Markdown по этой JSON Schema: ' + JSON.stringify(jsonSchema),
-    ...(!translating && { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }] }),
+    ...(!translating && !vision && { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }] }),
   } : {
-    model: input.model, store: false, instructions, input: payload, max_output_tokens: limit,
-    ...(!translating && { tools: [{ type: 'web_search' }], tool_choice: 'required', include: ['web_search_call.action.sources'], max_tool_calls: 8 }),
+    model: input.model, store: false, instructions, input: vision?[{role:'user',content:[
+      {type:'input_text',text:payload},{type:'input_image',image_url:'data:image/webp;base64,'+vision.base64,detail:'high'},
+    ]}]:payload, max_output_tokens: limit,
+    ...(!translating && !vision && { tools: [{ type: 'web_search' }], tool_choice: 'required', include: ['web_search_call.action.sources'], max_tool_calls: 8 }),
     text: { format: { type: 'json_schema', name: 'part_' + input.block, strict: true, schema: jsonSchema } },
   };
   const response = await request(isClaude ? 'https://api.anthropic.com/v1/messages' : 'https://api.openai.com/v1/responses', {

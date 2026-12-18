@@ -12,6 +12,9 @@ function buyerCard(card,edition) {
   box.append(el('h2',{},copy?.name||number));
   if(copy) box.append(el('div',{class:'pv-id'},el('strong',{},card.brand),el('span',{},'Артикул ',card.number)));
   if(card.type) box.append(el('div',{class:'pv-type'},card.type));
+  const label=m=>join([m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
+  const files=card.media.filter(m=>m.local);
+  if(files.length) box.append(buyerGallery(files,label,uk));
   if(copy) box.append(el('p',{class:'pv-summary'},copy.summary));
   if(copy?.description && copy.description!==copy.summary) box.append(el('p',{class:'pv-copy'},copy.description));
 
@@ -46,14 +49,6 @@ function buyerCard(card,edition) {
   section(t('Замены производителя · от старого номера к новому','Заміни виробника · від старого номера до нового'),
     card.relations.filter(replacement).map(related));
   section(t('Аналоги и связанные детали','Аналоги та пов’язані деталі'),card.relations.filter(r=>!replacement(r)).map(related));
-  const label=m=>join([m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
-  const files=card.media.filter(m=>m.local);
-  if(files.length) {
-    const gallery=el('div',{class:'pv-gallery'},files.map(m=>el('figure',{},mediaPicture(m.image_url,label(m)),
-      el('figcaption',{},label(m)))));
-    box.querySelector('.pv-summary')?.before(gallery);
-    if(!gallery.parentElement) box.prepend(gallery);
-  }
   section(t('Фото и схемы','Фото й схеми'),card.media.filter(m=>!m.local).map(m=>el('div',{class:'pv-line'},
     sourceLink({url:m.image_url,source_name:label(m)}))));
   return box;

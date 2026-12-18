@@ -27,13 +27,13 @@ function researchPicker(config, defaults, onChange) {
 }
 
 // The model and settings revision are taken from the same confirmation, even if a panel polls in the background.
-async function researchOrder({title,detail,batchSize,translation=false,approval='',replace=false}) {
+async function researchOrder({title,detail,batchSize,translation=false,vision=false,approval='',replace=false}) {
   const hash = location.hash;
   const config = await api('/api/research/settings');
   if (location.hash !== hash) return null;
   const remaining = Math.max(0,config.daily_limit-config.used);
   const problem = el('p',{class:'notice error',role:'status'});
-  const launch = el('button',{type:'submit',class:'primary'},translation ? title : 'Запустить поиск');
+  const launch = el('button',{type:'submit',class:'primary'},vision?'Распознать':translation ? title : 'Запустить поиск');
   const current = config.models.find(m => m.id === config.model);
   const cost = el('strong',{},'Один платный запрос');
   const blocks = batchSize ? checks('blocks',[
@@ -159,7 +159,7 @@ async function researchPanel(part,actions) {
   const host=el('div'), historyHost=el('div');
   const panel=el('div',{class:'research-panel'},host,specs.panel,media.panel,fitment.panel,relations.panel,historyHost);
   const manage=has('catalog.manage');
-  const labels={classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
+  const labels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
   let config, page=1, timer, version=0;
   const watching=new Set();
@@ -178,7 +178,9 @@ async function researchPanel(part,actions) {
       run.error?el('p',{class:'notice error'},run.error):null);
     if (!result) return info;
     if (result.uncertainty) info.append(el('p',{class:'notice'},result.uncertainty));
-    if (run.block==='specifications') {
+    if(run.block==='locate') {
+      info.append(el('p',{},'Позиция ',result.callout,result.region?' · Предложена область':' · Нет уверенного совпадения',' · ',result.reason));
+    } else if (run.block==='specifications') {
       info.append(specificationTable(result));
     } else if (run.block==='relations') {
       for (const r of result.relations) info.append(el('p',{},sourceLink({url:r.source_url,source_name:r.brand+' '+r.number}),
@@ -200,7 +202,7 @@ async function researchPanel(part,actions) {
       if (usable) info.append(button('Проверить тип и рубрики',()=>actions.classification(run)));
     }
     if (run.block!=='specifications') for (const source of result.sources||[]) info.append(el('div',{class:'research-source'},sourceLink(source),el('div',{},source.findings)));
-    if (usable && !run.seen_at && !['translation','media','fitment','relations'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
+    if (usable && !run.seen_at && !['translation','media','fitment','relations','locate'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
       if(!confirm('Отклонить предложение? Уже сохранённые материалы останутся.')) return;
       catalogSubmit(e.currentTarget,async()=>{await api(path+'/'+run.id+'/dismiss',{method:'POST',body:{}});await load();});
     }));
@@ -224,6 +226,10 @@ async function researchPanel(part,actions) {
     const running=runs.filter(r=>r.status==='running'&&!r.expired);
     for(const run of running) watching.add(run.id);
     for(const run of runs) {
+      if(run.block==='locate') {
+        if(run.status!=='running' && watching.delete(run.id)) await actions.refreshMedia();
+        continue;
+      }
       if (run.status!=='running' && watching.delete(run.id) && run.status==='completed') {
         await actions.reloadContent(run.block);
         await Promise.all([actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment(),actions.refreshRelations()]);

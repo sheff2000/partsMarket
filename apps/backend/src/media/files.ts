@@ -16,7 +16,7 @@ const upload=z.strictObject({...basis,caption:z.string().trim().min(1).max(400).
 const search=z.strictObject({...basis,...target});
 const attach=search.extend({choices:z.array(z.strictObject({token:uuid,kind:mediaKind})).min(1).max(8)});
 const point=z.int().min(0).max(4096);
-const crop=search.extend({region:z.strictObject({left:point,top:point,width:point.min(8),height:point.min(8)})});
+const crop=search.extend({recognition_run:uuid.optional(),region:z.strictObject({left:point,top:point,width:point.min(8),height:point.min(8)})});
 type Cached=Picture & {url:string;session:string;part:string;item:string;revision:string;expires:number};
 type Key=Awaited<ReturnType<typeof lockEvidence>>;
 type Row=pg.QueryResultRow;
@@ -150,6 +150,11 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
     const p=await picture(image,d.region);
     const caption=('Контур · '+key.brand_name+' '+key.number+(row.callout?' · поз. '+row.callout:'')).slice(0,400);
     const saved=await store(c,id,key,a.id,p,'outline',caption,row,row.image_url,d.region);
+    if(d.recognition_run && !(await c.query(`SELECT FROM enrichment.runs WHERE id=$1 AND diagram_id=$2 AND part_id=$3
+      AND input_revision=$4 AND status='completed' AND dismissed_at IS NULL AND result->>'region' IS NOT NULL`,
+      [d.recognition_run,row.id,id,row.revision])).rowCount) fail(409,'Предложение больше недоступно.');
+    if(!saved.duplicate) await c.query('UPDATE media.items SET parent_callout=$2,recognition_run=$3 WHERE id=$1',
+      [saved.id,row.callout,d.recognition_run]);
     if(!saved.duplicate) await audit(c,a,'media.file.cropped','media.items',saved.id,'success',{part_id:id,original:row.id});
     return saved;
   });

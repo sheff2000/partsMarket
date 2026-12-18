@@ -144,6 +144,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM specs.part_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'media'
       FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by
+      UNION ALL SELECT part_id,NULL,finished_at,started_by,NULL,'media' FROM media.pending_locations
       UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'fitment'
       FROM fitment.claims WHERE decision='pending' GROUP BY part_id,updated_by

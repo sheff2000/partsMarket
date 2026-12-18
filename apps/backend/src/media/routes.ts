@@ -33,7 +33,9 @@ async function position(c:pg.PoolClient,d:Change,user:string) {
 }
 
 async function read(c:pg.PoolClient,id:string) {
-  const items=(await c.query(`SELECT i.*,f.width,f.height,u.display_name AS author,
+  const items=(await c.query(`SELECT i.*,u.display_name AS author,
+    loc.id AS location_id,loc.result AS location,loc.status AS location_status,loc.error AS location_error,
+    EXISTS(SELECT FROM media.items child WHERE child.recognition_run=loc.id) AS location_saved,
     page.item->>'findings' AS search_findings,page.item->>'source_name' AS search_name,
     (i.decision='exact' AND NOT i.stale AND i.rights='allowed') AS eligible,
     coalesce((SELECT json_agg(DISTINCT jsonb_build_object('id',other.part_id,'callout',p.callout,
@@ -42,7 +44,10 @@ async function read(c:pg.PoolClient,id:string) {
       JOIN catalog.parts part ON part.id=other.part_id JOIN catalog.brands b ON b.id=part.brand_id
       JOIN catalog.part_numbers n ON n.id=part.primary_number_id
       WHERE p.diagram_id=pos.diagram_id AND NOT i.stale AND NOT other.stale AND other.part_id<>i.part_id),'[]') AS neighbors
-    FROM media.checked_items i LEFT JOIN media.files f ON f.digest=i.file_digest JOIN staff.users u ON u.id=i.updated_by
+    FROM media.gallery_items i JOIN staff.users u ON u.id=i.updated_by
+    LEFT JOIN LATERAL (SELECT id,result,status,error,dismissed_at FROM enrichment.runs
+      WHERE block='locate' AND diagram_id=i.id AND input_revision=i.revision
+        AND NOT i.stale AND i.decision<>'rejected' ORDER BY started_at DESC,id DESC LIMIT 1) loc ON loc.dismissed_at IS NULL
     LEFT JOIN enrichment.runs r ON r.id=i.run_id
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item
       WHERE item->>'url'=i.url LIMIT 1) page ON true
@@ -55,7 +60,8 @@ async function read(c:pg.PoolClient,id:string) {
     WHERE r.part_id=$1 AND r.block='media' AND r.status='completed' AND r.dismissed_at IS NULL
       AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key
     ORDER BY r.started_at DESC,r.id DESC LIMIT 1`,[id])).rows[0];
-  return {items,groups,latest};
+  const gallery=(await c.query('SELECT revision FROM media.galleries WHERE part_id=$1',[id])).rows[0];
+  return {items,groups,latest,gallery_revision:gallery?.revision??'0'};
 }
 
 export function registerMedia(route:Route,fail:Fail,audit:Audit) {
@@ -64,6 +70,25 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
     const id=z.uuid().parse(req.params.id);
     await lockEvidence(fail,c,id);
     return read(c,id);
+  });
+  route('put',path+'/gallery','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=z.uuid().parse(req.params.id);
+    const d=z.strictObject({part_revision:revision,brand_revision:revision,revision:z.union([revision,z.literal('0')]),
+      order:z.array(z.uuid()).min(1),main_id:z.uuid().nullable()}).parse(req.body);
+    await lockEvidence(fail,c,id,d);
+    const before=(await c.query('SELECT * FROM media.galleries WHERE part_id=$1',[id])).rows[0];
+    const visible=new Set((await c.query(`SELECT id FROM media.items WHERE part_id=$1 AND file_digest IS NOT NULL
+      AND decision<>'rejected'`,[id])).rows.map(r=>r.id));
+    if((before?.revision??'0')!==d.revision || d.order.length!==visible.size || new Set(d.order).size!==visible.size ||
+       d.order.some(item=>!visible.has(item)) || (d.main_id && !visible.has(d.main_id)))
+      fail(409,'Состав или порядок галереи изменился. Обновите изображения и повторите.');
+    const saved=(await c.query(`INSERT INTO media.galleries AS g(part_id,main_id,display_order) VALUES($1,$2,$3)
+      ON CONFLICT(part_id) DO UPDATE SET main_id=excluded.main_id,display_order=excluded.display_order,
+      revision=g.revision+1 RETURNING *`,[id,d.main_id,d.order])).rows[0];
+    await audit(c,actor,'media.gallery.saved','media.galleries',id,'success',
+      {before:JSON.stringify(before??null),after:JSON.stringify(saved)});
+    return {revision:saved.revision};
   });
   route('put',path,'catalog.manage',async(c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);
