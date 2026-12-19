@@ -908,6 +908,34 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(path, 'POST', launch), 409);
   });
 
+  it('shows current failures per block beyond the history page and clears them after retry or identity change',async()=>{
+    const p=await part(),url='/api/research/parts/'+p.id;
+    const record=async(block:string,state:string,minutes:number)=>db.query(`INSERT INTO enrichment.runs
+      (part_id,brand_id,brand,number,block,language,model,started_by,status,error,started_at,dispatched_at,finished_at,result)
+      VALUES($1,$2,$3,$4,$5,'ru','gpt-5.4-mini',$6,$7,CASE WHEN $7='failed' THEN 'Ошибка формата' END,
+        now()-interval '2 days'-$8*interval '1 minute',now()-interval '2 days',
+        CASE WHEN $7<>'running' THEN now()-interval '2 days' END, CASE WHEN $7='completed' THEN '{}'::jsonb END)`,
+      [p.id,p.brand_id,p.brand_name,p.numbers[0].number,block,ownerId,state,minutes]);
+    await record('specifications','failed',30);
+    await record('relations','failed',28);
+    await record('relations','completed',27);
+    for(let i=1;i<=11;i++) await record('media','completed',i);
+    const filtered=async()=>list({brand_id:p.brand_id,progress:'failed'});
+    const history=ok(await owner.request(url));
+    assert.ok(history.runs.every((r:Json)=>r.status==='completed'));
+    assert.equal(history.failures.length,1);
+    assert.equal(history.failures[0].block,'specifications');
+    assert.equal(history.failures[0].error,'Ошибка формата');
+    assert.deepEqual((await filtered()).parts[0].failures,history.failures);
+    await record('specifications','completed',0);
+    assert.equal((await filtered()).total,0);
+    await record('classification','running',25);
+    assert.match((await filtered()).parts[0].failures[0].error,/истекло/);
+    await save(p,{number:'NEW-ID'});
+    assert.deepEqual(ok(await owner.request(url)).failures,[]);
+    assert.equal((await filtered()).total,0);
+  });
+
   it('queues missing descriptions only, approves selected evidence and translates saved Russian text', async () => {
     const settings = '/api/research/settings';
     const cfg = ok(await owner.request(settings));

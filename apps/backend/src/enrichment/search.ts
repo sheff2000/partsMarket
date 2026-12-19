@@ -135,6 +135,9 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(210000),
     headers: { 'Content-Type': 'application/json', ...(isClaude ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : { Authorization: 'Bearer ' + key }) },
     body: JSON.stringify(requestBody),
+  }).catch((error:unknown)=>{
+    if(error instanceof Error && error.name==='TimeoutError') throw error;
+    throw new SearchError('Не удалось соединиться с провайдером. Проверьте подключение и повторите запрос.');
   });
   if (!response.ok) throw new SearchError(response.status === 401 ? 'Проверьте ключ API.'
     : response.status === 429 ? 'Достигнут лимит провайдера. Проверьте квоту и баланс.'
@@ -144,9 +147,25 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     const url = value && canonical(value);
     if (url) pages.add(url);
   }
+  const envelope:unknown=await response.json().catch((error:unknown)=>{
+    if(error instanceof Error && error.name==='TimeoutError') throw error;
+    throw new SearchError('Не удалось прочитать ответ провайдера. Повторите запрос.');
+  });
+  const status=z.object({stop_reason:z.string().optional(),status:z.string().optional(),
+    incomplete_details:z.object({reason:z.string()}).nullish()}).safeParse(envelope);
+  if(status.success) {
+    const info=status.data;
+    if(info.stop_reason==='max_tokens'||info.incomplete_details?.reason==='max_output_tokens')
+      throw new SearchError('Модель достигла лимита длины ответа. Результат неполный. Попробуйте другую модель.');
+    if(info.stop_reason==='refusal') throw new SearchError('Модель отказалась выполнить запрос.');
+    if(info.stop_reason==='pause_turn'||info.status==='incomplete')
+      throw new SearchError('Провайдер прервал обработку до получения полного ответа. Повторите запрос.');
+  }
   let raw: string, usage;
   if (isClaude) {
-    const data = claudeResponse.parse(await response.json());
+    const responseData = claudeResponse.safeParse(envelope);
+    if(!responseData.success) throw new SearchError('Провайдер вернул неожиданный формат ответа. Проверьте выбранную модель.');
+    const data=responseData.data;
     const searches = data.content.filter(o => o.type === 'web_search_tool_result');
     for (const item of searches) {
       const hits = returnedPages.safeParse(item.content);
@@ -157,7 +176,9 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     const last = data.content.map(o => o.type).lastIndexOf('web_search_tool_result');
     raw = data.content.slice(last + 1).filter(o => o.type === 'text').map(o => o.text).join('').trim().replace(/^\x60{3}(json)?\s*|\s*\x60{3}$/g,'');
   } else {
-    const data = openaiResponse.parse(await response.json());
+    const responseData = openaiResponse.safeParse(envelope);
+    if(!responseData.success) throw new SearchError('Провайдер вернул неожиданный формат ответа. Проверьте выбранную модель.');
+    const data=responseData.data;
     const searches = data.output.filter(o => o.type === 'web_search_call' && o.status === 'completed');
     for (const item of searches) {
       add(item.action?.url);
@@ -168,7 +189,16 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     raw = messages.filter(m => m.type === 'output_text').map(m => m.text).join('');
     usage = { ...data.usage, web_calls: searches.length };
   }
-  const result = schema.parse(JSON.parse(raw));
+  if(!raw.trim()) throw new SearchError('Модель не вернула итоговый текст. Повторите запрос или смените модель.');
+  let decoded:unknown;
+  try { decoded=JSON.parse(raw); }
+  catch { throw new SearchError('Модель вернула некорректный JSON. Повторите запрос или смените модель.'); }
+  const parsed=schema.safeParse(decoded);
+  if(!parsed.success) {
+    const field=parsed.error.issues[0]?.path.join('.');
+    throw new SearchError('Данные модели не соответствуют формату блока'+(field?' (поле '+field+')':'')+'. Повторите запрос или смените модель.');
+  }
+  const result=parsed.data;
   if (JSON.stringify(result).includes('\\u0000') ||
       ('name' in result && (result.name.length > 500 || result.short_description.length > 1000 || result.description.length > 6000 ||
         result.aliases.length > 50 || result.aliases.some(a => a.length > 200))) ||

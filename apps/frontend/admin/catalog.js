@@ -233,7 +233,8 @@ async function catalogPartsPage(rawParams) {
   }
   const progress = p => el('div', { class: 'pm-progress', id:'progress-'+p.id },
     el('div',{class:'pm-states'},
-      !['draft','stale','ready'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
+      p.failures.map(f=>openPart(p,['Ошибка · '+researchLabels[f.block],el('span',{},f.error)],null,'pm-state failed','errors')),
+      !['draft','stale','ready','failed'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
         ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
       languageLink(p,'ru','RU'),languageLink(p,'uk','UA'),
       p.spec_review || p.spec_count ? openPart(p,
@@ -391,6 +392,10 @@ async function catalogPartPage(id, language) {
   crumbs.append(preview.launch);
   if(block) requestAnimationFrame(()=>{
     if(!area.isConnected) return;
+    if(block==='errors') {
+      const summary=ai.querySelector('.pm-failures:not(:empty)')||ai;
+      summary.focus({preventScroll:true});summary.scrollIntoView({block:'center'});return;
+    }
     const target=block==='media'?tabs:block==='classification'?taxonomy:block==='text'?content:area.querySelector('.pm-spec-panel[open]');
     target?.scrollIntoView({block:'start'});
   });

@@ -1,3 +1,4 @@
+import { latestFailures } from '../enrichment/failures.js';
 import { insertPart, updatePart, DuplicatePartNumberError } from './store.js';
 import type { Request, Response } from 'express';
 import type pg from 'pg';
@@ -176,6 +177,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${progressJoin} ${where}
       ORDER BY ${order}p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+    const failures=await latestFailures(c,parts.filter(p=>['failed','running'].includes(p.state)).map(p=>p.id));
+    for(const part of parts) part.failures=failures.get(part.id)??[];
     if (actor.permissions.includes('suppliers.read')) {
       const summaries = await partLinkSummaries(c, parts.map(part => part.id));
       for (const part of parts) Object.assign(part, summaries.get(part.id));

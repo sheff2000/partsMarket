@@ -42,7 +42,11 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name) : undefined;
   const image=run.block==='locate'?await diagram(pool,run.part_id,run.diagram_id,run.input_revision,true):null;
   if(run.block==='locate' && !image) throw new SearchError('Схема изменилась до отправки.');
-  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy,image?await visualInput(image):undefined);
+  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy,image?await visualInput(image):undefined)
+    .catch((error:unknown)=>{
+      if(error instanceof SearchError || (error instanceof Error && error.name==='TimeoutError')) throw error;
+      throw new SearchError('Не удалось обработать данные провайдера. Проверьте модель и повторите запрос.');
+    });
   const output=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
   const db = await pool.connect();
   try {
@@ -102,7 +106,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     await db.query('COMMIT');
   } catch (error) {
     await db.query('ROLLBACK');
-    throw error;
+    if(error instanceof SearchError) throw error;
+    throw new SearchError('Не удалось сохранить результат в базе. Изменения отменены. Повторите запрос позже.');
   } finally { db.release(); }
 }
 
@@ -127,7 +132,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
     try { await processRun(pool,options,run); }
     catch (error) {
       const message = error instanceof SearchError ? error.message : error instanceof Error && error.name === 'TimeoutError'
-        ? 'Превышено время ожидания.' : 'Не удалось получить, проверить или сохранить ответ провайдера.';
+        ? 'Превышено время ожидания.' : 'Не удалось подготовить запуск или подключиться к базе. Повторите запрос позже.';
       await pool.query(`UPDATE enrichment.runs SET error=$2,status='failed',finished_at=clock_timestamp()
         WHERE id=$1 AND status='running'`, [run.id,message]);
     }

@@ -1,3 +1,4 @@
+import { latestFailures } from './failures.js';
 import {diagram} from './location.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -64,7 +65,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       (r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
        OR catalog.strict_key(r.number)<>n.strict_key OR (r.block='locate' AND NOT EXISTS (
         SELECT FROM media.checked_items i WHERE i.id=r.diagram_id AND i.revision=r.input_revision AND NOT i.stale))) AS stale,
-      (r.status='running' AND r.dispatched_at<now()-interval '5 minutes') AS expired
+      (r.status='running' AND r.dispatched_at<=now()-interval '5 minutes') AS expired
       FROM enrichment.runs r JOIN staff.users u ON u.id=r.started_by JOIN catalog.parts p ON p.id=r.part_id
       JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
       WHERE r.part_id=$1`;
@@ -76,7 +77,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
       order + ' LIMIT 1', [id])).rows[0];
     const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id])).rows[0];
-    return { runs, classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
+    return { runs, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
       extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {

@@ -1,5 +1,6 @@
 'use strict';
 
+const researchLabels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
 const providerNames = { openai:'OpenAI', anthropic:'Anthropic · Claude' };
 
 function researchPicker(config, defaults, onChange) {
@@ -159,7 +160,8 @@ async function researchPanel(part,actions,media) {
   const host=el('div'), historyHost=el('div');
   const panel=el('div',{class:'research-panel'},host,specs.panel,fitment.panel,relations.panel,historyHost);
   const manage=has('catalog.manage');
-  const labels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
+  const labels=researchLabels;
+  const modelName=id=>config.models.find(m=>m.id===id)?.name||id;
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
   let config, page=1, timer, version=0;
   const watching=new Set();
@@ -172,10 +174,10 @@ async function researchPanel(part,actions,media) {
     const usable=manage && !run.stale && !run.dismissed_at && run.status==='completed';
     const state=run.expired?'Прерван':run.status==='running'?(run.dispatched_at?'Выполняется':'В очереди'):run.status==='failed'?'Ошибка':
       run.dismissed_at?'Отклонено':run.stale?'Данные изменились':run.seen_at?'Просмотрено':'Завершено';
-    const info=el('details',{class:'research-run'},el('summary',{},labels[run.block],' · ',state,' · ',config.models.find(m=>m.id===run.model)?.name || run.model,' · ',date(run.started_at)),
+    const info=el('details',{class:'research-run'},el('summary',{},labels[run.block],' · ',state,' · ',modelName(run.model),' · ',date(run.started_at)),
       el('p',{class:'help'},run.author,' · ',run.brand,' ',run.number,' · ',run.model,
         run.usage?' · Поиск: '+run.usage.web_calls+' · Токены: '+(run.usage.input_tokens??'—')+' / '+(run.usage.output_tokens??'—'):''),
-      run.error?el('p',{class:'notice error'},run.error):null);
+      run.error||run.expired?el('p',{class:'notice error'},run.error||'Время ожидания истекло.'):null);
     if (!result) return info;
     if (result.uncertainty) info.append(el('p',{class:'notice'},result.uncertainty));
     if(run.block==='locate') {
@@ -235,15 +237,31 @@ async function researchPanel(part,actions,media) {
         await Promise.all([actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment(),actions.refreshRelations()]);
       }
     }
-    function launch(block) {
+    function launch(block,retry=false) {
       const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы',fitment:'Найти автомобили',relations:'Найти связи'}[block];
-      const b=button(title,()=>catalogSubmit(b,async()=>{
+      const b=button(retry?'Повторить поиск':title,()=>catalogSubmit(b,async()=>{
         const choice=await researchOrder({title,detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number});
         if (choice) await actions.start(block,choice);
       }));
+      if(retry) b.setAttribute('aria-label','Повторить поиск · '+labels[block]);
       b.disabled=running.some(r=>r.block===block);
       return b;
     }
+    function recovery(block) {
+      if(!manage) return null;
+      if(block==='translation'||block==='locate') {
+        const translate=block==='translation';
+        return button(translate?'К русскому тексту':'К схемам',()=>{
+          if(translate && !actions.editLanguage('ru')) return;
+          actions.show(translate?'content':'media');
+          panel.parentElement.querySelector('.pm-tabs .chosen')?.focus();
+        });
+      }
+      return launch(block,true);
+    }
+    const failures=data.failures.map(f=>el('div',{class:'pm-failure'},
+      el('div',{},el('strong',{},'Ошибка · ',labels[f.block]),el('div',{},f.error),
+        el('small',{},modelName(f.model),' · ',date(f.occurred_at))),recovery(f.block)));
     const latest=data.runs[0];
     const showSpecs = spec?.status==='completed' && !spec.dismissed_at && !spec.stale;
     specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
@@ -251,7 +269,7 @@ async function researchPanel(part,actions,media) {
     if (manage) fitment.launch.replaceChildren(launch('fitment'));
     if (manage) media.launch.replaceChildren(launch('media'));
     media.progress.textContent=running.some(r=>r.block==='media')?'Идёт поиск изображений…':
-      latest?.block==='media' && latest.error?latest.error:'';
+      data.failures.find(f=>f.block==='media')?.error||'';
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
     if (showSpecs) {
@@ -279,12 +297,11 @@ async function researchPanel(part,actions,media) {
     const lastText=data.runs.find(r=>r.block==='text'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
-    else if(latest?.error) feedback.append(el('span',{class:'pm-error'},latest.error));
     else if(!['specifications','media','fitment','relations'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
     host.replaceChildren(el('div',{class:'pm-ai-tools'},el('div',{},el('strong',{},'Поиск с ИИ'),el('div',{class:'help'},
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
-      feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
+      el('div',{class:'pm-failures',role:'status',tabIndex:-1},failures),feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
         lastTax?button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(data.runs.find(r=>r.id===lastTax.id)||lastTax)):null));
     historyHost.replaceChildren(...(data.runs.length?[history]:[]));
     if (running.length) timer=setTimeout(()=>{if(host.isConnected)update();},3000);

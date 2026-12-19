@@ -508,3 +508,11 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pv-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:14px 0;overflow-wrap:anywhere}
 .pv-price span{color:#536978;font-size:14px}
 @media(max-width:550px){.rate-row .field,.rate-row button{flex:1 1 100%}}
+
+.pm-progress a.failed{flex-basis:100%;white-space:normal;overflow-wrap:anywhere;text-decoration:none}
+.pm-progress a.failed span{display:block;font-weight:400}
+.pm-progress a.failed:hover,.pm-progress a.failed:focus-visible{text-decoration:underline}
+.pm-failure{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#fbe9e5;color:#94271d;padding:10px 14px;border-radius:8px;margin-top:10px;font-size:14px}
+.pm-failure>div{flex:1 1 270px;overflow-wrap:anywhere}
+.pm-failure small{display:block;margin-top:4px}
+.pm-progress a.failed:focus-visible,.pm-failures:focus-visible,.pm-failure button:focus-visible,.pm-relations :focus-visible,.pv-product a:focus-visible{outline:2px solid #145e95;outline-offset:2px}
