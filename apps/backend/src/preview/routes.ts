@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
+import { previewPriceUah } from '../suppliers/preview-price.js';
 import { lockEvidence, readContent } from '../content/routes.js';
 
 const uuid=z.uuid().transform(id=>id.toLowerCase());
@@ -110,7 +111,7 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
   const allowed=media.filter(r=>current(r) && r.eligible);
   const main=allowed.find(r=>r.is_main && r.file_digest)??allowed.find(r=>r.file_digest);
   const card={
-    brand:key.brand_name,number:key.number,type:info.type,paths,
+    brand:key.brand_name,number:key.number,type:info.type,paths,price_uah:await previewPriceUah(c,id),
     specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
       .map(({name,value,unit,state})=>({name,value,unit,state})),
     media:allowed.map(r=>({

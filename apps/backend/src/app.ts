@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { hashPassword } from './password.js';
 import { registerSuppliers } from './suppliers/routes.js';
 import { registerResearch, type ResearchOptions } from './enrichment/routes.js';
+import { registerConfiguration } from './configuration/routes.js';
 import { registerPreview } from './preview/routes.js';
 import { registerRelations } from './relations/routes.js';
 import { registerFitment } from './fitment/routes.js';
@@ -24,7 +25,7 @@ const ids = z.array(uuid).max(200).transform(v => [...new Set(v)]);
 const login = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{2,99}$/);
 const password = z.string().min(8).max(128);
 const profile = { login, display_name: z.string().trim().min(1).max(200), email: z.union([z.email(), z.literal(''), z.null()]).optional(), phone: z.string().max(32).nullable().optional() };
-const permissionCodes = ['admin.access', 'staff.users.manage', 'staff.groups.manage', 'staff.sessions.manage', 'staff.audit.read', 'suppliers.read', 'suppliers.manage', 'suppliers.import', 'catalog.read', 'catalog.manage'] as const;
+const permissionCodes = ['admin.access', 'staff.users.manage', 'staff.groups.manage', 'staff.sessions.manage', 'staff.audit.read', 'suppliers.read', 'suppliers.manage', 'suppliers.import', 'catalog.read', 'catalog.manage', 'configuration.manage'] as const;
 const grants = z.array(z.enum(permissionCodes)).max(permissionCodes.length).transform(v => [...new Set(v)]);
 const token = () => randomBytes(32).toString('base64url');
 const digest = (s: string) => createHash('sha256').update(s).digest();
@@ -243,6 +244,9 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
       for (const uid of d.memberIds) await c.query('INSERT INTO staff.user_groups(user_id,group_id,assigned_by) VALUES($1,$2,$3)', [uid, id, a.id]);
     }
     if (d.permissions) {
+      if (d.permissions.includes('configuration.manage') && !(await c.query(
+        "SELECT FROM staff.groups WHERE id=$1 AND code='administrators'",[id])).rowCount)
+        fail(403,'Конфигурация доступна только администраторам и суперадминистраторам.');
       await c.query('DELETE FROM staff.group_permissions WHERE group_id=$1', [id]);
       for (const p of d.permissions) await c.query('INSERT INTO staff.group_permissions(group_id,permission_code,assigned_by) VALUES($1,$2,$3)', [id, p, a.id]);
     }
@@ -271,6 +275,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     if (!row) fail(404); await audit(c, a, `staff.${kind}.revoked`, table, id, 'success', { target_user_id: row.user_id });
   });
   route('get', '/api/audit', 'staff.audit.read', async (c) => ({ events: (await c.query(`SELECT e.*,a.login AS actor_login,t.login AS target_login FROM staff.audit_events e LEFT JOIN staff.users a ON a.id=e.actor_user_id LEFT JOIN staff.users t ON t.id::text=CASE WHEN e.resource_type IN ('users','staff.user') THEN e.resource_id ELSE e.details->>'target_user_id' END ORDER BY e.id DESC LIMIT 500`)).rows }));
+  registerConfiguration(route,fail,audit);
   registerSuppliers((method, path, permission, action) => route(method, path, permission, action, false, false), fail, audit);
   registerResearch((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, pool,
     options.research ?? { credentials: { read: async () => '' } });

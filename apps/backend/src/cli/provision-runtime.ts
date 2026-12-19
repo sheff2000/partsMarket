@@ -42,6 +42,8 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT, INSERT, DELETE ON staff.user_groups, staff.group_permissions TO partsmarket_app;
     GRANT SELECT, INSERT ON staff.audit_events TO partsmarket_app;
     GRANT USAGE ON SEQUENCE staff.audit_events_id_seq TO partsmarket_app;
+    GRANT USAGE ON SCHEMA configuration TO partsmarket_app;
+    GRANT SELECT, UPDATE (uah_per_unit,revision,updated_at,updated_by) ON configuration.exchange_rates TO partsmarket_app;
     REVOKE ALL ON SCHEMA supply FROM partsmarket_app;
     GRANT USAGE ON SCHEMA supply TO partsmarket_app;
     REVOKE ALL ON ALL TABLES IN SCHEMA supply FROM partsmarket_app;

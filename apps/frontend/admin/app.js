@@ -15,6 +15,7 @@ const routes = [
   ['groups', 'Группы и доступ', 'staff.groups.manage', 'Состав групп и разрешения системы.'],
   ['suppliers', 'Поставщики и прайсы', 'suppliers.read', 'Источники поставщиков, загрузки и черновой ассортимент.'],
   ['catalog', 'Каталог запчастей', 'catalog.read', 'Бренды, запчасти, основные артикулы и варианты записи.'],
+  ['configuration', 'Конфигурация', 'configuration.manage', 'Настройки магазина и пересчёт цен в гривны.'],
   ['sessions', 'Сессии и ссылки', 'staff.sessions.manage', 'Активность, отзыв доступа и одноразовые ссылки.'],
   ['audit', 'Журнал действий', 'staff.audit.read', 'История входов и административных изменений.'],
 ];
@@ -29,6 +30,7 @@ const permissionLabels = {
   'suppliers.import': 'Загрузка и сохранение позиций прайсов',
   'catalog.read': 'Просмотр каталога запчастей',
   'catalog.manage': 'Создание и редактирование каталога запчастей',
+  'configuration.manage': 'Управление конфигурацией',
 };
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -153,7 +155,7 @@ async function renderPage(successMessage = '') {
   const body = el('div', {}, el('p', { class: 'muted' }, 'Загрузка…')); content.append(body);
   if (successMessage) notice(successMessage, 'success');
   try {
-    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage, suppliers: suppliersPage, catalog: catalogPage })[currentPage]();
+    const result = await ({ home: homePage, users: usersPage, groups: groupsPage, sessions: sessionsPage, audit: auditPage, suppliers: suppliersPage, catalog: catalogPage, configuration: configurationPage })[currentPage]();
     if (version === pageVersion) body.replaceChildren(result);
   } catch (error) { if (version === pageVersion) { body.replaceChildren(); notice(errorText(error), 'error'); } }
 }
@@ -240,7 +242,8 @@ async function groupsPage() {
       inputField('Стабильный код', 'code', group?.code, { required: true, minLength: 2, maxLength: 64, pattern: '[a-z][a-z0-9_]{1,63}', disabled: Boolean(group) }),
       inputField('Название', 'name', group?.name, { required: true, maxLength: 150, disabled: readOnly })),
       inputField('Описание', 'description', group?.description, { tag: 'textarea', maxLength: 2000, disabled: readOnly }));
-    const permissions = (data.permissions || []).map((permission) => ({ ...permission, label: `${permissionLabels[permission.code] || permission.name} — ${permission.code}` }));
+    const permissions = (data.permissions || []).map((permission) => ({ ...permission,
+      disabled:permission.code==='configuration.manage' && !['administrators','super_admin'].includes(group?.code),label: `${permissionLabels[permission.code] || permission.name} — ${permission.code}` }));
     form.append(el('div', { class: 'split' }, el('fieldset', {}, el('legend', {}, 'Разрешения'), checks('permissions', permissions, group?.permissions || [], readOnly)),
       el('fieldset', {}, el('legend', {}, 'Участники'), checks('members', (data.users || []).map((user) => ({ ...user, label: `${personLabel(user)}${user.deleted_at || user.status === 'disabled' ? ' · неактивен' : ''}`, disabled: user.id === identity.user.id })), group?.members || [], readOnly))));
     if (system) form.append(el('p', { class: 'help' }, 'Системная группа защищена. Её код, название и разрешения неизменны. Состав меняется через группы в профиле сотрудника.'));

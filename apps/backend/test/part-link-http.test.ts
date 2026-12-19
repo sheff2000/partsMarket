@@ -117,6 +117,63 @@ describe('persistent supplier/catalog links and filtered background jobs', { con
     if (created) await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`); if (admin) await admin.end();
   });
 
+  it('limits the shared USD rate to administrators and checks revision, format, CSRF and audit',async()=>{
+    const path='/api/configuration/usd-rate';
+    const staff=await employee(writePermissions);
+    const initial=ok(await owner.request(path));
+    assert.equal(initial.rate,'48.21');
+    const body={revision:initial.revision,rate:'49,125'};
+    status(await staff.browser.request(path),403);
+    status(await staff.browser.request(path,'PUT',body),403);
+    status(await owner.request('/api/groups/'+staff.group,'PATCH',{permissions:['admin.access','configuration.manage']}),403);
+    status(await owner.request(path,'PUT',body,{csrf:false}),403);
+    for(const rate of ['','0','0.000000','-1','NaN','4e1','10,1.1','48.1234567','10000'])
+      status(await owner.request(path,'PUT',{...body,rate}),400);
+    await db.query("INSERT INTO staff.user_groups(user_id,group_id) SELECT $1,id FROM staff.groups WHERE code='administrators'",[staff.id]);
+    const saved=ok(await staff.browser.request(path,'PUT',body));
+    assert.equal(saved.rate,'49.125');
+    assert.equal(saved.author,'Synthetic links operator');
+    status(await owner.request(path,'PUT',body),409);
+    const log=await db.query("SELECT details FROM staff.audit_events WHERE event_code='configuration.rate.updated' AND actor_user_id=$1",[staff.id]);
+    assert.deepEqual(log.rows[0].details,{before:'48.21',after:'49.125',revision:saved.revision});
+    ok(await owner.request(path,'PUT',{rate:'48.21',revision:saved.revision}));
+  });
+
+  it('shows only the lowest eligible RRP in UAH and applies the current rate on every preview',async()=>{
+    const b=await brand(),p=await part(b),first=await source(),second=await source();
+    const reader=await employee(['admin.access','catalog.read']);
+    const path='/api/preview/parts/'+p.id;
+    const price=async()=>ok(await reader.browser.request(path)).card.price_uah;
+    assert.equal(await price(),null);
+    const a=await row(first,b,'00123'),v=await row(second,b,'00123');
+    await link(a,p);await link(v,p);
+    const setPrice=async(r:Json,rrp:string,currency:string)=>db.query(
+      'UPDATE supply.draft_rows SET rrp=$2,currency=$3 WHERE id=$1',[r.id,rrp,currency]);
+    await setPrice(a,'0','USD');
+    assert.equal(await price(),null);
+    await setPrice(a,'20','USD');
+    await setPrice(v,'10.5','USD');
+    assert.equal(await price(),'506.21');
+    const rate='/api/configuration/usd-rate';
+    const config=ok(await owner.request(rate));
+    const next=ok(await owner.request(rate,'PUT',{rate:'50',revision:config.revision}));
+    assert.equal(await price(),'525.00');
+    await setPrice(a,'600','UAH');
+    assert.equal(await price(),'525.00');
+    await setPrice(a,'499.999','UAH');
+    assert.equal(await price(),'500.00');
+    await db.query("UPDATE supply.sources SET status='disabled' WHERE id=$1",[first.id]);
+    assert.equal(await price(),'525.00');
+    const response=await reader.browser.request(path);
+    assert.doesNotMatch(response.text,/purchase_price|Synthetic links supplier|uah_per_unit|rrp|10\.5"/);
+    await setPrice(v,'1','EUR');
+    assert.equal(await price(),null);
+    await setPrice(v,'20','USD');
+    await db.query('UPDATE supply.draft_rows SET active=false WHERE id=$1',[v.id]);
+    assert.equal(await price(),null);
+    ok(await owner.request(rate,'PUT',{rate:config.rate,revision:next.revision}));
+  });
+
   it('requires combined supplier/catalog permissions and CSRF for link writes and jobs', async () => {
     const b = await brand(), p = await part(b), s = await source(), r = await row(s, b, '00123');
     status(await new Browser().request(`/api/supplier-rows/${r.id}/catalog`), 401);
