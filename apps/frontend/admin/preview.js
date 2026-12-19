@@ -17,6 +17,15 @@ function buyerCard(card,edition) {
     const price=BigInt(whole).toLocaleString('uk-UA')+','+cents+' грн';
     box.append(el('div',{class:'pv-price'},el('span',{},t('Цена','Ціна')),el('strong',{},price)));
   } else box.append(el('div',{class:'pv-price muted'},t('Цена уточняется','Ціна уточнюється')));
+  const oe=card.relations.filter(r=>r.kind==='original');
+  function oeLine(r) {
+    const params=new URLSearchParams({block:'preview',lang:language});
+    return el('div',{class:'pv-line'},
+      catalogLink(r.brand+' '+r.number,catalogPath('parts',r.part_id,params),
+        {target:'_blank',rel:'noopener',title:t('Открыть карточку в новой вкладке','Відкрити картку в новій вкладці')}),
+      el('div',{},join([r.conditions,r.quantity && r.quantity+' шт.'])));
+  }
+  section(t('Оригинальные детали','Оригінальні деталі'),oe.filter(r=>!r.incoming).map(oeLine));
   const label=m=>join([m.reference && t('Для ориентира · внешний вид может отличаться','Для орієнтиру · вигляд може відрізнятися'),
     m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
   const files=card.media.filter(m=>m.local);
@@ -54,7 +63,8 @@ function buyerCard(card,edition) {
   }
   section(t('Замены производителя · от старого номера к новому','Заміни виробника · від старого номера до нового'),
     card.relations.filter(replacement).map(related));
-  section(t('Аналоги и связанные детали','Аналоги та пов’язані деталі'),card.relations.filter(r=>!replacement(r)).map(related));
+  section('Аналоги',[...oe.filter(r=>r.incoming).map(oeLine),...card.relations.filter(r=>r.kind==='alternative').map(related)]);
+  section(t('Связанные детали','Пов’язані деталі'),card.relations.filter(r=>!replacement(r)&&!['original','alternative'].includes(r.kind)).map(related));
   section(t('Фото и схемы','Фото й схеми'),card.media.filter(m=>!m.local).map(m=>el('div',{class:'pv-line'},
     sourceLink({url:m.image_url,source_name:label(m)}))));
   return box;

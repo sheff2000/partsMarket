@@ -1,12 +1,14 @@
 'use strict';
 
 const relationLabels={
+  original:'Оригинальная деталь (OE)',
   replaced_by:'Новый номер взамен текущего',replaces:'Прежний номер до текущего',
   alternative:'Аналог для текущей детали',pair:'Парная деталь',hardware:'Крепёж',
   required_with:'Обязательно при установке',optional_with:'Дополнительно при установке',
   same_assembly:'В том же узле',service_kit:'Сервисный комплект',repair_related:'Для сопутствующего ремонта',
 };
 const incomingLabels={
+  original:'Аналог этой оригинальной детали',
   replaced_by:relationLabels.replaces,replaces:relationLabels.replaced_by,alternative:'Эта деталь указана как аналог для',
   pair:'Парная деталь',hardware:'Эта деталь служит крепежом для',
   required_with:'Эта деталь обязательна при установке',optional_with:'Эта деталь предложена при установке',
@@ -43,7 +45,9 @@ function relationBlock(part,actions) {
       el('div',{},el('span',{class:'pm-state '+(warning?'review':'done')},state),
         !target && r.decision==='pending'?el('div',{class:'help'},'Нет точного совпадения в каталоге'):null,
         el('div',{class:'help'},r.run_id && r.revision==='1'?'Поиск ИИ':r.author,' · ',date(r.updated_at))),
-      incoming?link(r.part_id,'К исходной записи'):manage?button(warning?'Проверить':'Изменить',()=>edit(r),'pm-spec-link'):null);
+      incoming?link(r.part_id,'К исходной записи'):manage?el('div',{class:'pm-rel-actions'},
+        button(warning?'Проверить':'Изменить',()=>edit(r),'pm-spec-link'),
+        r.kind==='alternative' && r.decision!=='rejected'?button('Указать как оригинал',()=>edit({...r,kind:'original'}),'pm-spec-link'):null):null);
   }
   function render() {
     const visible=data.claims.filter(r=>r.decision!=='rejected'),rejected=data.claims.filter(r=>r.decision==='rejected');
@@ -59,8 +63,10 @@ function relationBlock(part,actions) {
         e.conditions?' · '+e.conditions:'',' · ',sourceLink(e))),
       el('small',{},'Условия сверяются для каждого перехода. Обратная замена не подразумевается.',
         data.limited?' Показано до 10 шагов в каждую сторону и до 100 строк.':'')));
-    const groups=[['Замены производителя',r=>replacement(r.kind)],['Аналоги',r=>r.kind==='alternative'],
-      ['Для установки и ремонта',r=>!replacement(r.kind)&&r.kind!=='alternative']];
+    const groups=[['Оригинальные детали',r=>r.kind==='original' && r.part_id===part.id],
+      ['Аналоги',r=>r.kind==='alternative'||(r.kind==='original' && r.part_id!==part.id)],
+      ['Замены производителя',r=>replacement(r.kind)],
+      ['Для установки и ремонта',r=>!replacement(r.kind)&&!['alternative','original'].includes(r.kind)]];
     for(const [title,filter] of groups) {
       const rows=visible.filter(filter);
       if(!rows.length) continue;
@@ -95,10 +101,11 @@ function relationBlock(part,actions) {
     const hint=el('p',{class:'help'}),result=el('div',{class:'pm-rel-match',role:'status'});
     const approve=el('button',{type:'submit',class:'primary',value:'confirmed',disabled:true},'Подтвердить связь');
     const cancel=button('Отмена',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';});
-    const form=el('form',{},el('strong',{},'Текущая деталь · ',current),
+    const role=catalogSelect('Роль другой детали','kind',Object.entries(relationLabels),row.kind||'original');
+    role.querySelector('select').id=role.querySelector('label').htmlFor='rel-kind';
+    const form=el('form',{},el('strong',{},'Текущая деталь · ',current),role,hint,
       row.id?el('p',{},sourceLink(row),row.findings && !row.stale?' · '+row.findings:''):field('Страница с подтверждением','url',2048,{type:'url',required:true}),
       row.stale?el('p',{class:'notice'},'Изменился источник или один из артикулов. Сверьте оба номера заново.'):null,
-      catalogSelect('Роль другой детали','kind',Object.entries(relationLabels),row.kind||'alternative'),hint,
       el('div',{class:'fields'},field('Бренд другой детали','brand',200,{required:true}),field('Другой артикул','number',200,{required:true})),
       result,el('div',{class:'fields'},field('Название другой детали','name',500),field('Количество, если известно','quantity',5,{type:'number',min:1,max:10000})),
       field('Ограничения и условия','conditions',1200,{tag:'textarea',rows:2}),
@@ -108,14 +115,38 @@ function relationBlock(part,actions) {
     const f=form.elements;
     let timer,seq=0,match,checked;
     const address=()=>new URLSearchParams({brand:f.brand.value.trim(),number:f.number.value.trim()}).toString();
+    const problem=el('small',{id:'rel-error',class:'pm-rel-error',role:'alert'});
+    function invalid(input,message) {
+      input.after(problem);problem.textContent=message;
+      input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',problem.id);
+      input.focus();
+    }
+    function clearError() {
+      const field=form.querySelector('[aria-invalid=true]');
+      if(field) {
+        field.removeAttribute('aria-invalid');field.removeAttribute('aria-describedby');problem.remove();
+      }
+    }
+    form.addEventListener('input',clearError);
+    function setAction() {
+      const original=f.kind.value==='original';
+      approve.textContent=match?(original?'Связать с оригиналом':'Подтвердить связь'):
+        (original?'Создать оригинал и связать':'Создать карточку и связать');
+    }
     function explain() {
-      const kind=f.kind.value,other=[f.brand.value.trim(),f.number.value.trim()].filter(Boolean).join(' ')||'Другая деталь';
-      hint.textContent=replacement(kind)?'Старый → новый · '+direction(kind,other):
+      const kind=f.kind.value,other=[f.brand.value.trim(),f.number.value.trim()].filter(Boolean).join(' ')||(kind==='original'?'с указанным ниже номером':'Другая деталь');
+      const original=kind==='original';
+      form.querySelector('[for=rel-brand]').textContent=original?'Бренд оригинала':'Бренд другой детали';
+      form.querySelector('[for=rel-number]').textContent=original?'Артикул оригинала':'Другой артикул';
+      form.querySelector('[for=rel-name]').textContent=original?'Название оригинала':'Название другой детали';
+      setAction();
+      hint.textContent=original?current+' — аналог детали '+other+'. После подтверждения связь будет видна в обеих карточках.':
+        replacement(kind)?'Старый → новый · '+direction(kind,other):
         kind==='alternative'?'Проверьте ограничения замены. Совместимость с автомобилями не переносится.':
         'Связь с другой деталью сама по себе не означает, что она входит в комплект.';
     }
     function lookup(delay=250) {
-      clearTimeout(timer);explain();approve.disabled=true;checked=null;match=null;
+      clearTimeout(timer);checked=null;match=null;explain();approve.disabled=true;
       const token=++seq,query=address();
       result.replaceChildren();
       if(!f.brand.value.trim()||!f.number.value.trim()) return;
@@ -129,14 +160,12 @@ function relationBlock(part,actions) {
           result.replaceChildren();
           if(match) {
             result.append('Найдено · ',link(match.id,match.brand+' '+match.number),' · ',match.name);
-            approve.textContent='Подтвердить связь';
           } else {
             result.append('Точного совпадения нет. Для создания карточки укажите название и проверьте бренд.');
             if(found.candidates.length) result.append(el('div',{},'Похожие номера · ',found.candidates.map(c=>
               button(c.brand+' '+c.number+' · '+c.name,()=>{f.number.value=c.number;lookup(0);},'pm-spec-link'))));
-            approve.textContent='Создать карточку и связать';
           }
-          approve.disabled=false;
+          setAction();approve.disabled=false;
         } catch(error) {if(seq===token) result.replaceChildren(errorText(error),' ',button('Повторить',()=>lookup(0)));}
       },delay);
     }
@@ -149,9 +178,10 @@ function relationBlock(part,actions) {
       e.preventDefault();
       const decision=e.submitter?.value||'pending',confirmed=decision==='confirmed';
       const {url,...relation}=formValues(form);
-      if(decision!=='pending'&&!relation.reason.trim()) {status.textContent='Укажите основание для решения.';f.reason.focus();return;}
+      clearError();
+      if(decision!=='pending'&&!relation.reason.trim()) return invalid(f.reason,'Укажите основание для решения.');
       if(confirmed && (checked!==address() || match?.id===part.id)) {lookup(0);return;}
-      if(confirmed && !match && !relation.name.trim()) {status.textContent='Укажите название для новой карточки.';f.name.focus();return;}
+      if(confirmed && !match && !relation.name.trim()) return invalid(f.name,'Укажите название для новой карточки.');
       if(confirmed && !match && !confirm('Создать отдельную карточку '+relation.brand+' '+relation.number+' и связать с '+current+'? Если бренда нет, он будет добавлен.')) return;
       const body={part_revision:part.revision,brand_revision:part.brand_revision,id:row.id,revision:row.revision||'0',
         url:row.url||url,source_revision:row.current_revision,decision,relation,
@@ -162,11 +192,19 @@ function relationBlock(part,actions) {
           data=await api(path,{method:'PUT',body});
           version++;clearTimeout(timer);editor.replaceChildren();render();
           status.textContent=confirmed?'Связь подтверждена.':decision==='pending'?'Черновик сохранён.':'Запись отклонена.';
+          if(confirmed && relation.kind==='original') {
+            const saved=data.claims.find(r=>r.part_id===part.id && r.kind==='original' && r.url===body.url &&
+              r.decision==='confirmed' && r.brand===relation.brand.trim() && r.number===relation.number.trim());
+            if(saved) status.replaceChildren('Оригинал ',link(saved.target_id,saved.brand+' '+saved.number),
+              match?' связан с этой деталью.':' создан и связан с этой деталью.');
+          }
+          status.scrollIntoView({block:'nearest'});
           if(!row.id) await Promise.all([actions.reloadContent('relations'),actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment()]);
         } finally {form.inert=false;}
       });
     };
-    editor.replaceChildren(form);lookup(0);editor.scrollIntoView({block:'nearest'});
+    editor.replaceChildren(form);lookup(0);
+    f.kind.focus({preventScroll:true});editor.scrollIntoView({block:'start'});
   }
   refresh();
   return {panel,launch};

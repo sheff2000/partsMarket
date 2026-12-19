@@ -99,7 +99,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),vehicle_market:z.string().trim().min(1).max(100).optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
-      related:z.enum(['replacement','alternative','other','pending']).optional(),
+      related:z.enum(['replacement','alternative','original','other','pending']).optional(),
       classification: z.enum(['none','no_type','no_categories']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
@@ -115,8 +115,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     }
     if (q.related) {
       const scope={
-        replacement:"r.kind IN ('replaces','replaced_by')",alternative:"r.kind='alternative'",
-        other:"r.kind NOT IN ('replaces','replaced_by','alternative')",pending:"r.decision='pending' OR r.stale",
+        replacement:"r.kind IN ('replaces','replaced_by')",alternative:"r.kind IN ('alternative','original')",
+        original:"r.kind='original' AND r.part_id=p.id",
+        other:"r.kind NOT IN ('replaces','replaced_by','alternative','original')",pending:"r.decision='pending' OR r.stale",
       }[q.related];
       const state=q.related==='pending' ? "r.decision<>'rejected'" : "r.decision='confirmed' AND NOT r.stale";
       conditions.push(`EXISTS(SELECT FROM relations.checked_claims r WHERE (r.part_id=p.id OR r.target_id=p.id)

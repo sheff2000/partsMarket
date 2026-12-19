@@ -18,18 +18,18 @@ const matchSql=`SELECT p.id,p.name,p.brand_id,b.name AS brand,n.number,a.number 
   JOIN catalog.parts p ON p.id=a.part_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
   WHERE catalog.strict_key(b.name)=catalog.strict_key($1) AND a.strict_key=catalog.strict_key($2)`;
 
-async function checkDirection(c:pg.PoolClient,fail:Fail,older:string,newer:string,except?:string) {
+async function checkDirection(c:pg.PoolClient,fail:Fail,from:string,to:string,original:boolean,except?:string) {
   // UNION visits each reachable part once, including when several sources describe the same edge.
   // Include stale confirmations here. Restoring an old article number must not reintroduce a cycle.
   const cycle=await c.query(`WITH RECURSIVE edges AS (
-    SELECT id,CASE kind WHEN 'replaced_by' THEN part_id ELSE target_id END AS older,
-      CASE kind WHEN 'replaced_by' THEN target_id ELSE part_id END AS newer
-    FROM relations.claims WHERE decision='confirmed' AND kind IN ('replaced_by','replaces')
+    SELECT id,CASE kind WHEN 'replaces' THEN target_id ELSE part_id END AS origin,
+      CASE kind WHEN 'replaces' THEN part_id ELSE target_id END AS destination
+    FROM relations.claims WHERE decision='confirmed' AND ${original?"kind='original'":"kind IN ('replaced_by','replaces')"}
   ), reachable(id) AS (
-    SELECT $1::uuid UNION SELECT e.newer FROM reachable r JOIN edges e ON e.older=r.id
+    SELECT $1::uuid UNION SELECT e.destination FROM reachable r JOIN edges e ON e.origin=r.id
     WHERE e.id IS DISTINCT FROM $3::uuid
-  ) SELECT FROM reachable WHERE id=$2 LIMIT 1`,[newer,older,except]);
-  if(cycle.rowCount) fail(409,'Замена замыкает цепочку. Сверьте направление, включая устаревшие связи.');
+  ) SELECT FROM reachable WHERE id=$2 LIMIT 1`,[to,from,except]);
+  if(cycle.rowCount) fail(409,original?'Связь замыкает цепочку оригиналов. Сверьте роли деталей и прежние связи.':'Замена замыкает цепочку. Сверьте направление, включая устаревшие связи.');
 }
 
 async function read(c:pg.PoolClient,id:string) {
@@ -134,9 +134,9 @@ export function registerRelations(route:Route,fail:Fail,audit:Audit) {
         target={...input,id:targetId};
       } else if(confirmed) target=match;
     }
-    if(target && (v.kind==='replaces'||v.kind==='replaced_by')) {
-      const [older,newer]=v.kind==='replaces'?[target.id,id]:[id,target.id];
-      await checkDirection(c,fail,older,newer,d.id);
+    if(target && ['original','replaces','replaced_by'].includes(v.kind)) {
+      const [from,to]=v.kind==='replaces'?[target.id,id]:[id,target.id];
+      await checkDirection(c,fail,from,to,v.kind==='original',d.id);
     }
     const values=[id,source.id,source.revision,v.kind,v.brand,v.number,v.name,v.conditions,v.reason,v.quantity||null,
       d.decision,target?.id,target?.brand_id,target?.number,actor.id];

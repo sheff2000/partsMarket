@@ -67,7 +67,8 @@ const mockResearch = {
       kind:'replaced_by',quantity:'',source_url:pages[0]+'#position'};
     const result = body.text.format.name==='part_relations' ? {
       sources:[{url:pages[0],source_name:'EPC',original_name:'Filter',findings:'Замена номера'}],uncertainty:'',
-      relations:[other,other,{...other,kind:'hardware',number:'BOLT-2',quantity:'2'},
+      relations:[other,other,{...other,kind:'original',brand:'OE Test',number:'000-123',reason:'OE cross'},
+        {...other,kind:'hardware',number:'BOLT-2',quantity:'2'},
         {...other,brand:JSON.parse(body.input).brand,number:'SELF-ALIAS'},
         {...other,number:'BAD',source_url:'https://invented.example/'},{...other,number:''}],
     } : body.text.format.name==='part_fitment' ? {
@@ -1388,13 +1389,14 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const count=(await list()).total;
     assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,1);
     const result=await search();
-    assert.equal(result.drafted,2);
+    assert.equal(result.drafted,3);
+    assert.match(researchRequests.at(-1)?.instructions,/kind=original/);
     assert.match(result.uncertainty,/исключена/);
     assert.equal((await list()).total,count);
     assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].relation_review,true);
     assert.equal((await list()).recent_drafts[0].block,'relations');
     const rows=ok(await owner.request(path)).claims;
-    assert.equal(rows.length,2);
+    assert.equal(rows.length,3);
     assert.ok(rows.every((r:Json)=>r.decision==='pending' && !r.target_id));
     const edit=(r:Json)=>({...basis(p),revision:r.revision,id:r.id,url:r.url,source_revision:r.current_revision,
       relation:{kind:r.kind,brand:r.brand,number:r.number,name:r.name,quantity:String(r.quantity??''),reason:r.reason,conditions:r.conditions}});
@@ -1406,13 +1408,23 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(approved.chain[0].newer,linked.target_id);
     assert.equal((await detail(linked.target_id)).brand_name,'Related Brand');
     assert.equal((await list()).total,count+1);
+    const original=edit(rows.find((r:Json)=>r.kind==='original'));
+    assert.deepEqual((await preview(p)).card.relations.map((r:Json)=>r.kind),['replaced_by']);
+    const confirmedOriginal=ok(await owner.request(path,'PUT',{...original,decision:'confirmed',create_target:true}));
+    const oe=await detail(confirmedOriginal.claims.find((r:Json)=>r.id===original.id).target_id);
+    assert.equal(oe.brand_name,'OE Test');
+    assert.equal(oe.name,'Фильтр');
+    assert.deepEqual(oe.numbers.map((n:Json)=>n.number),['000-123']);
+    assert.equal((await preview(oe)).card.relations[0].part_id,p.id);
+    assert.equal((await preview(oe)).card.relations[0].incoming,true);
+    assert.equal((await preview(oe)).card.price_uah,null);
     assert.equal((await detail(p.id)).numbers.length,2);
     assert.equal(ok(await owner.request(relationPath({id:linked.target_id}))).claims[0].part_id,p.id);
     ok(await owner.request(path,'PUT',{...no,decision:'rejected',relation:{...no.relation,reason:'Другой узел'}}));
     assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,0);
     ok(await owner.request(history,'POST',{...basis(p),model:order.model,settings_revision:settings.revision,block:'relations'}));
     assert.equal((await search()).drafted,0);
-    assert.equal(ok(await owner.request(path)).claims.length,2);
+    assert.equal(ok(await owner.request(path)).claims.length,3);
     ok(await owner.request(contentPath(p)+'/sources/'+linked.source_id+'/review','POST',
       {...basis(p),revision:linked.current_revision,decision:'rejected',review_note:'Неверный номер'}));
     assert.equal(ok(await owner.request(path)).chain.length,0);
@@ -1421,6 +1433,37 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
 
   const previewPath=(p:Json)=>'/api/preview/parts/'+p.id;
   const preview=async(p:Json)=>ok(await owner.request(previewPath(p)));
+  it('links an existing OE card by variant, projects both roles and blocks reversed or stale originals',async()=>{
+    const a=await part(undefined,'AF-01'),b=await part(undefined,'OE-01','OEM',['OE01']);
+    const body=relationBody(a,b,'original'),path=relationPath(a);
+    const count=(await list()).total;
+    const variant={...body,relation:{...body.relation,number:'oe01'}};
+    status(await owner.request(path,'PUT',{...variant,target_id:undefined,create_target:true}),409);
+    const generic=ok(await owner.request(path,'PUT',relationBody(a,b,'alternative'))).claims[0];
+    ok(await owner.request(path,'PUT',{...variant,id:generic.id,source_revision:generic.current_revision,revision:generic.revision}));
+    assert.equal((await list()).total,count);
+    assert.equal((await list({related:'original',brand_id:a.brand_id})).total,1);
+    assert.equal((await list({related:'original',brand_id:b.brand_id})).total,0);
+    assert.equal((await list({related:'alternative',brand_id:b.brand_id})).total,1);
+    assert.equal((await list({related:'other',brand_id:a.brand_id})).total,0);
+    assert.equal(ok(await owner.request(path)).chain.length,0);
+    ok(await owner.request(path,'PUT',{...body,url:'https://example.org/cross2'}));
+    const links=(await preview(a)).card.relations;
+    assert.deepEqual(links,[{kind:'original',brand:b.brand_name,number:'OE-01',incoming:false,part_id:b.id,conditions:'С 2020',quantity:null}]);
+    const reverse=(await preview(b)).card.relations;
+    assert.equal(reverse.length,1);
+    assert.equal(reverse[0].incoming,true);
+    assert.equal(reverse[0].part_id,a.id);
+    const opposite=relationBody(b,a,'original');
+    status(await owner.request(relationPath(b),'PUT',opposite),409);
+    ok(await owner.request(relationPath(b),'PUT',{...opposite,target_id:undefined,decision:'pending'}));
+    assert.equal((await preview(b)).card.relations.length,0);
+    assert.equal((await preview(a)).card.relations.length,0);
+    await save(b,{number:'OE-02'});
+    assert.equal((await list({related:'original',brand_id:a.brand_id})).total,0);
+    assert.equal((await preview(a)).review.relations.stale,2);
+  });
+
   it('keeps the buyer preview separate from drafts and protects localized SEO against concurrent or stale edits',async()=>{
     const p=await part(undefined,'001-SEO','Internal draft'),path=previewPath(p),url=path+'/seo/ru';
     const reader=(await employee(['admin.access','catalog.read'])).browser;

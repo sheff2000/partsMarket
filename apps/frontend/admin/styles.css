@@ -329,7 +329,6 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-fitment .pm-material .help{margin:5px 0}
 .pm-relations form>.field,.pm-relations h3{margin:12px 0}
 .pm-relations .pm-material .help{margin:5px 0}
-.pm-relations .pm-material>.pm-spec-link{justify-self:start}
 .pm-relations .pm-material>a{max-width:150px}
 .pm-rel-match,.pm-chain{background:#edf5f3;border-radius:8px;padding:12px;margin:10px 0 14px;overflow-wrap:anywhere}
 .pm-rel-match:empty{display:none}
@@ -516,3 +515,9 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-failure>div{flex:1 1 270px;overflow-wrap:anywhere}
 .pm-failure small{display:block;margin-top:4px}
 .pm-progress a.failed:focus-visible,.pm-failures:focus-visible,.pm-failure button:focus-visible,.pm-relations :focus-visible,.pv-product a:focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.pm-rel-actions{display:grid;gap:8px;justify-items:start}
+.pm-rel-actions button{min-height:30px}
+.pm-relations .pm-spec-editor{scroll-margin-top:16px}
+.pv-line>a{font-weight:600;overflow-wrap:anywhere}
+.pm-rel-error{color:#94271d;font-size:14px}
+.pm-relations [aria-invalid=true]{border-color:#94271d}

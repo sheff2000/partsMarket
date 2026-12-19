@@ -161,7 +161,7 @@ async function catalogPartsPage(rawParams) {
     catalogSelect('Сравнение артикула', 'number_mode', [['strict', 'Точный номер или вариант записи'], ['candidate', 'Упрощённый поиск']], params.get('number_mode') || 'strict')),
     picker, taxonomyFilters(taxonomy, params),
     catalogSelect('Связи запчастей','related',[['','Любые детали'],['replacement','Замены производителя'],
-      ['alternative','Аналоги'],['other','Для установки и ремонта'],['pending','Связи на проверке']],params.get('related')),
+      ['original','Есть оригинал'],['alternative','Аналоги'],['other','Для установки и ремонта'],['pending','Связи на проверке']],params.get('related')),
     vehicle,el('div',{class:'fields'},
       catalogField('Модельный год','model_year',params.get('model_year'),{type:'number',min:1886,max:2200}),
       catalogField('Рынок автомобиля','vehicle_market',params.get('vehicle_market'),{maxLength:100,placeholder:'Например, EU'})),

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
 
-export const relationKind=z.enum(['replaced_by','replaces','alternative','pair','hardware','required_with',
+export const relationKind=z.enum(['original','replaced_by','replaces','alternative','pair','hardware','required_with',
   'optional_with','same_assembly','service_kit','repair_related']);
 const text=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0'));
 export const relation=z.strictObject({

@@ -92,12 +92,14 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
       CASE r.kind WHEN 'replaced_by' THEN r.part_id WHEN 'replaces' THEN r.target_id END AS older
     FROM relations.checked_claims r WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
   ) SELECT e.*,b.name AS brand,n.number,
-    e.older IS NOT NULL AND NOT e.pending AND EXISTS (
+    (e.older IS NOT NULL OR e.kind='original') AND NOT e.pending AND EXISTS (
       SELECT FROM relations.checked_claims x JOIN catalog.brands xb ON catalog.strict_key(xb.name)=catalog.strict_key(x.brand)
       JOIN catalog.part_numbers xn ON xn.brand_id=xb.id AND xn.strict_key=catalog.strict_key(x.number)
-      WHERE x.decision='pending' AND NOT x.stale AND x.kind IN ('replaces','replaced_by')
+      WHERE x.decision='pending' AND NOT x.stale
         AND ((x.part_id=$1 AND xn.part_id=e.other) OR (x.part_id=e.other AND xn.part_id=$1))
-        AND (CASE x.kind WHEN 'replaced_by' THEN x.part_id ELSE xn.part_id END)<>e.older
+        AND ((e.kind='original' AND x.kind='original' AND x.part_id=CASE WHEN e.incoming THEN $1 ELSE e.other END)
+          OR (x.kind IN ('replaces','replaced_by') AND
+            (CASE x.kind WHEN 'replaced_by' THEN x.part_id ELSE xn.part_id END)<>e.older))
     ) AS conflict
     FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
     LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id ORDER BY e.kind,b.name,n.number`,[id])).rows;
@@ -110,6 +112,17 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
   // Whitelist buyer-facing fields. No supplier prices, staff, evidence, internal notes or draft values.
   const allowed=media.filter(r=>current(r) && r.eligible);
   const main=allowed.find(r=>r.is_main && r.file_digest)??allowed.find(r=>r.file_digest);
+  // Multiple sources can corroborate the same OE number. Keep distinct conditions, not duplicate rows.
+  const originals=new Set(links.filter(r=>current(r) && r.kind==='original').map(r=>r.other));
+  const seenOriginals=new Set<string>();
+  const related=links.filter(current).filter(r=>{
+    if(r.kind==='alternative' && originals.has(r.other)) return false;
+    if(r.kind!=='original') return true;
+    const key=JSON.stringify([r.other,r.conditions,r.quantity]);
+    if(seenOriginals.has(key)) return false;
+    seenOriginals.add(key);
+    return true;
+  });
   const card={
     brand:key.brand_name,number:key.number,type:info.type,paths,price_uah:await previewPriceUah(c,id),
     specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
@@ -122,7 +135,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     })),
     fitment:cars.filter(current).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note})=>
       ({make,model,generation,modification,market,year_from,year_to,details,verdict,note})),
-    relations:links.filter(current).map(({kind,brand,number,incoming,conditions,quantity})=>({kind,brand,number,incoming,conditions,quantity})),
+    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other})=>
+      ({kind,brand,number,incoming,conditions,quantity,...(kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
