@@ -37,7 +37,8 @@ async function read(c:pg.PoolClient,id:string) {
     loc.id AS location_id,loc.result AS location,loc.status AS location_status,loc.error AS location_error,
     EXISTS(SELECT FROM media.items child WHERE child.recognition_run=loc.id) AS location_saved,
     page.item->>'findings' AS search_findings,page.item->>'source_name' AS search_name,
-    (i.decision='exact' AND NOT i.stale AND i.rights='allowed') AS eligible,
+    coalesce(v.hidden,false) AS source_hidden,coalesce(v.revision,0) AS visibility_revision,
+    (i.decision IN ('exact','reference') AND NOT i.stale AND i.rights='allowed') AS eligible,
     coalesce((SELECT json_agg(DISTINCT jsonb_build_object('id',other.part_id,'callout',p.callout,
       'brand',b.name,'number',n.number,'name',part.name))
       FROM media.positions p JOIN media.checked_items other ON other.position_id=p.id
@@ -45,6 +46,7 @@ async function read(c:pg.PoolClient,id:string) {
       JOIN catalog.part_numbers n ON n.id=part.primary_number_id
       WHERE p.diagram_id=pos.diagram_id AND NOT i.stale AND NOT other.stale AND other.part_id<>i.part_id),'[]') AS neighbors
     FROM media.gallery_items i JOIN staff.users u ON u.id=i.updated_by
+    LEFT JOIN media.source_visibility v ON v.part_id=i.part_id AND v.source_id=i.source_id
     LEFT JOIN LATERAL (SELECT id,result,status,error,dismissed_at FROM enrichment.runs
       WHERE block='locate' AND diagram_id=i.id AND input_revision=i.revision
         AND NOT i.stale AND i.decision<>'rejected' ORDER BY started_at DESC,id DESC LIMIT 1) loc ON loc.dismissed_at IS NULL
@@ -52,7 +54,7 @@ async function read(c:pg.PoolClient,id:string) {
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item
       WHERE item->>'url'=i.url LIMIT 1) page ON true
     LEFT JOIN media.positions pos ON pos.id=i.position_id WHERE i.part_id=$1
-    ORDER BY (i.decision='pending') DESC,i.updated_at DESC,i.id`,[id])).rows;
+    ORDER BY i.display_index`,[id])).rows;
   const groups=(await c.query('SELECT name FROM media.assembly_groups ORDER BY name')).rows.map(r=>r.name);
   const latest=(await c.query(`SELECT r.result->>'uncertainty' AS uncertainty,jsonb_array_length(r.result->'materials') AS count
     FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
@@ -69,6 +71,32 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
   route('get',path,'catalog.read',async(c,req)=>{
     const id=z.uuid().parse(req.params.id);
     await lockEvidence(fail,c,id);
+    return read(c,id);
+  });
+  route('put',path+'/source-visibility','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=z.uuid().parse(req.params.id);
+    const d=z.strictObject({part_revision:revision,brand_revision:revision,source_id:z.uuid(),source_revision:revision,
+      revision:z.union([revision,z.literal('0')]),hidden:z.boolean()}).parse(req.body);
+    await lockEvidence(fail,c,id,d);
+    const source=(await c.query(`SELECT s.revision AS current,v.* FROM evidence.part_sources s
+      LEFT JOIN media.source_visibility v ON v.part_id=s.part_id AND v.source_id=s.id
+      WHERE s.part_id=$1 AND s.id=$2 AND EXISTS(SELECT FROM media.items WHERE source_id=s.id)`,[id,d.source_id])).rows[0];
+    if(!source) fail(404,'Источник не найден.');
+    if(source.current!==d.source_revision || (source.revision??'0')!==d.revision || (source.hidden??false)===d.hidden)
+      fail(409,'Источник уже изменён. Обновите карточку.');
+    // Restore only undecided leads dismissed together, never independently removed images.
+    const changed=await c.query(`UPDATE media.items SET decision=CASE WHEN $3 THEN 'rejected' ELSE 'pending' END,
+      updated_by=$4,updated_at=clock_timestamp(),revision=revision+1
+      WHERE part_id=$1 AND source_id=$2 AND file_digest IS NULL AND
+      (($3 AND decision='pending') OR (NOT $3 AND decision='rejected' AND id=ANY($5::uuid[]))) RETURNING id`,
+      [id,d.source_id,d.hidden,actor.id,source.dismissed_ids??[]]);
+    const ids=changed.rows.map(r=>r.id);
+    await c.query(`INSERT INTO media.source_visibility AS v(part_id,source_id,hidden,dismissed_ids) VALUES($1,$2,$3,$4)
+      ON CONFLICT(part_id,source_id) DO UPDATE SET hidden=excluded.hidden,dismissed_ids=excluded.dismissed_ids,
+        revision=v.revision+1`,[id,d.source_id,d.hidden,d.hidden?ids:[]]);
+    await audit(c,actor,'media.source.visibility','media.source_visibility',d.source_id,'success',
+      {part_id:id,hidden:String(d.hidden),items:JSON.stringify(ids)});
     return read(c,id);
   });
   route('put',path+'/gallery','catalog.manage',async(c,req,_res,actor)=>{
@@ -127,6 +155,8 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
       fail(409,'Источник изменился. Сверьте страницу заново.');
     if (d.decision!=='rejected' && (!source.current_part || source.decision==='rejected'))
       fail(409,'Сначала сверьте источник с артикулом в разделе описания.');
+    if(!old && (await c.query('SELECT FROM media.source_visibility WHERE source_id=$1 AND hidden',[source.id])).rowCount)
+      fail(409,'Эта страница отклонена. Верните её из списка отклонённых источников.');
     const pos=diagram && d.decision==='exact' ? await position(c,d,actor.id) : null;
     const values=[id,source.id,source.revision,d.kind,d.caption,d.view,d.image_url,d.group_name,d.title,d.code,
       d.configuration,d.callout,pos,d.decision,d.rights,d.rights_note,d.note,actor.id];

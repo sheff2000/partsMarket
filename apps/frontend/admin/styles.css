@@ -392,22 +392,9 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 @media(max-width:620px){.pv-checks{grid-row:auto;display:block}.pv-checks h4{margin-top:16px}.pv-launch{margin-left:0}.pv-checks{padding:14px}.pv-product h2{font-size:22px}.pv-layout{gap:12px}.pm-preview .toolbar{gap:10px}}
 
 /* Catalog media */
-.pm-gallery{grid-column:1/-1;min-width:0}
-.pm-gallery:empty{display:none}
-.pm-gallery>.pm-spec-link,.pm-gallery>small{display:block;margin-top:6px}
 .pm-picture{display:block;overflow:hidden;cursor:zoom-in;border:1px solid #d9e2e6;border-radius:8px;background:white}
 .pm-picture:hover{border-color:#167351}
 .pm-picture img{display:block;object-fit:contain;width:100%;height:100%}
-.pm-gallery>.pm-picture,.pm-media form>.pm-picture{width:min(100%,350px);height:225px}
-.pm-candidates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,168px),1fr));gap:12px;margin:10px 0 14px}
-.pm-candidates>div{border-radius:9px;background:#f5f8fa;padding:7px;min-width:0}
-.pm-candidates>div:has(input:checked){background:#e2f4ed;box-shadow:inset 0 0 0 2px #14644b}
-.pm-candidates .check{padding:6px 0;align-items:center;cursor:pointer;font-size:13px}
-.pm-candidates input{width:17px;height:17px;margin:0}
-.pm-candidates select{padding:6px;font-size:13px}
-.pm-candidates .pm-picture{height:135px}
-.pm-gallery .actions{align-items:center}
-.pm-page-images{margin:8px 0;min-height:25px}
 .pm-lightbox,.pm-image-dialog{width:min(94vw,980px);max-height:94dvh;border:0;color:#1d2c3b;border-radius:14px;padding:20px;overflow-wrap:anywhere}
 .pm-image-dialog{width:min(94vw,700px)}
 .pm-image-dialog:has(canvas){width:min(94vw,1100px)}
@@ -445,4 +432,55 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pm-locate{margin-top:10px;gap:12px}
 @media(max-width:620px){.gallery-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.gallery-buttons button:first-child{flex-basis:100%}.gallery-buttons button{flex:1}.gallery-tile .pm-picture{height:90px}}
 .pv-gallery figcaption{font-size:13px;margin-top:6px;color:#455d6e}
-@media(max-width:620px){.pm-candidates{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.pm-candidates select{padding:4px 0}.pm-candidates .pm-picture{height:102px}.pm-image-dialog,.pm-lightbox{padding:12px}.pm-image-dialog input{font-size:13px}}
+@media(max-width:620px){.pm-image-dialog,.pm-lightbox{padding:12px}.pm-image-dialog input{font-size:13px}}
+
+/* Image review stays beside the file and its source. */
+.pm-media{container-type:inline-size;min-width:0}
+.pm-media .toolbar{margin-bottom:8px}
+.pm-media .actions{align-items:center}
+.pm-media .pm-feedback:empty,.pm-photo-info:empty{display:none}
+.pm-media-guide{font-size:14px;color:#465e6e;margin:16px 0}
+.pm-source{border-top:1px solid #dce2e7;padding:16px 0;overflow-wrap:anywhere}
+.pm-media .pm-source-head{align-items:baseline;justify-content:space-between;gap:8px 20px}
+.pm-source-head>div{flex:1 1 260px}
+.pm-source-head a{font-weight:600;text-underline-offset:3px}
+.pm-source-text{font-size:14px;color:#465e6e;margin-top:4px}
+.pm-media .pm-spec-link,.pm-photo-tools summary,.pm-empty summary,.pm-archive summary{cursor:pointer;font-size:13px}
+.pm-media .danger{color:#9a3735;font-weight:500}
+.pm-photo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,495px),1fr));gap:12px;margin:12px 0}
+.pm-photo{display:grid;grid-template-columns:minmax(140px,32%) minmax(0,1fr);gap:14px;padding:12px;border:1px solid #dce3e9;border-radius:10px;background:#f7f9fb;align-items:start;min-width:0}
+.pm-photo.saved{background:#f6faf8;border-color:#cadfd6}
+.pm-photo .pm-picture{height:176px}
+.pm-photo-meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;color:#506576;font-size:12px;margin-top:6px}
+.pm-photo-meta span{font-weight:650}
+.saved .pm-photo-meta span{color:#14644b}
+.pm-photo-controls,.pm-photo-controls>label,.pm-photo-fields label:not(.check){display:grid;gap:5px;min-width:0}
+.pm-photo-controls{gap:10px}
+.pm-photo-fields{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+.pm-photo-fields label:first-child{flex:1 1 135px}
+.pm-photo-fields .check{align-items:center;min-height:34px;cursor:pointer}
+.pm-photo-fields .check input{width:17px;height:17px;margin:0}
+.pm-photo label,.pm-photo button{font-size:13px}
+.pm-photo input:not([type=checkbox]),.pm-photo select{padding:7px 8px;font-size:14px;min-width:0}
+.pm-photo button:not(.pm-spec-link){padding:7px 10px}
+.pm-photo-info,.pm-photo-tools,.pm-empty,.pm-page-images,.pm-archive{font-size:13px;color:#465e6e}
+.pm-photo-tools{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:baseline}
+.pm-photo-tools[hidden]{display:none}
+.pm-photo-tools details[open]{width:100%}
+.pm-photo-tools details[open] summary,.pm-empty[open] .help{margin-bottom:10px}
+.pm-empty,.pm-archive{margin-top:10px;padding:10px 12px;background:#f4f7f9;border-radius:7px}
+.pm-archive .pm-source-head,.pm-removed{padding:12px 0}
+.pm-removed{display:flex;align-items:center;gap:12px;flex-wrap:wrap;overflow-wrap:anywhere}
+.pm-removed .pm-picture{width:100px;height:74px}
+.pm-removed span{flex:1 1 160px}
+.pv-reference{font-size:13px;font-weight:650;color:#734713;background:#fff4d9;border-radius:6px;padding:5px 10px;margin-bottom:6px}
+@container(max-width:510px){.pm-photo{grid-template-columns:minmax(0,1fr);padding:10px;gap:8px}.pm-photo .pm-picture{height:200px}.pm-photo-fields{gap:6px}}
+.pm-page-images:not(.selecting) .pm-pick,.pm-page-images:not(.selecting) .pm-batch-pictures,
+.pm-page-images.selecting .candidate .pm-photo-controls>.actions,.pm-media .pm-locate[hidden]{display:none}
+.pm-page-images.selecting .candidate:has(.pm-pick input:checked){border-color:#14644b;background:#eef8f2}
+.pm-page-images .pm-pick{align-items:center;gap:6px;cursor:pointer;margin-top:6px}
+.pm-page-images .pm-pick input{width:17px;height:17px;margin:0}
+.pm-page-images>.actions{margin-top:10px;gap:14px}
+.pm-unavailable{margin-top:14px;border-top:1px solid #dce2e7;padding-top:12px}
+.pm-unavailable>summary{color:#465e6e;font-size:14px;cursor:pointer}
+.pm-unavailable>.pm-source{padding:10px 0;border-top:0}

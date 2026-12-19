@@ -12,7 +12,8 @@ function buyerCard(card,edition) {
   box.append(el('h2',{},copy?.name||number));
   if(copy) box.append(el('div',{class:'pv-id'},el('strong',{},card.brand),el('span',{},'Артикул ',card.number)));
   if(card.type) box.append(el('div',{class:'pv-type'},card.type));
-  const label=m=>join([m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
+  const label=m=>join([m.reference && t('Для ориентира · внешний вид может отличаться','Для орієнтиру · вигляд може відрізнятися'),
+    m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
   const files=card.media.filter(m=>m.local);
   if(files.length) box.append(buyerGallery(files,label,uk));
   if(copy) box.append(el('p',{class:'pv-summary'},copy.summary));
@@ -72,7 +73,9 @@ function partPreview(id,editor,actions,panels) {
     if(block==='text' && !actions.editLanguage(lang)) return;
     dirty=false;host.hidden=true;editor.hidden=false;launch.hidden=false;
     let anchor=launch;
-    if(block==='text' || block==='classification') {
+    if(block==='media') {
+      actions.show('media');anchor=editor.querySelector('.pm-tabs');
+    } else if(block==='text' || block==='classification') {
       const name=block==='text'?'content':'taxonomy';
       actions.show(name); anchor=panels[name];
     } else if(block) {

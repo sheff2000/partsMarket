@@ -71,6 +71,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
           view,group_name,title,code,configuration,callout,note,updated_by)
           SELECT part_id,id,revision,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14 FROM evidence.part_sources
           WHERE part_id=$1 AND url=$2 AND decision<>'rejected' AND brand_id=$15
+            AND NOT EXISTS(SELECT FROM media.source_visibility v WHERE v.source_id=part_sources.id AND v.part_id=$1 AND v.hidden)
             AND catalog.strict_key(number)=catalog.strict_key($16) AND catalog.strict_key(brand_name)=catalog.strict_key($17)
           ON CONFLICT DO NOTHING`,[run.part_id,item.source_url,run.id,key,item.kind,item.caption,item.view,item.group_name,
           item.title,item.code,item.configuration,item.callout,item.note,run.started_by,run.brand_id,run.number,run.brand]);

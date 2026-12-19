@@ -1,124 +1,145 @@
 'use strict';
 
 function mediaBlock(part,actions) {
-  const path='/api/media/parts/'+part.id, manage=has('catalog.manage');
+  const path='/api/media/parts/'+part.id,manage=has('catalog.manage');
+  const basis={part_revision:part.revision,brand_revision:part.brand_revision};
   const kinds={photo:'Фото детали',marking:'Маркировка',installed:'На автомобиле',packaging:'Упаковка',
     diagram:'Схема узла',crop:'Фрагмент схемы',outline:'Контур детали',location:'Место установки'};
-  const decisions={pending:'Нужно проверить',exact:'Точный артикул',reference:'Только ориентир',rejected:'Отклонено'};
-  const rights={unknown:'Права не проверены',denied:'Публикация запрещена',allowed:'Есть разрешение'};
   const button=(title,onClick,cls='')=>el('button',{type:'button',onClick,class:cls},title);
-  const count=el('span'),launch=el('span'),editor=el('div',{class:'pm-spec-editor'}),list=el('div');
+  const launch=el('span'),progress=el('span',{role:'status'}),list=el('div'),count=el('span',{class:'help'});
   const status=el('div',{class:'pm-feedback',role:'status'});
   const files=mediaFiles(part,kinds,refresh,status,actions);
-  const origin=row=>row.url?sourceLink({url:row.url,source_name:row.stale?row.source_name:row.search_name||row.source_name}):'Ручная загрузка';
-  const panel=el('details',{class:'pm-spec-panel pm-media',open:catalogLocation().params.get('block')==='media'},
-    el('summary',{},'Фото и схемы',count),
-    el('div',{class:'actions'},manage?button('Загрузить изображения',()=>files.upload(),'primary'):null,launch,manage?button('+ Добавить ссылку',()=>edit()):null),
-    el('p',{class:'help'},'Видимые страницы источников загружаются для просмотра. В карточку сохраняются только выбранные изображения.'),status,editor,list);
+  const origin=row=>sourceLink({url:row.url,source_name:row.search_name||row.source_name||new URL(row.url).hostname});
+  const panel=el('section',{class:'panel pm-media','aria-label':'Фото и схемы'},
+    el('div',{class:'toolbar'},el('div',{class:'actions'},manage?button('Загрузить изображения',()=>files.upload(),'primary'):null,
+      launch,manage?button('+ Добавить ссылку',addLink):null),count),
+    progress,status,list);
   let data,version=0;
-  function entry(row) {
-    const state=row.stale && row.decision!=='rejected'?'Сверить источник':decisions[row.decision];
-    const description=[row.view,row.group_name,row.title,row.code,row.configuration,row.callout && 'Поз. '+row.callout].filter(Boolean);
-    return el('article',{class:'pm-material'},
-      el('div',{},el('div',{class:'help'},kinds[row.kind],' · ',origin(row)),
-        el('strong',{},row.caption),description.length?el('div',{},description.join(' · ')):null,
-        row.image_url?el('div',{},sourceLink({url:row.image_url,source_name:'Файл источника'})):null,
-        row.derived_from?el('div',{},sourceLink({url:path+'/files/'+row.derived_from,source_name:'Исходная схема'})):null,
-        row.note?el('div',{class:'help'},row.note):null,
-        row.neighbors.length?el('details',{},el('summary',{},'На этой схеме · ',row.neighbors.length),
-          row.neighbors.map(n=>el('div',{},catalogLink('Поз. '+n.callout+' · '+n.brand+' '+n.number+' · '+n.name,
-            catalogPath('parts',n.id,new URLSearchParams({block:'media'}))))),
-          el('small',{},'Соседство на схеме не подтверждает комплектность или совместимость.')):null),
-      el('div',{},el('span',{class:'pm-state '+(row.stale || row.decision==='pending'?'review':'done')},state),
-        el('div',{class:'help'},row.eligible?'Можно отобрать для публикации':rights[row.rights]),
-        row.rights_note?el('div',{class:'help'},row.rights_note):null,
-        el('div',{class:'help'},row.run_id && row.revision==='1'?'Поиск ИИ':row.author,' · ',date(row.updated_at))),
-      manage?button(row.decision==='pending' || row.stale?'Проверить':'Изменить',()=>edit(row),'pm-spec-link'):null,files.block(row));
-  }
-  function render() {
-    const visible=data.items.filter(i=>i.decision!=='rejected'), rejected=data.items.filter(i=>i.decision==='rejected');
+  const groupId=row=>row.source_id||row.id;
+  function render(anchor) {
+    const previous=anchor && list.querySelector('[data-group="'+anchor+'"]')?.getBoundingClientRect().top;
+    const visible=data.items.filter(r=>r.decision!=='rejected');
+    const removed=data.items.filter(r=>r.decision==='rejected' && r.file_digest);
+    const hidden=new Map(),groups=new Map();
+    for(const row of data.items) {
+      if(row.source_hidden) hidden.set(row.source_id,row);
+      if(row.decision==='rejected')continue;
+      const id=groupId(row);
+      if(!groups.has(id))groups.set(id,[]);
+      groups.get(id).push(row);
+    }
     const pending=visible.filter(i=>i.stale || i.decision==='pending' || (i.location?.region && !i.location_saved)).length;
-    count.textContent=visible.length?' · '+visible.length+(pending?' · Проверить '+pending:''):'';
-    files.reset();list.replaceChildren();
-    if (data.latest?.uncertainty) list.append(el('p',{class:'notice'},data.latest.uncertainty));
-    if (data.latest?.count===0) list.append(el('p',{},'Последний поиск не дал подходящих материалов.'));
-    if (!data.items.length) list.append(el('p',{class:'help'},'Добавьте фото, схему или контур с компьютера либо найдите материалы через ИИ. Права на публикацию проверяются отдельно.'));
-    list.append(galleryOrder(part,data,refresh),...visible.map(entry));
-    if (rejected.length) list.append(el('details',{},el('summary',{},'Отклонено · ',rejected.length),rejected.map(entry)));
+    count.textContent=pending?'На проверке · '+pending:'';
+    files.reset();
+    const gallery=galleryOrder(part,data,refresh);
+    const nodes=[gallery];
+    const unavailable=el('details',{class:'pm-unavailable',hidden:true,open:!!list.querySelector('.pm-unavailable[open]')},el('summary'));
+    function sortEmpty(article,empty) {
+      if(!article.isConnected)return;
+      if(empty)unavailable.append(article);
+      else if(article.parentElement===unavailable)unavailable.before(article);
+      const total=unavailable.childElementCount-1;
+      unavailable.hidden=!total;
+      unavailable.firstChild.textContent='Страницы без доступных изображений · '+total;
+    }
+    if(data.latest?.uncertainty) nodes.push(el('p',{class:'notice'},data.latest.uncertainty));
+    if(data.latest?.count===0) nodes.push(el('p',{},'Последний поиск не дал подходящих материалов.'));
+    if(!visible.length) nodes.push(el('p',{class:'help'},'Загрузите фотографии с компьютера или найдите их по бренду и артикулу.'));
+    else nodes.push(el('p',{class:'pm-media-guide'},el('strong',{},'Добавить'),' — точный артикул. ',
+      el('strong',{},'Как ориентир'),' — пример с пометкой о возможных отличиях. Без прав снимок виден только в админке.'));
+    for(const [id,rows] of groups) {
+      const row=rows.find(r=>!r.file_digest && !r.stale)||rows[0];
+      const header=el('div',{class:'pm-source-head'},el('div',{},row.url?origin(row):el('strong',{},row.derived_from?'Из схемы':'С компьютера'),
+        row.source_hidden?' · Сохранённые изображения':row.url?el('div',{class:'pm-source-text'},row.stale?row.findings:row.search_findings||row.findings):null));
+      if(manage && row.url && !row.source_hidden) {
+        const dismiss=button('Отклонить источник',()=>visibility(row,true,header),'pm-spec-link danger');
+        dismiss.title='Скрыть страницу из подбора фото этой запчасти. Сохранённые файлы останутся.';
+        header.append(dismiss);
+      }
+      const article=el('article',{class:'pm-source','data-group':id},header);
+      const stale=rows.find(r=>!r.file_digest && r.stale && r.decision==='pending');
+      if(stale) {
+        const warning=el('div',{class:'notice'},'Источник изменился. Откройте страницу и сверьте артикул. ');
+        if(manage)warning.append(button('Артикул совпадает, показать фото',async()=>{
+          warning.inert=true;
+          try {
+            const {id,url,revision,kind,caption,image_url,group_name,title,code,configuration,callout,note,view,rights,rights_note}=stale;
+            const next=await api(path,{method:'PUT',body:{...basis,id,url,revision,kind,caption,image_url,
+              group_name,title,code,configuration,callout,note,view,rights,rights_note,source_revision:stale.current_revision,decision:'pending'}});
+            version++;data=next;render(stale.source_id);
+          }catch(error){warning.append(el('div',{},errorText(error)));}
+          finally{warning.inert=false;}
+        },'pm-spec-link'));
+        article.append(warning);
+      }
+      article.append(files.group(rows,empty=>sortEmpty(article,empty)));
+      nodes.push(article);
+    }
+    nodes.push(unavailable);
+    if(hidden.size || removed.length) {
+      const archive=el('details',{class:'pm-archive',open:!!list.querySelector('.pm-archive[open]')},
+        el('summary',{},'Отклонённые источники и убранные изображения · ',hidden.size+removed.length));
+      for(const row of hidden.values()) {
+        const line=el('div',{class:'pm-source-head'},origin(row));
+        if(manage)line.append(button('Вернуть источник',()=>visibility(row,false,line)));
+        archive.append(line);
+      }
+      for(const row of removed)archive.append(files.removed(row));
+      nodes.push(archive);
+    }
+    list.replaceChildren(...nodes);
+    if(previous!=null && panel.getClientRects().length) {
+      const current=list.querySelector('[data-group="'+anchor+'"]');
+      if(current)window.scrollBy(0,current.getBoundingClientRect().top-previous);
+    }
   }
-  async function refresh() {
+  async function refresh(anchor) {
     const n=++version;
     try {
       const next=await api(path);
-      if(n!==version) return;
-      data=next;render();
-      if(editor.childElementCount) status.textContent='Данные обновились. Ввод сохранён в форме, сверьте источник перед записью.';
+      if(n!==version)return;
+      data=next;render(typeof anchor==='string'?anchor:null);
     } catch(error) {status.textContent=errorText(error);}
   }
   actions.refreshMedia=refresh;
-  function edit(row={}) {
-    if (editor.childElementCount) {
-      status.textContent='Сохраните или отмените текущую правку.';
-      editor.scrollIntoView({block:'nearest'});return;
-    }
-    status.textContent='';
-    const field=(title,key,maxLength,options={})=>inputField(title,key,row[key]||'',{maxLength,id:'media-'+key,...options});
-    const select=(title,key,values)=>catalogSelect(title,key,Object.entries(values),row[key]);
-    const diagram=el('div',{class:'fields'},
-      field('Группа узлов · выберите или введите новую','group_name',160),
-      field('Название схемы','title',240),field('Код схемы','code',100),field('Позиция на схеме','callout',60));
-    diagram.querySelector('input').setAttribute('list','media-groups');
-    const permit=el('div',{class:'fields'},row.file_digest?null:field('Ссылка на изображение','image_url',2048,{type:'url'}),
-      field('Основание или ограничение','rights_note',1000));
-    const form=el('form',{},
-      row.file_digest?mediaPicture(files.file(row),row.caption):null,
-      row.id?el('p',{},origin(row),row.url?' · ':'',row.stale?row.findings:row.search_findings||row.findings):field('Страница с материалом','url',2048,{type:'url',required:true}),
-      row.stale?el('p',{class:'notice'},'Изменился источник или артикул. Сверьте материал заново.'):null,
-      el('div',{class:'fields'},select('Материал','kind',kinds),field('Подпись к изображению','caption',400,{required:true}),
-        field('Ракурс','view',100),field('Конфигурация из источника','configuration',300)),
-      el('datalist',{id:'media-groups'},(data?.groups||[]).map(name=>el('option',{value:name}))),diagram,
-      el('div',{class:'fields'},select('Связь с деталью','decision',decisions),field('Пояснение или причина отклонения','note',1000)),
-      el('details',{open:!!row.file_digest || !!row.image_url || !!row.rights_note || row.rights==='denied'},
-        el('summary',{},'Файл и права · ',rights[row.rights||'unknown']),select('Публичное использование','rights',rights),permit),
-      el('div',{class:'actions'},el('button',{type:'submit',class:'primary'},'Сохранить материал'),
-        button('Отмена',()=>{editor.replaceChildren();status.textContent='';})));
-    const f=form.elements;
-    function sync() {
-      diagram.hidden=!['diagram','crop'].includes(f.kind.value);
-      for(const input of diagram.querySelectorAll('input')) {
-        input.disabled=diagram.hidden;
-        input.required=!diagram.hidden && f.decision.value==='exact' && input.name!=='code';
-      }
-      f.note.required=f.decision.value==='rejected';
-      f.rights_note.required=f.rights.value==='allowed';
-      if(f.image_url) f.image_url.required=f.rights_note.required;
-      permit.closest('details').querySelector('summary').textContent='Файл и права · '+rights[f.rights.value];
-    }
-    form.addEventListener('change',sync,true);
-    if(f.image_url) f.image_url.oninput=()=>{
-      if (row.rights==='allowed' && f.image_url.value!==row.image_url && f.rights.value==='allowed') {
-        f.rights.value='unknown';sync();
-      }
+
+  async function visibility(row,hidden,host) {
+    host.inert=true;
+    try {
+      const next=await api(path+'/source-visibility',{method:'PUT',body:{...basis,source_id:row.source_id,
+        source_revision:row.current_revision,revision:row.visibility_revision,hidden}});
+      version++;data=next;render(row.source_id);
+      status.replaceChildren(hidden?'Источник скрыт для этой запчасти. ':'Источник возвращён. ');
+      if(hidden)status.append(button('Отменить',()=>visibility(next.items.find(r=>r.source_id===row.source_id),false,status),'pm-spec-link'));
+    } catch(error){host.append(el('span',{class:'pv-warning'},errorText(error)));}
+    finally{host.inert=false;}
+  }
+  function addLink() {
+    const dlg=files.modal('Добавить страницу с изображениями');
+    const url=el('input',{type:'url',required:true,maxLength:2048,placeholder:'https://…'});
+    const info=el('div',{role:'status'});
+    const form=el('form',{},el('label',{},'Страница или ссылка на изображение',url),info,
+      el('button',{type:'submit',class:'primary'},'Показать изображения'));
+    form.onsubmit=async e=>{
+      e.preventDefault();form.inert=true;
+      try{
+        const href=new URL(url.value).href;
+        const existing=data?.items.find(r=>r.url===href && r.decision!=='rejected');
+        if(existing) {
+          if(existing.source_hidden)throw Error('Верните источник из отклонённых внизу списка.');
+          dlg.close();files.showPage(existing.source_id);
+          return;
+        }
+        const caption=[part.brand_name,part.numbers.find(n=>n.is_primary).number].join(' ');
+        const next=await api(path,{method:'PUT',body:{...basis,url:href,revision:'0',caption,kind:'photo',decision:'pending',rights:'unknown'}});
+        version++;data=next;render();dlg.close();
+        files.showPage(next.items.find(r=>r.url===href)?.source_id);
+        await Promise.all([actions.reloadContent('media'),actions.refreshSpecifications()]);
+      }catch(error){info.textContent=errorText(error);}
+      finally{form.inert=false;}
     };
-    form.addEventListener('invalid',event=>{const parent=event.target.closest('form details');if(parent)parent.open=true;},true);
-    form.onsubmit=e=>{
-      e.preventDefault();
-      const body={...formValues(form),part_revision:part.revision,brand_revision:part.brand_revision,revision:row.revision||'0'};
-      if(row.file_digest) body.image_url=row.image_url;
-      if(row.id) Object.assign(body,{id:row.id,url:row.url,source_revision:row.current_revision});
-      catalogSubmit(form,async()=>{
-        form.inert=true;
-        try {
-          data=await api(path,{method:'PUT',body});
-          version++;editor.replaceChildren();render();
-          status.textContent='Сохранено · '+decisions[body.decision]+'.';
-          await actions.refreshFitment();
-          if(!row.id) await Promise.all([actions.reloadContent('media'),actions.refreshSpecifications()]);
-        } finally {form.inert=false;}
-      });
-    };
-    editor.replaceChildren(form);sync();editor.scrollIntoView({block:'nearest'});
+    dlg.append(form);dlg.showModal();
   }
   refresh();
-  return {panel,launch};
+  return {panel,launch,progress};
 }

@@ -1573,6 +1573,74 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(ok(await owner.request(base)).items.find((x:Json)=>x.id===other.id).url,other.url);
   });
 
+  it('reviews a web picture atomically, labels permitted references and keeps diagram positions independent',async()=>{
+    const p=await part(),base='/api/media/parts/'+p.id;
+    const row=ok(await owner.request(base,'PUT',{...basis(p),revision:'0',kind:'photo',caption:'Фото',
+      url:'https://pictures.example/catalog',decision:'pending',rights:'unknown'})).items[0];
+    const target={...basis(p),item:row.id,revision:row.revision};
+    const groups=ok(await owner.request(base)).groups;
+    const [first,second]=ok(await owner.request(base+'/discover','POST',target)).candidates;
+    const choice={token:first.token,kind:'diagram',review:{decision:'reference',caption:'Образец',permitted:true}};
+    status(await owner.request(base+'/attach','POST',{...target,choices:[choice,{...choice,token:randomUUID()}]}),409);
+    assert.equal(ok(await owner.request(base)).items[0].file_digest,null);
+    const result=ok(await owner.request(base+'/attach','POST',{...target,choices:[choice,
+      {token:second.token,kind:'diagram',review:{decision:'exact',caption:'Схема',permitted:false}}]}));
+    assert.equal(result.items[0].id,row.id);
+    const state=ok(await owner.request(base));
+    assert.equal(state.items.length,2);
+    assert.ok(state.items.every((x:Json)=>x.file_digest && x.kind==='diagram' && !x.position_id));
+    assert.deepEqual(state.groups,groups);
+    const ref=state.items.find((x:Json)=>x.decision==='reference');
+    assert.equal(ref.eligible,true);
+    assert.equal(ref.caption,'Образец');
+    const shown=(await preview(p)).card.media;
+    assert.equal(shown.length,1);
+    assert.equal(shown[0].reference,true);
+    assert.deepEqual(shown[0].regions,[]);
+    const change={...target,revision:ref.revision,source_revision:ref.current_revision,kind:'diagram',caption:'Точный рисунок',
+      decision:'exact',permitted:true};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(base+'/review','POST',change),403);
+    status(await owner.request(base+'/review','POST',change,{csrf:false}),403);
+    const exact=ok(await owner.request(base+'/review','POST',change));
+    status(await owner.request(base+'/review','POST',change),409);
+    assert.equal((await preview(p)).card.media[0].reference,false);
+    const removed=ok(await owner.request(base+'/review','POST',{...change,revision:exact.revision,decision:'rejected'}));
+    assert.equal((await preview(p)).card.media.length,0);
+    ok(await owner.request(base+'/review','POST',{...change,revision:removed.revision,decision:'pending'}));
+    assert.equal((await preview(p)).card.media.length,0);
+  });
+
+  it('dismisses photo leads for one part only and restores them without changing evidence or saved files',async()=>{
+    const p=await part(),q=await part(),path='/api/media/parts/'+p.id,other='/api/media/parts/'+q.id;
+    const link={...basis(p),revision:'0',kind:'photo',caption:'Фото',url:'https://pictures.example/catalog',
+      decision:'pending',rights:'unknown'};
+    const row=ok(await owner.request(path,'PUT',link)).items[0];
+    ok(await owner.request(other,'PUT',{...link,...basis(q)}));
+    const target={...basis(p),item:row.id,revision:row.revision};
+    const [c]=ok(await owner.request(path+'/discover','POST',target)).candidates;
+    ok(await owner.request(path+'/attach','POST',{...target,choices:[{token:c.token,kind:'photo',
+      review:{decision:'exact',caption:'Фото',permitted:true}}]}));
+    for(const kind of ['marking','diagram']) ok(await owner.request(path,'PUT',{...link,kind}));
+    const evidence=ok(await owner.request(contentPath(p))).sources;
+    const body={...basis(p),revision:'0',source_revision:row.current_revision,source_id:row.source_id,hidden:true};
+    const url=path+'/source-visibility';
+    status(await owner.request(other+'/source-visibility','PUT',{...body,...basis(q)}),404);
+    status(await owner.request(url,'PUT',body,{csrf:false}),403);
+    const hidden=ok(await owner.request(url,'PUT',body)).items;
+    assert.equal(hidden.filter((x:Json)=>x.decision==='rejected' && x.source_hidden).length,2);
+    assert.equal((await preview(p)).card.media.length,1);
+    assert.equal(ok(await owner.request(other)).items[0].source_hidden,false);
+    assert.deepEqual(ok(await owner.request(contentPath(p))).sources,evidence);
+    status(await owner.request(url,'PUT',body),409);
+    status(await owner.request(path,'PUT',link),409);
+    const saved=hidden.find((x:Json)=>x.file_digest);
+    status(await owner.request(path+'/discover','POST',{...target,revision:saved.revision}),409);
+    const restored=ok(await owner.request(url,'PUT',{...body,hidden:false,revision:saved.visibility_revision})).items;
+    assert.equal(restored.filter((x:Json)=>x.decision==='pending' && !x.source_hidden).length,2);
+    assert.equal((await preview(p)).card.media.length,1);
+  });
+
   it('keeps a stable gallery order independent of evidence and falls back to an eligible image',async()=>{
     const p=await part(),base='/api/media/parts/'+p.id,ids:string[]=[];
     for(const color of ['blue','yellow','green']){

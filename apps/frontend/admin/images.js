@@ -25,7 +25,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
   const button=(label,fn,cls='')=>el('button',{type:'button',class:cls,onClick:fn},label);
   const picker=value=>el('select',{'aria-label':'Вид изображения'},Object.entries(kinds).map(([key,label])=>
     el('option',{value:key,selected:key===value},label)));
-  const pending=new Map(),pages=new Set();
+  const pending=new Map(),pages=new Map(),drafts=new Map(),expanded=new Set();
   function message(results) {
     const added=results.filter(r=>!r.duplicate).length;
     return 'На проверку добавлено · '+added+(added<results.length?' · Уже в карточке · '+(results.length-added):'');
@@ -40,7 +40,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     return dlg;
   }
   function upload(row) {
-    const dlg=modal('Загрузка изображений');
+    const dlg=modal(row?'Прикрепить фото с компьютера':'Загрузка изображений');
     const select=picker(row?.kind||'photo');
     const input=el('input',{type:'file',accept:'image/jpeg,image/png,image/webp,image/avif,image/gif',multiple:true,
       'aria-label':'Файлы изображений'});
@@ -80,7 +80,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
       } finally {dlg.inert=false;}
     }
     let version=row?.revision;
-    dlg.append(row?el('p',{},'Источник · ',sourceLink(row)):el('p',{},'Каждый файл будет добавлен отдельно для проверки.'),
+    dlg.append(row?el('p',{},'Файлы сохранятся в карточке со ссылкой на страницу ',sourceLink(row),'. После загрузки проверьте каждый снимок.'):el('p',{},'Каждый файл будет добавлен отдельно для проверки.'),
       el('label',{},'Вид изображений',select),drop,info,submit);
     dlg.showModal();
   }
@@ -134,115 +134,237 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     dlg.append(info,canvas,save);dlg.showModal();
   }
 
-  async function fetchPage(row,host) {
+  async function review(row,decision,values) {
+    await api(path+'/review',{method:'POST',body:{...ref(row),source_revision:row.current_revision,
+      kind:row.kind,caption:row.caption,permitted:row.rights==='allowed',...values,decision}});
+    await refresh(row.source_id||row.id);
+    if(row.position_id) await actions.refreshFitment();
+  }
+  function removed(row) {
+    const box=el('div',{class:'pm-removed'},mediaPicture(file(row),row.caption),el('span',{},row.caption));
+    if(manage)box.append(button('Вернуть на проверку',async()=>{
+      box.inert=true;
+      try{await review(row,'pending');}
+      catch(error){box.append(el('span',{class:'pv-warning'},errorText(error)));}
+      finally{box.inert=false;}
+    }));
+    return box;
+  }
+  function locate(row) {
+    const loc=row.location,pending=row.location_status==='running';
+    const controls=el('div',{class:'pm-locate'});
+    const launch=button(pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
+      const choice=await researchOrder({title:'Найти деталь на схеме',vision:true,
+        detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number+' · Позиция '+row.callout,
+        approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.'});
+      if(choice) {
+        await actions.start('locate',choice,{diagram_id:row.id,input_revision:row.revision});
+        await refresh();
+      }
+    }),'pm-spec-link');
+    launch.disabled=pending;
+    if(row.location_error) controls.append(el('div',{class:'pv-warning'},row.location_error));
+    if(loc?.region && !row.location_saved) {
+      controls.append(button('Проверить выделение · '+row.callout,()=>outline(row,true),'primary'),
+        button('Отклонить выделение',e=>catalogSubmit(e.currentTarget,async()=>{
+          await api('/api/research/parts/'+part.id+'/'+row.location_id+'/dismiss',{method:'POST',body:{}});
+          await refresh();
+        })));
+    } else if(loc && !loc.region) controls.append(el('div',{class:'help'},'Позиция не определена надёжно. '+loc.reason));
+    controls.append(launch);
+    return controls;
+  }
+
+  function tile(row,candidate,selection) {
+    const saved=!candidate,kind=candidate?.kind||row.kind;
+    const key=saved?row.id+'-'+row.revision:[row.source_id,row.current_revision,candidate.digest].join('-');
+    const draft=drafts.get(key);
+    const caption=draft?.caption??(saved || (!row.file_digest && kind===row.kind)?row.caption:
+      [part.brand_name,part.numbers.find(n=>n.is_primary).number].join(' '));
+    const image=mediaPicture(saved?file(row):path+'/candidates/'+candidate.token,caption);
+    const dims=candidate||row;
+    const tag=!saved?'Со страницы':row.stale?'Сверьте заново':({exact:'Точный артикул',reference:'Ориентир',pending:'На проверке'})[row.decision];
+    const meta=el('div',{class:'pm-photo-meta'},el('span',{},tag),dims.width+' × '+dims.height);
+    const visual=el('div',{class:'pm-visual'},image,meta);
+    const card=el('div',{class:'pm-photo'+(saved?' saved':' candidate')},visual);
+    const controls=el('div',{class:'pm-photo-controls'});
+    card.append(controls);
+    if(!manage){
+      controls.append(el('strong',{},kinds[kind]),el('div',{},caption),saved?el('small',{},row.eligible?'В предпросмотре':'Скрыто'):null);
+      return card;
+    }
+    const kindInput=picker(draft?.kind||kind);
+    const text=el('input',{type:'text',required:true,maxLength:400,value:caption});
+    const rights=el('input',{type:'checkbox',checked:draft?.permitted??(saved && row.rights==='allowed')});
+    const info=el('div',{class:'pm-photo-info',role:'status'});
+    const callout=el('input',{maxLength:60,value:draft?.callout??row.callout,placeholder:'Например, 01A'});
+    const tools=el('div',{class:'pm-photo-tools'});
+    const exact=button('Добавить',()=>save('exact'),'primary');
+    const reference=button('Как ориентир',()=>save('reference'));
+    const buttons=el('div',{class:'actions'},exact,reference,saved?
+      button('Убрать из карточки',()=>save('rejected'),'pm-spec-link danger'):null);
+    const values=()=>({caption:text.value,kind:kindInput.value,permitted:rights.checked,callout:callout.value});
+    const choice=decision=>({token:candidate.token,kind:kindInput.value,review:{decision,caption:text.value,permitted:rights.checked}});
+    if(selection) {
+      const check=el('input',{type:'checkbox'});
+      visual.append(el('label',{class:'check pm-pick'},check,'Выбрать'));
+      selection.push({check,choice,key});
+    }
+    function sync() {
+      const checked=saved && !row.stale && row.decision!=='pending';
+      const dirty=kindInput.value!==row.kind || text.value!==row.caption || rights.checked!==(row.rights==='allowed') || callout.value!==row.callout;
+      for(const [btn,decision] of [[exact,'exact'],[reference,'reference']]){
+        const current=checked && row.decision===decision;
+        btn.textContent=current?(dirty?'Сохранить':decision==='exact'?'Добавлено':'Сохранено как ориентир'):
+          decision==='reference'?'Как ориентир':checked?'Точный артикул':'Добавить';
+        btn.disabled=current && !dirty;
+        btn.classList.toggle('primary',current || (!checked && btn===exact));
+      }
+      info.textContent=dirty && saved?'Есть изменения. Сохраните решение.':saved && row.stale?'Изменились данные. Сверьте фото с артикулом.':
+        saved && row.rights==='denied'?'Показ запрещён. Проверьте разрешение.':checked?(row.eligible?'В предпросмотре':'Только в админке'):'';
+      tools.hidden=kindInput.value!==row.kind;
+      const recognition=tools.querySelector('.pm-locate');
+      if(recognition)recognition.hidden=callout.value!==row.callout;
+    }
+    controls.oninput=()=>{drafts.set(key,values());sync();};
+    controls.onchange=controls.oninput;
+    async function save(decision) {
+      if(decision!=='rejected' && !text.value.trim()){text.focus();info.textContent='Укажите подпись.';return;}
+      card.inert=true;info.textContent='Сохранение…';
+      try {
+        if(saved) await review(row,decision,values());
+        else {
+          const result=await api(path+'/attach',{method:'POST',body:{...ref(row),choices:[choice(decision)]}});
+          if(result.items[0].duplicate){info.textContent='Этот кадр уже в карточке.';return;}
+          expanded.add(row.source_id);
+          await refresh(row.source_id);
+        }
+        drafts.delete(key);
+      } catch(error){info.textContent=errorText(error);}
+      finally{card.inert=false;}
+    }
+    controls.append(el('div',{class:'pm-photo-fields'},el('label',{},'Материал',kindInput),
+      el('label',{class:'check'},rights,'Права получены')),
+      el('label',{},'Подпись к изображению',text),buttons,info);
+    if(saved && !row.stale && ['diagram','crop','outline'].includes(row.kind)){
+      tools.append(button('Выделить контур',()=>outline(row),'pm-spec-link'));
+      if(row.kind!=='outline' && row.decision!=='reference'){
+        const details=el('details',{open:!!(row.location?.region && !row.location_saved)},
+          el('summary',{},'Поиск на схеме'),el('label',{},'Позиция для распознавания',callout));
+        if(row.callout) details.append(locate(row));
+        else details.append(el('small',{},'Укажите позицию и сохраните изображение, чтобы запустить распознавание.'));
+        tools.append(details);
+      }
+      controls.append(tools);
+    }
+    sync();
+    return card;
+  }
+
+  async function fetchPage(row,host,rows) {
     const key=[row.id,row.revision,row.current_revision].join('-');
+    host.classList.remove('selecting');
     host.textContent='Загружаем изображения со страницы…';
     let entry=pending.get(key);
     if(!entry || entry.until<Date.now()){
       entry={until:Date.now()+8*60*1000,request:api(path+'/discover',{method:'POST',body:ref(row)})};
       pending.set(key,entry);
     }
-    const again=button('Обновить со страницы',()=>{pending.delete(key);fetchPage(row,host);},'pm-spec-link');
+    const again=button('Повторить поиск на странице',()=>{pending.delete(key);fetchPage(row,host,rows);},'pm-spec-link');
     try{
       const {candidates}=await entry.request;
-      if(!candidates.length) throw Error('Сайт не отдал доступные изображения. Можно открыть страницу и загрузить файл вручную.');
-      const grid=el('div',{class:'pm-candidates'}),feedback=el('span',{role:'status'});
-      const inputs=[];
-      const add=button('Добавить выбранные',async()=>{
-        const choices=inputs.filter(v=>v.check.checked).map(v=>({token:v.token,kind:v.select.value}));
-        if(!choices.length)return;
-        host.inert=true;
-        try{
-          const result=await api(path+'/attach',{method:'POST',body:{...ref(row),choices}});
-          await refresh();status.textContent=message(result.items);
-        }catch(error){feedback.textContent=errorText(error);}
-        finally{host.inert=false;}
-      },'primary');
-      add.disabled=true;
-      for(const c of candidates){
-        const select=picker(c.kind),check=el('input',{type:'checkbox'});
-        inputs.push({select,check,token:c.token});
-        check.onchange=()=>{
-          const total=inputs.filter(i=>i.check.checked).length;
-          add.disabled=!total;add.textContent=total?'Добавить в карточку · '+total:'Добавить выбранные';
-        };
-        select.onchange=()=>{check.checked=true;check.onchange();};
-        grid.append(el('div',{},mediaPicture(path+'/candidates/'+c.token,kinds[c.kind]),
-          el('label',{class:'check'},manage?check:null,c.width+' × '+c.height),manage?select:null));
+      if(!host.isConnected)return;
+      const known=new Set(rows.map(r=>r.file_digest));
+      const remaining=candidates.filter(c=>!known.has(c.digest));
+      host.page.onEmpty(!candidates.length && !rows.some(r=>r.file_digest));
+      if(!remaining.length && candidates.length && row.file_digest) {
+        expanded.delete(row.source_id);
+        host.replaceChildren('Все доступные кадры добавлены. ',button('Ещё со страницы',()=>{pending.delete(key);showPage(row.source_id);},'pm-spec-link'));
+        return;
       }
-      host.replaceChildren(el('div',{class:'help'},'Со страницы источника · Сверьте артикул и вид каждого изображения.'),grid,
-        el('div',{class:'actions'},manage?add:null,again,feedback));
+      if(!remaining.length) {
+        host.replaceChildren(el('details',{class:'pm-empty'},el('summary',{},candidates.length?'Других изображений нет':'Не удалось получить изображения'),
+          el('div',{class:'help'},'Откройте сайт по ссылке выше. Если вы сохранили фото вручную, прикрепите его к карточке со ссылкой на эту страницу.'),
+          el('div',{class:'actions'},again,manage?button('Прикрепить фото с компьютера',()=>upload(row)):null)));
+        return;
+      }
+      const selection=manage && remaining.length>1?[]:null;
+      const grid=el('div',{class:'pm-photo-grid'},remaining.map(c=>tile(row,c,selection)));
+      host.replaceChildren(grid);
+      if(selection) {
+        const selected=()=>selection.filter(v=>v.check.checked);
+        const hint=el('span',{role:'status'});
+        async function apply(decision) {
+          const choices=selected().map(v=>v.choice(decision));
+          if(!choices.length || choices.some(c=>!c.review.caption.trim())){
+            hint.textContent='Выберите кадры и проверьте подписи.';return;
+          }
+          host.inert=true;
+          try {
+            await api(path+'/attach',{method:'POST',body:{...ref(row),choices}});
+            for(const v of selected())drafts.delete(v.key);
+            expanded.add(row.source_id);
+            await refresh(row.source_id);
+          }catch(error){hint.textContent=errorText(error);}
+          finally{host.inert=false;}
+        }
+        const batch=el('div',{class:'actions pm-batch-pictures'},button('Добавить выбранные',()=>apply('exact'),'primary'),
+          button('Как ориентир',()=>apply('reference')),hint);
+        const toggle=button('Выбрать несколько',()=>{
+          const active=host.classList.toggle('selecting');
+          toggle.textContent=active?'Отменить выбор':'Выбрать несколько';
+          if(!active) for(const v of selection)v.check.checked=false;
+          hint.textContent='Отметьте нужные кадры';
+        },'pm-spec-link');
+        for(const v of selection)v.check.onchange=()=>{hint.textContent='Выбрано · '+selected().length;};
+        host.prepend(el('div',{class:'actions'},toggle,batch));
+      }
+      host.append(again);
     }catch(error){
       pending.delete(key);
       host.replaceChildren(el('div',{class:'help'},errorText(error)),again);
     }
   }
-  // Opening a card with the media section closed must not contact external sites.
+  // A hidden tab must not contact remote pages.
   const queue=[];
   let running=0;
   function pump(){
     while(running<2 && queue.length){
-      const {row,host}=queue.shift();
-      if(!host.isConnected || !host.getClientRects().length) continue;
-      running++;fetchPage(row,host).finally(()=>{running--;pump();});
+      const {row,host,rows}=queue.shift();
+      if(!host.isConnected || !host.getClientRects().length)continue;
+      running++;fetchPage(row,host,rows).finally(()=>{running--;pump();});
     }
   }
   const observer=new IntersectionObserver(entries=>{
-    for(const e of entries) if(e.isIntersecting && e.target.getClientRects().length){
-      observer.unobserve(e.target);queue.push({row:e.target.material,host:e.target});
+    for(const e of entries) if(e.isIntersecting && e.target.getClientRects().length) {
+      observer.unobserve(e.target);
+      queue.push(e.target.page);
     }
     pump();
   });
-  function block(row){
-    const saved=!!row.file_digest,active=!row.stale && row.decision!=='rejected';
-    const box=el('div',{class:'pm-gallery'});
-    if(saved) {
-      box.append(mediaPicture(file(row),row.caption),el('small',{},row.width+' × '+row.height+' px'));
-      if(manage && active && ['diagram','crop','outline'].includes(row.kind))
-        box.append(button('Выделить контур',()=>outline(row),'pm-spec-link'));
-    }
-    if(saved && active && manage && ['diagram','crop'].includes(row.kind) && row.decision!=='reference') {
-      const loc=row.location,pending=row.location_status==='running';
-      const controls=el('div',{class:'pm-locate'});
-      const launch=button(pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
-        const choice=await researchOrder({title:'Найти деталь на схеме',vision:true,
-          detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number+' · Позиция '+row.callout,
-          approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.'});
-        if(choice) {
-          await actions.start('locate',choice,{diagram_id:row.id,input_revision:row.revision});
-          await refresh();
-        }
-      }),'pm-spec-link');
-      launch.disabled=pending;
-      if(!row.callout) controls.append(el('div',{class:'help'},'Для распознавания укажите позицию в форме схемы и сохраните её.'));
-      else {
-        if(row.location_error) controls.append(el('div',{class:'pv-warning'},row.location_error));
-        if(loc?.region && !row.location_saved) {
-          controls.append(button('Проверить выделение · '+row.callout,()=>outline(row,true),'primary'),
-            button('Отклонить выделение',e=>catalogSubmit(e.currentTarget,async()=>{
-              await api('/api/research/parts/'+part.id+'/'+row.location_id+'/dismiss',{method:'POST',body:{}});
-              await refresh();
-            })));
-        } else if(loc && !loc.region) controls.append(el('div',{class:'help'},'Позиция не определена надёжно. '+loc.reason));
-        controls.append(launch);
-      }
-      box.append(controls);
-    }
-    if(row.url && active) {
-      const host=el('div',{class:'pm-page-images'});
-      if(!saved) {
-        const key=JSON.stringify([row.url,row.image_url]);
-        if(!pages.has(key)){
-          pages.add(key);host.material=row;observer.observe(host);
-        }
-        host.append(button('Показать со страницы',()=>{observer.unobserve(host);fetchPage(row,host);},'pm-spec-link'));
-      } else {
-        host.append(button('Ещё со страницы',()=>fetchPage(row,host),'pm-spec-link'));
-      }
-      box.append(host);
-      if(manage && !saved) box.append(button('Загрузить файл для этого источника',()=>upload(row),'pm-spec-link'));
-    }
+  function showPage(id) {
+    const page=pages.get(id);
+    if(!page)return;
+    const {host,row,rows}=page;
+    expanded.add(id);observer.unobserve(host);
+    host.closest('.pm-source').scrollIntoView({block:'nearest'});
+    fetchPage(row,host,rows);
+  }
+  function group(rows,onEmpty) {
+    const saved=rows.filter(r=>r.file_digest);
+    const box=el('div',{class:'pm-photo-group'});
+    if(saved.length)box.append(el('div',{class:'pm-photo-grid'},saved.map(r=>tile(r))));
+    const row=rows.find(r=>!r.file_digest && !r.stale)||rows.find(r=>!r.stale);
+    if(!row?.url || row.source_hidden)return box;
+    const host=el('div',{class:'pm-page-images'});
+    host.page={row,rows,host,onEmpty};
+    pages.set(row.source_id,host.page);
+    if(!row.file_digest || expanded.has(row.source_id)) {
+      host.textContent='Изображения со страницы';
+      observer.observe(host);
+    } else host.append(button('Ещё со страницы',()=>showPage(row.source_id),'pm-spec-link'));
+    box.append(host);
     return box;
   }
-  return {block,upload,reset:()=>{observer.disconnect();pages.clear();queue.length=0;},file};
+  return {group,showPage,removed,upload,modal,reset:()=>{observer.disconnect();pages.clear();queue.length=0;}};
 }

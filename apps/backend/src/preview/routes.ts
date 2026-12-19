@@ -78,8 +78,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
   const conflicts=[...values].filter(([,set])=>set.size>1).map(([name])=>name);
   const media=(await c.query(`SELECT id,kind,caption,image_url,file_digest,callout,view,stale,is_main,width,height,
     derived_from,parent_callout,region,decision='pending' AS pending,
-    decision='exact' AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
-    decision='exact' AND rights<>'allowed' AS restricted
+    decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
+    decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
   const cars=(await c.query(`SELECT make,model,generation,modification,market,year_from,year_to,details,note,
     verdict,stale,conflict,decision='pending' AS pending FROM fitment.checked_claims
@@ -114,9 +114,9 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
       .map(({name,value,unit,state})=>({name,value,unit,state})),
     media:allowed.map(r=>({
-      kind:r.kind,caption:r.caption,view:r.view,callout:r.callout,main:r===main,
+      kind:r.kind,caption:r.caption,reference:r.reference,view:r.view,callout:r.reference?'':r.callout,main:r===main,
       image_url:r.file_digest?'/api/media/parts/'+id+'/files/'+r.id:r.image_url,local:!!r.file_digest,
-      regions:allowed.filter(child=>child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
+      regions:r.reference?[]:allowed.filter(child=>!child.reference && child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
         .map(child=>child.region),
     })),
     fitment:cars.filter(current).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note})=>

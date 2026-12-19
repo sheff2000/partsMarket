@@ -34,7 +34,7 @@ function galleryOrder(part,data,refresh) {
       const cover=r.id===main;
       const tile=el('div',{class:'gallery-tile'+(cover?' main':''),draggable:canEdit},
         mediaPicture('/api/media/parts/'+part.id+'/files/'+r.id,r.caption),
-        el('div',{class:'gallery-number'},String(i+1),r.eligible?' · В предпросмотре':' · Скрыто'));
+        el('div',{class:'gallery-number'},String(i+1),r.decision==='reference'?' · Ориентир':'',r.eligible?' · В предпросмотре':' · Скрыто'));
       if(canEdit){
         const pick=button(cover?'★ Главное':'☆ Главным',()=>save(rows.slice(),cover?null:r.id,i),
           (cover?'Снять выбор главного изображения':'Сделать главным')+' · '+r.caption);
@@ -78,12 +78,12 @@ function buyerGallery(files,label,uk) {
       };
       legend.append(' ',show);
     }
-    stage.replaceChildren(display,legend);
+    stage.replaceChildren(current.reference?el('div',{class:'pv-reference'},uk?'Орієнтовне зображення':'Ориентировочное изображение'):document.createTextNode(''),display,legend);
     [...strip.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
   };
   if(files.length>1) files.forEach((f,i)=>{
     strip.append(el('button',{type:'button',onClick:()=>select(i),title:label(f)},
-      el('img',{src:f.image_url+'?size=thumb',alt:label(f),loading:'lazy'})));
+      el('img',{src:f.image_url+'?size=thumb',alt:label(f),loading:'lazy'}),f.reference?el('small',{},uk?'Орієнтир':'Ориентир'):null));
   });
   gallery.append(stage,strip);select(Math.max(files.findIndex(f=>f.main),0));
   return gallery;

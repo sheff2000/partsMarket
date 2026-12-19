@@ -152,12 +152,12 @@ function specificationTable(result,apply) {
       ]))));
 }
 
-async function researchPanel(part,actions) {
+async function researchPanel(part,actions,media) {
   const path='/api/research/parts/'+part.id;
-  const specs=specificationBlock(part,actions), media=mediaBlock(part,actions), fitment=fitmentBlock(part,actions);
+  const specs=specificationBlock(part,actions), fitment=fitmentBlock(part,actions);
   const relations=relationBlock(part,actions);
   const host=el('div'), historyHost=el('div');
-  const panel=el('div',{class:'research-panel'},host,specs.panel,media.panel,fitment.panel,relations.panel,historyHost);
+  const panel=el('div',{class:'research-panel'},host,specs.panel,fitment.panel,relations.panel,historyHost);
   const manage=has('catalog.manage');
   const labels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
   const button=(text,onClick)=>el('button',{type:'button',onClick},text);
@@ -250,6 +250,8 @@ async function researchPanel(part,actions) {
     if (manage) relations.launch.replaceChildren(launch('relations'));
     if (manage) fitment.launch.replaceChildren(launch('fitment'));
     if (manage) media.launch.replaceChildren(launch('media'));
+    media.progress.textContent=running.some(r=>r.block==='media')?'Идёт поиск изображений…':
+      latest?.block==='media' && latest.error?latest.error:'';
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
     if (showSpecs) {

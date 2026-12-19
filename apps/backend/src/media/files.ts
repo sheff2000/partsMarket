@@ -14,15 +14,34 @@ const target={item:uuid,revision};
 const upload=z.strictObject({...basis,caption:z.string().trim().min(1).max(400).refine(v=>!v.includes('\0')),
   kind:mediaKind,item:uuid.optional(),revision:revision.optional()});
 const search=z.strictObject({...basis,...target});
-const attach=search.extend({choices:z.array(z.strictObject({token:uuid,kind:mediaKind})).min(1).max(8)});
+const approval=z.strictObject({caption:upload.shape.caption,decision:z.enum(['exact','reference']),permitted:z.boolean()});
+const review=search.extend({kind:mediaKind,source_revision:revision.nullable(),...approval.shape,
+  decision:z.enum(['exact','reference','rejected','pending']),callout:z.string().trim().max(60).optional()});
+const attach=search.extend({choices:z.array(z.strictObject({token:uuid,kind:mediaKind,review:approval.optional()})).min(1).max(8)});
 const point=z.int().min(0).max(4096);
 const crop=search.extend({recognition_run:uuid.optional(),region:z.strictObject({left:point,top:point,width:point.min(8),height:point.min(8)})});
 type Cached=Picture & {url:string;session:string;part:string;item:string;revision:string;expires:number};
 type Key=Awaited<ReturnType<typeof lockEvidence>>;
 type Row=pg.QueryResultRow;
 
+// Editing a picture never confirms a position, even if the search supplied all the diagram fields.
+async function decide(c:pg.PoolClient,actor:string,row:Row,key:Key,
+  d:Pick<z.infer<typeof review>,'kind'|'decision'|'caption'|'permitted'|'callout'>) {
+  const diagram=['diagram','crop'].includes(d.kind);
+  const callout=diagram?d.callout??row.callout:'';
+  const position=diagram && d.decision==='exact' && row.callout===callout ? row.position_id : null;
+  const rights=d.permitted?'allowed':row.rights==='denied'?'denied':'unknown';
+  const note=rights===row.rights?row.rights_note:d.permitted?'Редактор подтвердил права на показ изображения.':'';
+  return (await c.query(`UPDATE media.items SET kind=$2,caption=$3,decision=$4,rights=$5,rights_note=$6,
+    updated_by=$7,updated_at=clock_timestamp(),revision=revision+1,position_id=$8,callout=$9,
+    group_name=CASE WHEN $10 THEN group_name ELSE '' END,title=CASE WHEN $10 THEN title ELSE '' END,
+    code=CASE WHEN $10 THEN code ELSE '' END,source_revision=$11,local_brand=$12,local_number=$13
+    WHERE id=$1 RETURNING id,revision`,[row.id,d.kind,d.caption,d.decision,rights,note,actor,position,callout,diagram,
+      row.current_revision,row.source_id?null:key.brand_name,row.source_id?null:key.number])).rows[0];
+}
+
 async function store(c:pg.PoolClient,id:string,key:Key,actor:string,p:Picture,kind:string,caption:string,
-  source?:Row,url='',region?:z.infer<typeof crop>['region']) {
+  source?:Row,url='',region?:z.infer<typeof crop>['region'],reviewed=false) {
   const diagram=['diagram','crop'].includes(kind);
   const callout=diagram?source?.callout||'':'';
   const exists=(await c.query(`SELECT id,revision FROM media.items WHERE part_id=$1 AND file_digest=$2 AND kind=$3
@@ -32,7 +51,7 @@ async function store(c:pg.PoolClient,id:string,key:Key,actor:string,p:Picture,ki
   await c.query(`INSERT INTO media.files(digest,image,thumbnail,width,height) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT DO NOTHING`,[p.digest,p.image,p.thumbnail,p.width,p.height]);
   // A file can complete an undecided suggestion. Never replace an editor's decision or rights.
-  if(source && !region && !source.file_digest && source.kind===kind && source.decision==='pending' &&
+  if(source && !region && !source.file_digest && (reviewed || source.kind===kind) && source.decision==='pending' &&
      source.rights==='unknown' && !source.rights_note && (!source.image_url || source.image_url===url)) {
     const linked=await c.query(`UPDATE media.items SET file_digest=$2,image_url=$3,updated_by=$4,
       updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1 AND file_digest IS NULL RETURNING id,revision`,
@@ -74,6 +93,27 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
       return fn(c,req,res,a);
     });
   }
+  write('/review',async(c,req,_res,a)=>{
+    const id=uuid.parse(req.params.id),d=review.parse(req.body),key=await lockEvidence(fail,c,id,d);
+    const row=(await c.query('SELECT * FROM media.checked_items WHERE part_id=$1 AND id=$2',[id,d.item])).rows[0];
+    if(!row || !row.file_digest) fail(404,'Изображение не найдено.');
+    if(row.revision!==d.revision || row.current_revision!==d.source_revision)
+      fail(409,'Данные изменились. Обновите изображения.');
+    if((row.decision==='rejected')!==(d.decision==='pending')) fail(409,'Обновите список изображений.');
+    let saved;
+    if(d.decision==='rejected' || d.decision==='pending') {
+      saved=(await c.query(`UPDATE media.items SET decision=$2,position_id=NULL,revision=revision+1,
+        updated_by=$3,updated_at=clock_timestamp() WHERE id=$1 RETURNING id,revision`,[row.id,d.decision,a.id])).rows[0];
+    } else {
+      if(row.source_id && !(await c.query(`SELECT FROM evidence.part_sources WHERE id=$1 AND decision<>'rejected'
+        AND brand_id=$2 AND catalog.strict_key(brand_name)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)`,
+        [row.source_id,key.brand_id,key.brand_name,key.number])).rowCount) fail(409,'Сверьте источник в разделе описания.');
+      saved=await decide(c,a.id,row,key,d);
+    }
+    await audit(c,a,'media.file.reviewed','media.items',row.id,'success',{part_id:id,decision:d.decision,
+      before:JSON.stringify(row),after:JSON.stringify(saved)});
+    return saved;
+  });
   route('get',path+'/files/:item','catalog.read',async(c,req,res)=>{
     const {size}=z.strictObject({size:z.enum(['thumb','full']).default('full')}).parse(req.query);
     const row=(await c.query(`SELECT ${size==='thumb'?'f.thumbnail':'f.image'} AS bytes FROM media.items i
@@ -99,6 +139,8 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
     if(key.brand_revision!==d.brand_revision || key.part_revision!==d.part_revision) fail(409,'Карточка изменилась.');
     const row=await source(c,id,d.item,d.revision);
     if(!row.url) fail(400,'Нет страницы источника.');
+    if((await c.query('SELECT FROM media.source_visibility WHERE source_id=$1 AND hidden',[row.source_id])).rowCount)
+      fail(409,'Источник отклонён.');
     return async()=>{
       if(active>=4) fail(429,'Уже загружаются другие страницы. Повторите чуть позже.');
       active++;
@@ -109,7 +151,7 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
           cache.set(token,{...p,session:a.sessionId,part:id,item:row.id,revision:row.revision,expires:Date.now()+10*60_000});
           const kind=/\/diagram[s]?\//i.test(p.url)?'diagram':/\/part-picture\//i.test(p.url)?'outline':
             /\/actual-picture\//i.test(p.url)?'photo':row.kind;
-          return {token,width:p.width,height:p.height,kind,url:p.url};
+          return {token,width:p.width,height:p.height,kind,url:p.url,digest:p.digest};
         });
         trim();
         return {candidates:candidates.filter(v=>cache.has(v.token))};
@@ -127,6 +169,8 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
   write('/attach',async(c,req,_res,a)=>{
     const id=uuid.parse(req.params.id),d=attach.parse(req.body),key=await lockEvidence(fail,c,id,d);
     const row=await source(c,id,d.item,d.revision);
+    if((await c.query('SELECT FROM media.source_visibility WHERE source_id=$1 AND hidden',[row.source_id])).rowCount)
+      fail(409,'Источник отклонён.');
     trim();
     const items=[];
     for(const choice of d.choices){
@@ -134,9 +178,14 @@ export function registerFiles(route:Route,fail:Fail,audit:Audit,load:Load=loadPu
       if(!p || p.part!==id || p.item!==row.id || p.session!==a.sessionId || p.revision!==row.revision)
         fail(409,'Подборка устарела. Загрузите изображения со страницы заново.');
       const caption=choice.kind===row.kind?row.caption:[key.brand_name,key.number].join(' ').slice(0,400);
-      const saved=await store(c,id,key,a.id,p,choice.kind,caption,row,p.url);
+      const saved=await store(c,id,key,a.id,p,choice.kind,caption,row,p.url,undefined,!!choice.review);
+      if(choice.review && !saved.duplicate) {
+        const item=(await c.query('SELECT * FROM media.checked_items WHERE id=$1',[saved.id])).rows[0];
+        const edited=await decide(c,a.id,item,key,{...choice.review,kind:choice.kind});
+        saved.revision=edited.revision;
+      }
       if(!saved.duplicate) await audit(c,a,'media.file.imported','media.items',saved.id,'success',
-        {part_id:id,source_id:row.source_id,digest:p.digest,url:p.url});
+        {part_id:id,source_id:row.source_id,digest:p.digest,url:p.url,review:JSON.stringify(choice.review??null)});
       items.push(saved);
     }
     return {items};

@@ -368,27 +368,30 @@ async function catalogPartPage(id, language) {
   const [content, taxonomy, base] = await Promise.all([partContentBlock(part, actions, language), taxonomyPartBlock(part, actions),
     has('catalog.manage') ? catalogPartEditor(part) : section('Номера запчасти', table(['Номер', 'Роль'], part.numbers.map(n =>
       [n.number, n.is_primary ? 'Основной' : 'Вариант записи'])))]);
-  const panels = { content, taxonomy, base };
-  const labels = { content: 'Описание и источники', taxonomy:'Классификация',base:'Данные запчасти',offers:'Предложения' };
+  const media=mediaBlock(part,actions);
+  const panels = { content, taxonomy, media:media.panel, base };
+  const labels = { content: 'Описание и источники', taxonomy:'Классификация',media:'Фото и схемы',base:'Данные запчасти',offers:'Предложения' };
   if (has('suppliers.read')) panels.offers = el('div', {},linkOverview,await catalogSupplierRows(part.id,linkOverview));
   const tabs = el('div',{ class:'pm-views pm-tabs' });
   actions.show = name => {
     const firstOpen=name==='taxonomy' && panels.taxonomy.hidden;
     for (const [key,panel] of Object.entries(panels)) panel.hidden = key !== name;
-    for (const tab of tabs.children) tab.classList.toggle('chosen',tab.value===name);
+    for (const tab of tabs.children) {
+      tab.classList.toggle('chosen',tab.value===name);
+      tab.setAttribute('aria-pressed',String(tab.value===name));
+    }
     if (firstOpen && actions.taxDraft && !taxonomy.querySelector('.tax-editor') && actions.classification)
       actions.classification(actions.taxDraft,true);
   };
   for (const key of Object.keys(panels)) tabs.append(el('button',{ type:'button',value:key,onClick:()=>actions.show(key) },labels[key]));
-  const ai = await researchPanel(part,actions);
+  const ai = await researchPanel(part,actions,media);
   area.append(ai,tabs,...Object.values(panels));
-  actions.show('content');
-  if (block==='classification') actions.show('taxonomy');
+  actions.show(block==='classification'?'taxonomy':block==='media'?'media':'content');
   const preview=partPreview(id,area,actions,panels);
   crumbs.append(preview.launch);
   if(block) requestAnimationFrame(()=>{
     if(!area.isConnected) return;
-    const target=block==='classification'?taxonomy:block==='text'?content:area.querySelector('.pm-spec-panel[open]');
+    const target=block==='media'?tabs:block==='classification'?taxonomy:block==='text'?content:area.querySelector('.pm-spec-panel[open]');
     target?.scrollIntoView({block:'start'});
   });
   return el('div',{},crumbs,area,preview.host);
