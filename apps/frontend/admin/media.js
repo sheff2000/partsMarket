@@ -30,8 +30,8 @@ function mediaBlock(part,actions) {
     }
     const pending=visible.filter(i=>i.stale || i.decision==='pending' || (i.location?.region && !i.location_saved)).length;
     count.textContent=pending?'На проверке · '+pending:'';
-    files.reset();
-    const gallery=galleryOrder(part,data,refresh);
+    files.reset(removed);
+    const gallery=galleryOrder(part,data,refresh,files.removeButton);
     const nodes=[gallery];
     const unavailable=el('details',{class:'pm-unavailable',hidden:true,open:!!list.querySelector('.pm-unavailable[open]')},el('summary'));
     function sortEmpty(article,empty) {
@@ -78,7 +78,7 @@ function mediaBlock(part,actions) {
     nodes.push(unavailable);
     if(hidden.size || removed.length) {
       const archive=el('details',{class:'pm-archive',open:!!list.querySelector('.pm-archive[open]')},
-        el('summary',{},'Отклонённые источники и убранные изображения · ',hidden.size+removed.length));
+        el('summary',{},'Отклонённые источники и удалённые изображения · ',hidden.size+removed.length));
       for(const row of hidden.values()) {
         const line=el('div',{class:'pm-source-head'},origin(row));
         if(manage)line.append(button('Вернуть источник',()=>visibility(row,false,line)));

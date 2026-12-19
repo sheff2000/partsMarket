@@ -1,6 +1,6 @@
 'use strict';
 
-function galleryOrder(part,data,refresh) {
+function galleryOrder(part,data,refresh,removeButton) {
   const rows=data.items.filter(r=>r.file_digest && r.decision!=='rejected').sort((a,b)=>a.display_index-b.display_index);
   const box=el('div',{class:'gallery-order'});
   if(!rows.length) return box;
@@ -19,7 +19,7 @@ function galleryOrder(part,data,refresh) {
       rows.forEach((r,i)=>{r.is_main=r.id===cover;r.display_index=i+1;});
       info.textContent='Сохранено';render();
       grid.inert=false;
-      grid.children[focus]?.querySelector('button')?.focus({preventScroll:true});
+      grid.children[focus]?.querySelector('.gallery-buttons button')?.focus({preventScroll:true});
       if(!grid.isConnected) await refresh();
     }catch(error){
       info.replaceChildren(errorText(error),' ',button('Обновить',refresh,'Обновить порядок'));
@@ -34,7 +34,10 @@ function galleryOrder(part,data,refresh) {
       const cover=r.id===main;
       const tile=el('div',{class:'gallery-tile'+(cover?' main':''),draggable:canEdit},
         mediaPicture('/api/media/parts/'+part.id+'/files/'+r.id,r.caption),
-        el('div',{class:'gallery-number'},String(i+1),r.decision==='reference'?' · Ориентир':'',r.eligible?' · В предпросмотре':' · Скрыто'));
+        el('div',{class:'gallery-number'},
+          el('span',{},String(i+1),r.decision==='reference'?' · Ориентир':''),
+          el('span',{class:'gallery-visibility'},r.eligible?'В предпросмотре':'Скрыто'),
+          canEdit?removeButton(r):null));
       if(canEdit){
         const pick=button(cover?'★ Главное':'☆ Главным',()=>save(rows.slice(),cover?null:r.id,i),
           (cover?'Снять выбор главного изображения':'Сделать главным')+' · '+r.caption);

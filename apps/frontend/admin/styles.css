@@ -424,7 +424,14 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .gallery-tile.main{background:#e5f4ed;border-color:#14644b}
 .gallery-tile.destination{outline:3px dashed #14644b;outline-offset:1px}
 .gallery-tile .pm-picture{height:116px}
-.gallery-number{font-size:12px;margin:6px 0;color:#455d6e}
+.gallery-number{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:4px;font-size:12px;margin:4px 0;color:#455d6e}
+.gallery-visibility{grid-column:1;overflow-wrap:anywhere}
+.gallery-number .pm-delete{grid-column:2;grid-row:1/3}
+@container(max-width:370px){.gallery-number .pm-delete{grid-row:1}.gallery-visibility{grid-column:1/-1}}
+.pm-media .pm-delete{min-height:32px;padding:4px;flex:none}
+.pm-media .pm-delete:focus-visible,.pm-media .pm-picture:focus-visible,.pm-archive summary:focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.pm-delete-error{grid-column:1/-1;overflow-wrap:anywhere;font-size:13px}
+@media(pointer:coarse){.pm-media .pm-delete{min-height:44px}}
 .gallery-buttons,.pm-locate{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .gallery-buttons button{font-size:13px;padding:5px}
 .gallery-buttons button:first-child{flex:1;white-space:nowrap}

@@ -134,11 +134,35 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     dlg.append(info,canvas,save);dlg.showModal();
   }
 
-  async function review(row,decision,values) {
+  async function review(row,decision,values,anchor=row.source_id||row.id) {
     await api(path+'/review',{method:'POST',body:{...ref(row),source_revision:row.current_revision,
       kind:row.kind,caption:row.caption,permitted:row.rights==='allowed',...values,decision}});
-    await refresh(row.source_id||row.id);
+    await refresh(anchor);
     if(row.position_id) await actions.refreshFitment();
+  }
+  function removeButton(row) {
+    const remove=button('Удалить',async()=>{
+      const warning=row.position_id?'\nСвязь с позицией на схеме будет снята.':'';
+      if(!confirm('Удалить «'+row.caption+'» из карточки запчасти?'+warning+'\nИзображение можно вернуть на проверку.'))return;
+      const panel=remove.closest('.pm-media'),tile=remove.closest('.gallery-tile');
+      const index=[...panel.querySelectorAll('.gallery-tile')].indexOf(tile);
+      const container=tile||remove.closest('.pm-photo');
+      container.querySelector('.pm-delete-error')?.remove();
+      remove.disabled=true;remove.textContent='Удаление…';
+      try {
+        await review(row,'rejected',{},tile?null:row.source_id||row.id);
+        drafts.delete(row.id+'-'+row.revision);
+        if(!panel.isConnected)return;
+        const pictures=panel.querySelectorAll('.gallery-tile .pm-picture');
+        const target=tile?pictures[Math.min(index,pictures.length-1)]:panel.querySelector('[data-group="'+row.source_id+'"] a');
+        (target||panel.querySelector('.pm-archive summary'))?.focus();
+      }catch(error){
+        container.append(el('div',{class:'pm-delete-error pv-warning',role:'alert'},errorText(error)));
+        remove.disabled=false;remove.textContent='Удалить';remove.focus();
+      }
+    },'pm-spec-link danger pm-delete');
+    remove.setAttribute('aria-label','Удалить из карточки · '+row.caption);
+    return remove;
   }
   function removed(row) {
     const box=el('div',{class:'pm-removed'},mediaPicture(file(row),row.caption),el('span',{},row.caption));
@@ -201,8 +225,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     const tools=el('div',{class:'pm-photo-tools'});
     const exact=button('Добавить',()=>save('exact'),'primary');
     const reference=button('Как ориентир',()=>save('reference'));
-    const buttons=el('div',{class:'actions'},exact,reference,saved?
-      button('Убрать из карточки',()=>save('rejected'),'pm-spec-link danger'):null);
+    const buttons=el('div',{class:'actions'},exact,reference,saved?removeButton(row):null);
     const values=()=>({caption:text.value,kind:kindInput.value,permitted:rights.checked,callout:callout.value});
     const choice=decision=>({token:candidate.token,kind:kindInput.value,review:{decision,caption:text.value,permitted:rights.checked}});
     if(selection) {
@@ -229,7 +252,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     controls.oninput=()=>{drafts.set(key,values());sync();};
     controls.onchange=controls.oninput;
     async function save(decision) {
-      if(decision!=='rejected' && !text.value.trim()){text.focus();info.textContent='Укажите подпись.';return;}
+      if(!text.value.trim()){text.focus();info.textContent='Укажите подпись.';return;}
       card.inert=true;info.textContent='Сохранение…';
       try {
         if(saved) await review(row,decision,values());
@@ -275,11 +298,11 @@ function mediaFiles(part,kinds,refresh,status,actions) {
       const {candidates}=await entry.request;
       if(!host.isConnected)return;
       const known=new Set(rows.map(r=>r.file_digest));
-      const remaining=candidates.filter(c=>!known.has(c.digest));
+      const remaining=candidates.filter(c=>!known.has(c.digest) && !excluded.has(row.source_id+':'+c.digest));
       host.page.onEmpty(!candidates.length && !rows.some(r=>r.file_digest));
       if(!remaining.length && candidates.length && row.file_digest) {
         expanded.delete(row.source_id);
-        host.replaceChildren('Все доступные кадры добавлены. ',button('Ещё со страницы',()=>{pending.delete(key);showPage(row.source_id);},'pm-spec-link'));
+        host.replaceChildren('Других доступных кадров нет. ',button('Ещё со страницы',()=>{pending.delete(key);showPage(row.source_id);},'pm-spec-link'));
         return;
       }
       if(!remaining.length) {
@@ -366,5 +389,11 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     box.append(host);
     return box;
   }
-  return {group,showPage,removed,upload,modal,reset:()=>{observer.disconnect();pages.clear();queue.length=0;}};
+  const excluded=new Set();
+  function reset(removedRows) {
+    observer.disconnect();pages.clear();queue.length=0;
+    excluded.clear();
+    for(const row of removedRows)excluded.add(row.source_id+':'+row.file_digest);
+  }
+  return {group,showPage,removed,removeButton,upload,modal,reset};
 }
