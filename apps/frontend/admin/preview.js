@@ -35,18 +35,7 @@ function buyerCard(card,edition) {
 
   section('Характеристики',card.specifications.map(s=>el('div',{class:'pv-param'},
     el('span',{},s.name),el('strong',{},s.state==='absent'?t('Отсутствует','Відсутнє'):[s.value,s.unit].filter(Boolean).join(' ')))));
-  const range=(a,b)=>a && a===b?a:a || b?(a||'?')+' – '+(b||'?'):'';
-  const fields={engine:t('Двигатель','Двигун'),body:'Кузов',trim:t('Комплектация','Комплектація'),
-    transmission:'Коробка передач',drive:t('Привод','Привід'),equipment:t('Оснащение','Оснащення')};
-  section(t('Применяемость','Застосовність'),card.fitment.map(v=>{
-    const years=range(v.year_from,v.year_to),dates=range(v.details.production_from,v.details.production_to);
-    return el('div',{class:'pv-line'},
-      el('strong',{},vehicleLabel(v)),el('span',{class:'pv-verdict '+v.verdict},
-        v.verdict==='fits'?t('Подходит','Підходить'):t('Не подходит','Не підходить')),
-      el('div',{},join([years && t('Модельные годы ','Модельні роки ')+years,dates && t('Выпуск ','Випуск ')+dates,v.market])),
-      el('div',{},join(Object.entries(fields).map(([k,label])=>v.details[k] && label+' — '+v.details[k]))),
-      v.note?el('div',{},v.note):null);
-  }));
+  if(card.fitment.length) section(t('Применяемость','Застосовність'),[fitmentTables(card.fitment,language)]);
   if(card.fitment.length) box.append(el('p',{class:'help'},t('Перед заказом сверьте исполнение и комплектацию автомобиля.',
     'Перед замовленням звірте виконання та комплектацію автомобіля.')));
   const rolesUk={alternative:'Можливий аналог',pair:'Парна деталь',hardware:'Кріплення',required_with:'Потрібно для монтажу',

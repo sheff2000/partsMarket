@@ -188,8 +188,7 @@ async function researchPanel(part,actions,media) {
       for (const r of result.relations) info.append(el('p',{},sourceLink({url:r.source_url,source_name:r.brand+' '+r.number}),
         ' · ',[relationLabels[r.kind],r.name,r.conditions,r.reason].filter(Boolean).join(' · ')));
     } else if (run.block==='fitment') {
-      for (const car of result.vehicles) info.append(el('p',{},sourceLink({url:car.source_url,source_name:vehicleLabel(car)}),
-        ' · ',[verdictLabel[car.verdict],car.year_from,car.year_to,car.market,car.note].filter(Boolean).join(' · ')));
+      info.append(fitmentTables(result.vehicles.map(car=>({...car,details:car})),'ru'));
     } else if (run.block==='media') {
       for (const item of result.materials) info.append(el('p',{},sourceLink({url:item.source_url,source_name:item.caption}),
         ' ',[item.title,item.code,item.configuration,item.callout && '№ '+item.callout,item.note].filter(Boolean).join(' · ')));
