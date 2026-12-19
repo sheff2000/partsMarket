@@ -63,6 +63,19 @@ export function matchDraft(dict:Dictionary,result:{part_type:string;category_pat
   return {...result,changes,anchors,type_anchor:type ? {id:type.id,name:type.name} : null};
 }
 
+// Only complete, still-current paths may guide a search before classification is saved.
+// A match to a parent (e.g. "Кузов") is insufficient for a new suggested subcategory.
+export async function specificationHints(db:pg.Pool,partId:string) {
+  const draft=(await db.query(`SELECT r.result FROM taxonomy.pending p
+    JOIN enrichment.runs r ON r.id=p.run_id WHERE p.part_id=$1`,[partId])).rows[0]?.result;
+  if(!draft?.anchors) return;
+  const dict=await dictionary(db);
+  const type=dict.types.find(t=>t.id===draft.type_anchor?.id && t.name===draft.part_type);
+  const categories=dict.nodes.filter(n=>draft.anchors.some((a:Node|null,i:number)=>
+    a?.id===n.id && a.revision===n.revision && pathKey(n.names)===pathKey(draft.category_paths[i]))).map(n=>n.id);
+  return {type:type?.id,categories};
+}
+
 type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
 type Attribute={parameter:string;value:string;unit:string;source_urls:string[]};
 export async function draftValues(db:pg.PoolClient,run:Run,attributes:Attribute[]) {

@@ -574,3 +574,31 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .pv-line>a{font-weight:600;overflow-wrap:anywhere}
 .pm-rel-error{color:#94271d;font-size:14px}
 .pm-relations [aria-invalid=true]{border-color:#94271d}
+
+/* Identity and specification review share the fitment table's narrow layout. */
+.pm-specifications :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.spec-grid thead th:nth-child(2){width:29%}
+.spec-grid thead th:nth-child(4),.spec-grid thead th:nth-child(5){width:145px}
+.spec-grid .spec-section{color:#126348;background:#fff;font-size:15px;padding-top:15px}
+.spec-grid .fit-row td:first-child{font-weight:600}
+.spec-grid summary{font-weight:500}
+.spec-grid .fit-choice{display:flex;align-items:start;gap:3px 10px;flex-wrap:wrap}
+.spec-grid .fit-choice .fit-edit{min-height:28px}
+.spec-grid details+details{margin-top:4px}
+.spec-grid .pm-state.stale{background:#fbe9e5;color:#94271d}
+.pm-specifications .pm-spec-editor form{margin:0;padding:0;border:none;background:white}
+.pm-specifications .pm-spec-editor h3{margin:0 0 16px}
+.pm-specifications .pm-spec-editor h3 small{color:#526775;font-weight:400}
+.pm-spec-editor .fit-fields .field{margin-bottom:10px}
+.pm-spec-editor .fit-fields .fields{margin:10px 0 0}
+.pm-spec-editor .fit-fields fieldset{margin:8px 0}
+.pm-spec-editor .fit-fields legend{font-size:14px;font-weight:600}
+@container fit (max-width:830px){
+  .spec-grid thead th:nth-child(4),.spec-grid thead th:nth-child(5){width:122px}
+}
+@container fit (max-width:685px){
+  .spec-grid .spec-section{display:block;border:none;padding-inline:0}
+  .spec-grid .fit-row td:first-child{display:block;font-size:15px;color:#1d2c3b}
+  .spec-grid .fit-row td:first-child::before{display:none}
+  .spec-grid .fit-choice{align-items:center}
+}

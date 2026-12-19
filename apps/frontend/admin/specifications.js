@@ -5,43 +5,176 @@ function specificationBlock(part,actions) {
   const endpoint = '/api/specifications/parts/'+part.id;
   const manage = has('catalog.manage');
   const count = el('span'), researchState = el('span'), launch = el('span'), proposals = el('div');
-  const saved = el('div'), editor = el('div',{class:'pm-spec-editor'});
-  const status = el('div',{class:'pm-feedback',role:'status'});
-  const button = (label,click,cls='') => el('button',{type:'button',class:cls,onClick:click},label);
-  const normalize = v => v.trim().replace(/\s+/g,' ').toLowerCase();
-  const label = p => p.name+(p.unit?' · '+p.unit:'');
-  const display = (row,p) => row.state==='absent'?'Отсутствует':row.state==='na'?'Не применимо':[row.value,p.unit].filter(Boolean).join(' ');
-  const panel = el('details',{class:'pm-spec-panel pm-specifications',open:catalogLocation().params.get('block')==='specifications'},
-    el('summary',{},'Характеристики',count,researchState),
+  const saved=el('div',{class:'fit-tables'}), editor=el('dialog',{class:'pm-spec-editor fit-editor','aria-labelledby':'spec-title'});
+  const status=el('div',{class:'pm-feedback',role:'status'});
+  const button=(label,click,cls='')=>el('button',{type:'button',class:cls,onClick:click},label);
+  const normalize=v=>v.trim().replace(/\s+/g,' ').toLowerCase();
+  const label=p=>p.name+(p.unit?' · '+p.unit:'');
+  const display=(row,p)=>row.state==='absent'?'Отсутствует':row.state==='na'?'Не применимо':[row.value,p.unit].filter(Boolean).join(' ');
+  const panel=el('details',{class:'pm-spec-panel pm-specifications',open:catalogLocation().params.get('block')==='specifications'},
+    el('summary',{},'Идентификация и характеристики',count,researchState),
     el('div',{class:'actions'},launch,manage?button('+ Параметр',()=>edit()):null),status,editor,saved,proposals);
-  let data, version=0;
-  const current = id => data.values.find(v=>v.parameter_id===id);
+  let data, version=0, search, deferred=false, showMissing=false;
+  const current=id=>data.values.find(v=>v.parameter_id===id);
+  const sourceFor=ref=>data.sources.find(s=>s.id===ref.id);
+  function evidence(links) {
+    if(!links.length) return '—';
+    const sites=new Set(links.map(s=>new URL(s.url).hostname.replace(/^www\./,'')));
+    const item=s=>el('details',{},el('summary',{},s.source_name),sourceLink({...s,source_name:new URL(s.url).hostname}),
+      s.stale || s.decision==='rejected'?el('small',{},s.stale?'Данные изменились':'Источник отклонён'):null,
+      s.original_name?el('small',{},s.original_name):null,el('small',{},s.findings));
+    return el('div',{},item(links[0]),links.length>1?
+      el('details',{},el('summary',{},'Ещё · ',links.length-1,' · Сайтов ',sites.size),links.slice(1).map(item)):null);
+  }
+  function focusRow(id) {
+    const row=[...saved.querySelectorAll('[data-parameter]')].find(r=>r.dataset.parameter===id);
+    row?.querySelector('.fit-edit')?.focus({preventScroll:true});
+    row?.scrollIntoView({block:'nearest'});
+  }
   function render() {
+    if(!data) return;
+    if(editor.open) {deferred=true;return;}
+    const columns=['Поле','Значение','Источник','Проверка','Действие'];
+    if(!manage) columns.pop();
+    const grid=el('table',{class:'fit-table spec-grid','aria-label':'Идентификация и характеристики'},
+      el('thead',{},el('tr',{},columns.map(title=>el('th',{scope:'col'},title)))));
+    const group=title=>grid.append(el('tbody',{},el('tr',{},el('th',{colSpan:columns.length,class:'spec-section'},title))));
+    function line(name,value,source,state,editLabel,open,id,quick) {
+      const tools=el('div',{class:'fit-choice'});
+      if(manage && open) {
+        const change=button(editLabel,open,'fit-edit');
+        change.setAttribute('aria-label',editLabel+' · '+name);
+        if(quick) tools.append(quick);
+        tools.append(change);
+      }
+      const cells=[name,value||'—',source,state,tools];
+      const row=el('tr',{class:'fit-row'},columns.map((title,i)=>el('td',{'data-label':title,
+        class:i===4&&!open?'fit-empty':''},cells[i])));
+      if(id) row.dataset.parameter=id;
+      grid.append(el('tbody',{},row));
+    }
+    const badge=(text,cls='')=>el('span',{class:'pm-state '+cls},text);
+    const primary=part.numbers.find(n=>n.is_primary);
+    const variants=part.numbers.filter(n=>!n.is_primary).map(n=>n.number);
+    group('Основная идентификация');
+    function base(name,value,field) {
+      line(name,value,'Каталог',value?'Сохранено':'Нет данных',value?'Изменить':'Указать',()=>actions.openField('base',field));
+    }
+    base('Бренд',part.brand_name,'brand_id');
+    base('Артикул',primary.number,'number');
+    line('Номер для поиска',primary.search_key,'Из артикула','Автоматически');
+    if(variants.length) base('Варианты номера',variants.join(' · '),'variants');
+    base('Рабочее название',part.name,'name');
+    for(const lang of ['ru','uk']) {
+      const t=actions.identityText(lang);
+      line(lang==='ru'?'Название · RU':'Название · UA',t?.name,t?evidence(t.sources.map(sourceFor).filter(Boolean)):'Тексты',
+        !t?.name?'Нет данных':t.stale?badge('Сверить','stale'):t.reviewed_by?badge('Подтверждено','ready'):badge('Черновик','draft'),
+        t?.name?'Изменить':'Указать',()=>{if(actions.editLanguage(lang)) actions.openField('content','name');});
+    }
+    const paths=actions.identityPaths();
+    for(const [name,value] of [['Тип детали',data.type?.name],['Категории',paths.length?paths.map(path=>el('div',{},path)):null]]) {
+      line(name,value,'Классификация',value?'Сохранено':'Нет данных',value?'Изменить':'Выбрать',()=>actions.openField('taxonomy'));
+    }
     const values=data.values.filter(v=>v.state!=='unknown');
-    count.textContent=values.length?' · Сохранено — '+values.length:'';
-    const rows=values.map(row=>{
-      const p=data.parameters.find(x=>x.id===row.parameter_id);
-      const links=row.sources.map(ref=>data.sources.find(s=>s.id===ref.id)).filter(Boolean);
-      const state=row.stale?'Сверить':row.reviewed_by?'Подтверждено':'Черновик';
-      return [manage?button(p.name,()=>edit(p.id),'pm-spec-link'):p.name,
-        el('div',{},el('strong',{},display(row,p)),row.note?el('div',{class:'help'},row.note):null),
-        el('div',{},el('span',{class:'pm-state '+(row.reviewed_by && !row.stale?'ready':'draft')},state),
-          el('details',{},el('summary',{},'Источники · ',links.length),
-            links.map(s=>el('div',{},sourceLink(s))),el('div',{class:'help'},row.reviewer||row.author,' · ',date(row.updated_at))))];
+    count.textContent=values.length?' · Сохранено '+values.length:'';
+    const groups=new Map();
+    function collect(name,p) {
+      const key=normalize(name);
+      if(!groups.has(key)) groups.set(key,{name,p,options:new Map()});
+      return groups.get(key);
+    }
+    for(const p of data.parameters) {
+      const row=current(p.id);
+      if(row && row.state!=='unknown') {
+        const g=collect(p.name,p);
+        g.row=row;
+        g.options.set(row.state==='known'?normalize(display(row,p)):'',{value:display(row,p),row});
+      } else if(p.recommended || p.identification) collect(p.name,p);
+    }
+    for(const a of search?.attributes||[]) {
+      const p=data.parameters.find(d=>normalize(d.name)===normalize(a.parameter));
+      const g=collect(p?.name||a.parameter,p);
+      const value=display(a,a),key=normalize(value);
+      if(!g.options.has(key)) g.options.set(key,{value,proposal:{...a,source_urls:[]}});
+      const option=g.options.get(key);
+      if(option.proposal) option.proposal.source_urls=[...new Set([...option.proposal.source_urls,...a.source_urls])];
+      else option.extra=[...new Set([...(option.extra||[]),...a.source_urls])];
+    }
+    function draw({name,p,options,row:stored}) {
+      const conflict=options.size>1;
+      if(!options.size) line(name,'—',p.identification?'Поиск по артикулу':'Набор типа','Нет данных','Указать',()=>edit(p.id),p.id);
+      for(const {value,row,proposal,extra} of options.values()) {
+        const refs=row?row.sources.map(sourceFor).filter(Boolean):
+          proposal.source_urls.map(url=>data.sources.find(s=>s.url===url)||search.sources.find(s=>s.url===url)).filter(Boolean);
+        const additional=(extra||[]).filter(url=>!refs.some(s=>s.url===url))
+          .map(url=>data.sources.find(s=>s.url===url)||search.sources.find(s=>s.url===url)).filter(Boolean);
+        const sources=additional.length?el('div',{},evidence(refs),el('details',{},
+          el('summary',{},'Найдено ещё · ',additional.length),el('small',{},'Не привязаны к значению'),evidence(additional))):evidence(refs);
+        const verified=row?.reviewed_by && !row.stale;
+        const state=conflict?badge('Расхождение','stale'):row?.stale?badge('Сверить','stale'):
+          verified?badge('Подтверждено','ready'):row?badge('Черновик','draft'):badge(p?'Предложение':'Новый параметр','review');
+        const detail=row?(row.reviewer||row.author)+' · '+date(row.updated_at):'Поиск ИИ';
+        state.title=detail;
+        const error=el('div',{role:'alert',class:'fit-error'});
+        let quick;
+        if(manage && row && !verified && !conflict && !row.stale && row.sources.length && row.sources.length===refs.length) {
+          quick=button('Подтвердить',()=>save(quick,{part_revision:part.revision,brand_revision:part.brand_revision,
+            revision:row.revision,parameter_id:p.id,state:row.state,value:row.value||'',note:row.note,sources:row.sources,finish:true},error),
+            'fit-approve catalog-write');
+          quick.setAttribute('aria-label','Подтвердить · '+name+' · '+value);
+        }
+        line(name,el('div',{},el('strong',{},value),row?.note?el('small',{},row.note):null,
+          conflict?el('small',{},row?(verified?'Подтверждено ранее':'Сохранено'):'Предложение ИИ'):null,error),
+          sources,state,proposal?(stored?'Выбрать':'Проверить'):'Изменить',()=>edit(p?.id,proposal),p?.id,quick);
+      }
+    }
+    const ordered=[...groups.values()].sort((a,b)=>Number(!a.options.size)-Number(!b.options.size)||a.name.localeCompare(b.name,'ru'));
+    const identity=ordered.filter(g=>g.p?.identification);
+    const empty=identity.filter(g=>!g.options.size);
+    for(const g of identity.filter(g=>g.options.size)) draw(g);
+    if(empty.length) {
+      const toggle=button((showMissing?'Скрыть':'Показать')+' незаполненные поля · '+empty.length,()=>{
+        showMissing=!showMissing;render();saved.querySelector('.spec-missing').focus({preventScroll:true});
+      },'fit-more spec-missing');
+      toggle.setAttribute('aria-expanded',String(showMissing));
+      grid.append(el('tbody',{},el('tr',{},el('td',{colSpan:columns.length},toggle))));
+      if(showMissing) for(const g of empty) draw(g);
+    }
+    const technical=ordered.filter(g=>!g.p?.identification);
+    group('Характеристики'+(technical.length?' · '+technical.length:''));
+    for(const g of technical) draw(g);
+    saved.replaceChildren(grid);
+    if(!technical.length) saved.append(el('p',{class:'help'},'Характеристик пока нет. Запустите поиск или добавьте параметр вручную.'));
+  }
+  actions.refreshIdentity=render;
+  function showSearch(result) {
+    search=result;
+    render();
+  }
+  function save(host,body,error) {
+    catalogSubmit(host,async()=>{
+      host.inert=true;
+      try {
+        data=await api(endpoint,{method:'PUT',body});
+        version++;
+        if(editor.open) { editor.close();editor.replaceChildren(); }
+        render();
+        status.textContent=body.state==='unknown'?'Значение очищено.':body.finish?'Значение подтверждено.':'Черновик сохранён.';
+        focusRow(body.parameter_id||data.parameters.find(p=>p.name===body.create.name)?.id);
+      } catch(e) {
+        error.textContent=errorText(e);
+        error.scrollIntoView({block:'nearest'});
+      } finally {host.inert=false;}
     });
-    const missing=data.parameters.filter(p=>p.recommended && !values.some(v=>v.parameter_id===p.id));
-    saved.replaceChildren();
-    if (rows.length) saved.append(el('div',{class:'pm-specs'},table(['Параметр','Значение','Проверка'],rows)));
-    if (missing.length) saved.append(el('div',{class:'pm-spec-missing'},el('strong',{},data.type.name,' · Осталось заполнить'),
-        missing.map(p=>manage?button(label(p),()=>edit(p.id),'pm-spec-link'):el('span',{},label(p)))));
   }
   async function refresh() {
     const n=++version;
     try {
       const next=await api(endpoint);
       if (n!==version) return;
-      if (editor.childElementCount) {
-        status.textContent='Изменились данные карточки. Сохраните или отмените ввод и сверьте источники.';
+      if (editor.open) {
+        deferred=true;
+        editor.querySelector('.fit-error').textContent='Изменились данные карточки. Сохраните или отмените ввод и сверьте источники.';
         return;
       }
       data=next;
@@ -51,25 +184,25 @@ function specificationBlock(part,actions) {
   actions.refreshSpecifications=refresh;
   async function edit(id,proposal) {
     if (!manage) return;
-    if (editor.childElementCount) {
-      status.textContent='Сначала сохраните или отмените открытую правку.';
-      editor.scrollIntoView({block:'center'});
-      return;
-    }
-    if (!data || proposal) await refresh();
-    if (!data || editor.childElementCount) return;
+    if(editor.open) return;
+    if(!data) await refresh();
+    if(!data || editor.open || !panel.isConnected) return;
     status.textContent='';
-    const match=proposal && data.parameters.find(p=>normalize(p.name)===normalize(proposal.parameter));
-    const initial=id || match?.id || (proposal?'new':'');
-    const options=[['','Выберите параметр'],['new','+ Создать параметр']];
-    for (const p of data.parameters) options.push([p.id,label(p)+(p.recommended?' · для типа':p.common?' · общий':'')]);
+    const initial=id || '';
+    const options=[['',proposal?'Сопоставьте с параметром или создайте новый':'Выберите параметр']];
+    for (const p of data.parameters) options.push([p.id,label(p)+(p.recommended?' · для типа':p.related?' · у похожих деталей':p.common?' · общий':'')]);
+    options.push(['new','+ Создать параметр']);
     const picker=catalogSelect('Параметр','spec_parameter',options,initial);
     const select=picker.querySelector('select'), fields=el('div');
-    const form=el('form',{},picker,fields);
-    const cancel=button('Отмена',()=>{editor.replaceChildren(); status.textContent=''; refresh();});
+    const error=el('div',{class:'fit-error',role:'alert'});
+    const buttons=el('div',{class:'actions'});
+    const form=el('form',{},el('div',{class:'fit-fields'},
+      el('h3',{id:'spec-title'},proposal?proposal.parameter+' · '+display(proposal,proposal):'Характеристика',
+        el('small',{},' · ',part.brand_name,' ',part.numbers.find(n=>n.is_primary).number)),picker,fields,error),buttons);
+    const cancel=button('Отмена',()=>editor.close());
     function choose() {
-      fields.replaceChildren();
-      if (!select.value) { form.onsubmit=event=>event.preventDefault();fields.append(cancel); return; }
+      fields.replaceChildren();buttons.replaceChildren(cancel);error.textContent='';
+      if (!select.value) { form.onsubmit=event=>event.preventDefault();return; }
       const p=data.parameters.find(x=>x.id===select.value);
       const old=current(select.value);
       const existing=old?.state!=='unknown' && old;
@@ -79,14 +212,14 @@ function specificationBlock(part,actions) {
       const common=el('input',{type:'checkbox'});
       if (!p) fields.append(el('div',{class:'fields'},inputField('Название параметра','spec_name',proposal?.parameter||'',{required:true,maxLength:120}),kind),
         unit,optionsField,el('label',{class:'check'},common,'Показывать среди общих параметров всех деталей'));
-      const recommend=el('input',{type:'checkbox',checked:!!data.type && !p?.common && !p?.recommended});
-      if (data.type && !p?.recommended) fields.append(el('label',{class:'check'},recommend,'Добавить в набор «'+data.type.name+'»'));
+      const recommend=el('input',{type:'checkbox',checked:!!data.type && !p?.common && !p?.recommended && !p?.identification});
+      if (data.type && !p?.recommended && !p?.identification) fields.append(el('label',{class:'check'},recommend,'Добавить в набор «'+data.type.name+'»'));
       const states=[['known','Указать значение'],['absent','Отсутствует'],['na','Не применимо']];
       if (existing) states.push(['unknown','Очистить значение']);
       const state=catalogSelect('Состояние','spec_state',states,proposal?'known':existing?.state||'known');
       const stateInput=state.querySelector('select'), valueHost=el('div');
       const format=()=>p?.kind||kind.querySelector('select').value;
-      const incompatible = proposal && p && normalize(p.unit)!==normalize(proposal.unit);
+      const incompatible = proposal && p && p.unit!==proposal.unit;
       const raw=proposal?(incompatible?'':proposal.value):old?.value||'';
       function drawValue() {
         const type=format();
@@ -97,6 +230,11 @@ function specificationBlock(part,actions) {
         const field=choices?catalogSelect(title,'spec_value',[['','Выберите значение'],...choices.map(v=>[v,v])],selected||''):
           inputField(title,'spec_value',raw,{maxLength:500});
         valueHost.replaceChildren(field);
+        if(type==='text' && p?.examples.length) {
+          field.querySelector('input').setAttribute('list','spec-examples');
+          valueHost.append(el('datalist',{id:'spec-examples'},p.examples.map(value=>el('option',{value}))),
+            el('small',{class:'help'},'У похожих деталей · ',p.examples.join(' · ')));
+        }
         stateInput.onchange();
       }
       const note=inputField('Примечание','spec_note',proposal?'':old?.note||'',{maxLength:1000});
@@ -124,15 +262,16 @@ function specificationBlock(part,actions) {
       };
       kind.querySelector('select').onchange=drawValue;
       drawValue();
-      if (proposal) fields.append(el('p',{class:'pm-hint'},'Предложение ИИ · ',proposal.parameter,' — ',proposal.value,' ',proposal.unit,
+      if (proposal && (incompatible || existing || p && p.name!==proposal.parameter)) fields.append(el('p',{class:'pm-hint'},'Предложение ИИ · ',proposal.parameter,' — ',proposal.value,' ',proposal.unit,
         incompatible?' Единицы различаются. Сверьте и введите значение вручную.':'',
         existing?' Сейчас сохранено «'+display(existing,p)+'». При сохранении значение будет заменено.':''));
-      fields.append(el('div',{class:'fields'},state,valueHost),note,refs,el('div',{class:'actions'},submit,finish,cancel));
+      fields.append(el('div',{class:'fields'},state,valueHost),note,refs);
+      buttons.replaceChildren(submit,finish,cancel);
       form.onsubmit=event=>{
         event.preventDefault();
         const approve=event.submitter===finish, state=stateInput.value, clear=state==='unknown';
         const sources=clear?[]:[...checks].filter(([,input])=>input.checked).map(([s])=>({id:s.id,revision:s.revision}));
-        if (approve && !sources.length) {status.textContent='Для подтверждения отметьте проверенный источник.';return;}
+        if (approve && !sources.length) {error.textContent='Для подтверждения отметьте проверенный источник.';error.scrollIntoView({block:'nearest'});return;}
         const v=formValues(form);
         const body={part_revision:part.revision,brand_revision:part.brand_revision,revision:old?.revision||'0',
           state,value:v.spec_value||'',note:clear?'':v.spec_note,sources,finish:approve};
@@ -141,21 +280,20 @@ function specificationBlock(part,actions) {
           options:optionsField.hidden?[]:v.spec_options.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)};
         if (!clear && recommend.checked) body.recommend_for=data.type.id;
         if ((clear || existing?.reviewed_at) && !confirm(clear?'Очистить сохранённое значение?':'Заменить подтверждённое значение?')) return;
-        catalogSubmit(form,async()=>{
-          form.inert=true;
-          try {
-            data=await api(endpoint,{method:'PUT',body});
-            version++;
-            editor.replaceChildren();render();
-            status.textContent=clear?'Значение очищено.':approve?'Значение подтверждено.':'Черновик сохранён.';
-          } finally {form.inert=false;}
-        });
+        save(form,body,error);
       };
     }
     select.onchange=choose;
     choose();editor.replaceChildren(form);
-    editor.scrollIntoView({block:'nearest'});select.focus({preventScroll:true});
+    editor.showModal();
+    (fields.querySelector('[name=spec_value]:enabled')||select).focus();
   }
+  editor.addEventListener('cancel',event=>{if(editor.querySelector('form')?.inert) event.preventDefault();});
+  editor.addEventListener('close',()=>{
+    if(editor.open) return;
+    editor.replaceChildren();
+    if(deferred) {deferred=false;refresh();}
+  });
   refresh();
-  return {panel,launch,researchState,proposals,apply:manage?item=>edit(null,item):null};
+  return {panel,launch,researchState,proposals,showSearch};
 }

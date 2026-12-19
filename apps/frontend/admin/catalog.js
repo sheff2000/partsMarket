@@ -385,6 +385,12 @@ async function catalogPartPage(id, language) {
       actions.classification(actions.taxDraft,true);
   };
   for (const key of Object.keys(panels)) tabs.append(el('button',{ type:'button',value:key,onClick:()=>actions.show(key) },labels[key]));
+  actions.openField=(tab,name)=>{
+    actions.show(tab);
+    const input=panels[tab].querySelector(name?'[name="'+name+'"]':'.tax-picker select');
+    input?.focus({preventScroll:true});
+    (input||panels[tab]).scrollIntoView({block:'center'});
+  };
   const ai = await researchPanel(part,actions,media);
   area.append(ai,tabs,...Object.values(panels));
   actions.show(block==='classification'?'taxonomy':block==='media'?'media':'content');

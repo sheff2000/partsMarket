@@ -1,3 +1,4 @@
+import { matchParameter, vocabulary } from './vocabulary.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -21,10 +22,7 @@ const change = z.strictObject({
 async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<typeof lockEvidence>>) {
   const type = (await c.query(`SELECT t.id,t.name FROM taxonomy.part_type_assignments a
     JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=$1`,[id])).rows[0] ?? null;
-  const parameters = (await c.query(`SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,
-    tp.type_id IS NOT NULL AS recommended FROM specs.parameters p
-    LEFT JOIN specs.type_parameters tp ON tp.parameter_id=p.id AND tp.type_id=$1
-    ORDER BY recommended DESC,p.common DESC,lower(p.name),p.id`,[type?.id])).rows;
+  const parameters=await vocabulary(c,id);
   const values = (await c.query(`SELECT v.*,u.display_name AS author,r.display_name AS reviewer,
     coalesce((SELECT json_agg(json_build_object('id',l.source_id,'revision',l.source_revision::text) ORDER BY l.source_id)
       FROM specs.value_sources l WHERE l.part_id=v.part_id AND l.parameter_id=v.parameter_id),'[]') AS sources
@@ -61,6 +59,8 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     let def=current.parameters.find(p=>p.id===d.parameter_id);
     if (d.create) {
       const {name,kind,unit,options,common}=d.create;
+      const duplicate=matchParameter(current.parameters,name);
+      if (duplicate) fail(409,'Выберите существующий параметр «'+duplicate.name+'» в списке.');
       if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
       if ((kind==='choice' ? options.length<2 : options.length>0) ||
         new Set(options.map(s=>s.toLowerCase())).size!==options.length) fail(400,'Для списка задайте минимум два разных варианта.');

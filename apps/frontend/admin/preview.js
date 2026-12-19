@@ -33,8 +33,10 @@ function buyerCard(card,edition) {
   if(copy) box.append(el('p',{class:'pv-summary'},copy.summary));
   if(copy?.description && copy.description!==copy.summary) box.append(el('p',{class:'pv-copy'},copy.description));
 
-  section('Характеристики',card.specifications.map(s=>el('div',{class:'pv-param'},
-    el('span',{},s.name),el('strong',{},s.state==='absent'?t('Отсутствует','Відсутнє'):[s.value,s.unit].filter(Boolean).join(' ')))));
+  const parameters=rows=>rows.map(s=>el('div',{class:'pv-param'},
+    el('span',{},s.name),el('strong',{},s.state==='absent'?t('Отсутствует','Відсутнє'):[s.value,s.unit].filter(Boolean).join(' '))));
+  section(t('Идентификация','Ідентифікація'),parameters(card.identification));
+  section('Характеристики',parameters(card.specifications));
   if(card.fitment.length) section(t('Применяемость','Застосовність'),[fitmentTables(card.fitment,language)]);
   if(card.fitment.length) box.append(el('p',{class:'help'},t('Перед заказом сверьте исполнение и комплектацию автомобиля.',
     'Перед замовленням звірте виконання та комплектацію автомобіля.')));

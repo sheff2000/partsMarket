@@ -12,6 +12,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
   const host = el('div', { class: 'part-content' });
   const status = el('p', { role:'status',class:'pm-feedback' });
   const byLanguage = key => data.texts.find(t => t.language === key);
+  actions.identityText=byLanguage;
   const pending = data.texts.filter(t => partLanguages[t.language] && t.status !== 'reviewed')
     .sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
   let lang = Object.hasOwn(partLanguages,requestedLanguage) ? requestedLanguage
@@ -42,6 +43,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
     return form;
   }
   function render(suggestion) {
+    actions.refreshIdentity?.();
     if (host.isConnected && catalogLocation().id === part.id) {
       const params = catalogLocation().params;
       params.set('lang',lang);

@@ -57,7 +57,7 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     UNION ALL SELECT c.parent_id,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
   ) SELECT path,is_primary FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
 
-  const specs=(await c.query(`SELECT p.name,p.unit,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
+  const specs=(await c.query(`SELECT p.name,p.unit,p.identification,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
     FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
     WHERE v.part_id=$1 AND v.state<>'unknown' ORDER BY p.name`,[id])).rows;
   const proposal=(await c.query(`SELECT CASE WHEN seen_at IS NULL AND dismissed_at IS NULL THEN result->'attributes' END AS items FROM enrichment.runs
@@ -123,10 +123,12 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     seenOriginals.add(key);
     return true;
   });
+  const reviewedFields=(identification:boolean)=>specs.filter(r=>r.identification===identification &&
+    current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
+    .map(({name,value,unit,state})=>({name,value,unit,state}));
   const card={
     brand:key.brand_name,number:key.number,type:info.type,paths,price_uah:await previewPriceUah(c,id),
-    specifications:specs.filter(r=>current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
-      .map(({name,value,unit,state})=>({name,value,unit,state})),
+    identification:reviewedFields(true),specifications:reviewedFields(false),
     media:allowed.map(r=>({
       kind:r.kind,caption:r.caption,reference:r.reference,view:r.view,callout:r.reference?'':r.callout,main:r===main,
       image_url:r.file_digest?'/api/media/parts/'+id+'/files/'+r.id:r.image_url,local:!!r.file_digest,

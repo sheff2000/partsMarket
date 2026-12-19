@@ -1,7 +1,8 @@
+import { canonicalAttributes, searchVocabulary, vocabulary } from '../specifications/vocabulary.js';
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
-import { contextFor, dictionary, draftValues, matchDraft } from './drafts.js';
+import { contextFor, dictionary, draftValues, matchDraft, specificationHints } from './drafts.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
@@ -40,13 +41,16 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   if (!key) throw new SearchError('Нет ключа провайдера.');
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name) : undefined;
+  const parameters=run.block==='specifications'?await vocabulary(pool,run.part_id,await specificationHints(pool,run.part_id)):undefined;
   const image=run.block==='locate'?await diagram(pool,run.part_id,run.diagram_id,run.input_revision,true):null;
   if(run.block==='locate' && !image) throw new SearchError('Схема изменилась до отправки.');
-  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy,image?await visualInput(image):undefined)
+  const { result, usage } = await searchPart(run,key,options.request,original,taxonomy,image?await visualInput(image):undefined,
+    parameters?searchVocabulary(parameters):undefined)
     .catch((error:unknown)=>{
       if(error instanceof SearchError || (error instanceof Error && error.name==='TimeoutError')) throw error;
       throw new SearchError('Не удалось обработать данные провайдера. Проверьте модель и повторите запрос.');
     });
+  if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes);
   const output=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
   const db = await pool.connect();
   try {
@@ -122,7 +126,10 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT id FROM enrichment.runs WHERE status='running' AND dispatched_at IS NULL AND prompt_version IN (2,3,4)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4)
+        AND (q.block<>'specifications' OR NOT EXISTS (
+          SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
+            AND t.block='classification' AND t.status='running'))
         AND (SELECT count(*) FROM enrichment.runs WHERE status='running' AND dispatched_at IS NOT NULL)<2
         ORDER BY started_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`)).rows[0];
       await db.query('COMMIT');

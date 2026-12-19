@@ -85,7 +85,7 @@ const mockResearch = {
         {parameter:'Напряжение',value:'12',unit:'В',source_urls:[pages[0]+'#lamp',pages[0], 'https://example.org/unknown']},
         {parameter:'Напряжение',value:'24',unit:'В',source_urls:[pages[1]]},
         {parameter:'Мощность',value:'2',unit:'Вт',source_urls:['https://example.org/unknown']},
-        {parameter:'Длина',value:'45',unit:'мм',source_urls:[pages[0]]},
+        {parameter:' длина ',value:'45,00',unit:'mm',source_urls:[pages[0]]},
         {parameter:'Цвет',value:'',unit:'',source_urls:pages},
       ],
     } : !body.tools ? {name:'Фільтр',aliases:[],short_description:'Опис',description:''} : {
@@ -1050,6 +1050,53 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await db.query("SELECT details->>'model' AS model FROM staff.audit_events WHERE event_code='enrichment.run.started' AND resource_id=$1",[job.id])).rows[0].model,order.model);
   });
 
+  it('reuses approved terminology from the same type or any assigned category, excluding stale and unrelated values',async()=>{
+    const p=await part(), typePeer=await part(), categoryPeer=await part(), unrelated=await part(), draft=await part();
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Body '+randomUUID(),description:'',category_ids:[]})).type;
+    const c=await category('Trim '+randomUUID()),primary=await category('Main '+randomUUID());
+    ok(await classify(p,'0',type.id,[primary.id,c.id],primary.id));
+    ok(await classify(typePeer,'0',type.id,[]));
+    ok(await classify(categoryPeer,'0',null,[c.id],c.id));
+    ok(await classify(draft,'0',type.id,[]));
+    const color=async()=>ok(await owner.request(specs(p))).parameters.find((f:Json)=>f.name==='Цвет');
+    const parameter_id=(await color()).id;
+    for(const [item,value] of [[typePeer,'Чёрный'],[categoryPeer,'Синий'],[unrelated,'Красный'],[draft,'Белый']] as const) {
+      const {id,revision}=await confirmed(item);
+      ok(await owner.request(specs(item),'PUT',{...newValue(item),parameter_id,value,sources:[{id,revision}],finish:item!==draft}));
+    }
+    assert.deepEqual((await color()).examples,['Чёрный','Синий']);
+    assert.equal((await color()).related,true);
+    assert.deepEqual(ok(await owner.request(specs(p))).values,[]);
+    status(await owner.request(specs(p),'PUT',{...newValue(p),create:{name:'Цвет  детали',kind:'text'}}),409);
+    await save(typePeer,{number:'CHANGED-'+randomUUID()});
+    assert.deepEqual((await color()).examples,['Синий']);
+  });
+
+  it('uses the exact pending type for a batch search without assigning it or importing other article facts',async()=>{
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Фильтр',description:'',category_ids:[]})).type;
+    const peer=await part(),target=await part();
+    ok(await classify(peer,'0',type.id,[]));
+    const {id,revision}=await confirmed(peer);
+    const color=ok(await owner.request(specs(peer))).parameters.find((f:Json)=>f.name==='Цвет');
+    ok(await owner.request(specs(peer),'PUT',{...newValue(peer),parameter_id:color.id,value:'Тёмно-синий',
+      note:'Internal note',sources:[{id,revision}],finish:true}));
+    const settings=ok(await owner.request('/api/research/settings'));
+    const batch=ok(await owner.request('/api/research/batch','POST',{settings_revision:settings.revision,
+      parts:[{id:target.id,...basis(target)}],blocks:['specifications','classification'],model:'gpt-5.4-mini'}));
+    assert.equal(batch.count,2);
+    for(let i=0;i<100;i++) {
+      if(!(await db.query("SELECT FROM enrichment.runs WHERE batch_id=$1 AND status='running'",[batch.batch_id])).rowCount) break;
+      await delay(40);
+    }
+    const input=researchRequests.at(-1)!.input;
+    const fields=JSON.parse(input).specification_vocabulary.fields;
+    assert.deepEqual(fields.find((f:Json)=>f.name==='Цвет').examples,['Тёмно-синий']);
+    assert.ok(!input.includes(peer.id) && !input.includes('Internal note') && !input.includes(id));
+    const data=ok(await owner.request(specs(target)));
+    assert.equal(data.type,null);
+    assert.ok(data.values.every((v:Json)=>v.parameter_id!==color.id));
+  });
+
   it('keeps competing specification claims with their own matched URLs, independent of reviewed texts', async () => {
     const p=await part(), path='/api/research/parts/'+p.id;
     const reader=(await employee(['admin.access','catalog.read'])).browser;
@@ -1074,7 +1121,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     };
     const run=await finished();
     assert.equal(run.id,job.id);
-    assert.equal(run.prompt_version,3);
+    assert.equal(run.prompt_version,4);
+    const input=JSON.parse(researchRequests.at(-1)!.input);
+    const fields=input.specification_vocabulary.fields;
+    assert.deepEqual(fields.find((f:Json)=>f.name==='Сторона').options,['Левая','Правая','Центр']);
+    assert.equal(fields.find((f:Json)=>f.name==='Цвет').examples,undefined);
+    assert.ok(fields.every((f:Json)=>!f.id && !f.part_id && !f.note));
     assert.match(researchRequests.at(-1)?.instructions,/2 CP/);
     assert.deepEqual(run.result.attributes,[
       {parameter:'Напряжение',value:'12',unit:'В',source_urls:['https://example.org/part']},
@@ -1522,6 +1574,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ok(await owner.request(spec,'PUT',entry));
     const draft=await preview(p);
     assert.equal(draft.card.specifications.length,0);
+    const factory=ok(await owner.request(spec)).parameters.find((r:Json)=>r.name==='Заводское название');
+    ok(await owner.request(spec,'PUT',{...entry,parameter_id:factory.id,value:'FILTER',finish:true}));
+    const identityOnly=await preview(p);
+    assert.equal(identityOnly.card.identification[0].value,'FILTER');
+    assert.equal(identityOnly.languages[0].checks.specifications,false);
     assert.equal(draft.review.specifications.pending,1);
     assert.equal(draft.languages[0].ready_for_review,false);
     ok(await owner.request(spec,'PUT',{...entry,finish:true,revision:'1'}));

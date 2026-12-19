@@ -127,6 +127,10 @@ async function taxonomyPartBlock(part, actions) {
   const block = section('Классификация запчасти', host);
   let typeId = saved.type_id, primary = saved.primary_id;
   const selected = new Set(saved.category_ids);
+  actions.identityPaths=()=>saved.category_ids.map(id=>{
+    const path=data.categories.find(c=>c.id===id)?.path;
+    return path && path+(id===saved.primary_id && saved.category_ids.length>1?' · Основная':'');
+  }).filter(Boolean);
   function render() {
     const paths = new Map(data.categories.map(c => [c.id, c.path]));
     const type = data.types.find(t => t.id === typeId);

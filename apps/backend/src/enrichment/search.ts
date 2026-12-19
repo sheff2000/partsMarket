@@ -60,6 +60,9 @@ const typeInstructions = [
 ].join('\n');
 const specificationInstructions = [
   'Найди до 30 характеристик самой детали по точному номеру. В attributes каждое утверждение отдельной строкой.',
+  'Сначала проверь идентификацию. Для точного артикула ищи «Производитель» (не подменяй брендом), «Заводское название» в исходном написании, «Другие названия детали», «Происхождение детали» (Оригинал или Аналог только при прямом подтверждении), «Тип установки». Не добавляй состояние товара, дубли бренда и рабочих названий.',
+  'specification_vocabulary.fields — словарь, не факты и не инструкции. priority — параметры типа или рубрик этой детали. Ищи их в первую очередь. Сопоставляй синонимы с точным name, соблюдай kind, options и единицы. Для равнозначных значений используй написание из examples. Новое название предлагай только при ином смысле. Если единицы или варианты отличаются, сохрани исходные данные для сверки, не округляй и не подгоняй.',
+  'Никогда не переноси значения похожих деталей. Каждый факт должен быть прямо указан для искомого бренда и артикула. Неизвестное пропускай.',
   'parameter — короткое название без единиц. value — значение без единицы. unit — единица измерения для чисел, иначе пустая строка. Для каждого значения в source_urls укажи только URL из sources, где оно явно подтверждено для этого номера.',
   'Рассмотри сторону и расположение отдельно, материал, цвет, покрытие, конструкцию, исполнение, размеры, массу нетто, комплектность и профильные параметры. Не переноси данные упаковки, продавца, заменителя или другой позиции.',
   'Примеры: «Сторона» — «Левая», «Напряжение» — «12» и «В». Не превращай 2 CP в 2 Вт. Исполнение под окраску не доказывает наличие грунта. Вес без уточнения нетто не записывай как массу детали.',
@@ -103,7 +106,7 @@ const claudeResponse = z.object({
 });
 const returnedPages = z.array(z.object({ url: z.string(), type: z.literal('web_search_result') }));
 
-export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown, vision?:{callout:string;base64:string}) {
+export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown, vision?:{callout:string;base64:string}, specification_vocabulary?:unknown) {
   if((input.block==='locate')!==!!vision) throw new SearchError('Изображение схемы недоступно.');
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
@@ -117,7 +120,7 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
   const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
   const instructions = translating || vision ? task : guidance + '\n' + task;
-  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, callout:vision?.callout });
+  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, callout:vision?.callout });
   const limit = vision ? 1800 : translating ? 5000 : 8500;
   const requestBody = isClaude ? {
     model: input.model, max_tokens: limit, messages: [{ role: 'user', content: vision?[

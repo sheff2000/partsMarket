@@ -121,12 +121,12 @@ async function researchSettings() {
     el('div',{class:'fields'},inputField('Лимит запусков на день','daily_limit',config.daily_limit,{type:'number',min:1,max:1000,required:true,disabled:!config.admin}),
       el('div',{},el('strong',{},'Сегодня · ',config.used,' из ',config.daily_limit),el('p',{class:'help'},'Часовой пояс Киева. Каждый перевод и каждый поиск учитываются отдельно.'))),
     el('label',{class:'check'},el('input',{type:'checkbox',name:'enabled',checked:config.enabled,disabled:!config.admin}),'Включить поиск и перевод'),
-    el('p',{class:'help'},'Для поиска отправляются бренд и номер. Для перевода — сохранённые русские тексты. До 8 обращений к веб-поиску на запуск. Перед каждым запуском можно выбрать другого провайдера и модель. Изменение настроек по умолчанию не меняет задания в очереди.'),
+    el('p',{class:'help'},'Для поиска отправляются бренд и номер. Для характеристик также передаются названия полей, единицы и варианты написания из каталога. Для перевода — сохранённые русские тексты. До 8 обращений к веб-поиску на запуск. Перед каждым запуском можно выбрать другого провайдера и модель. Изменение настроек по умолчанию не меняет задания в очереди.'),
     config.admin ? el('button',{type:'submit',class:'primary catalog-write'},'Сохранить настройки') : null);
   return section('Настройки ИИ',form);
 }
 
-function specificationTable(result,apply) {
+function specificationTable(result) {
   if (!result.attributes.length) return el('p',{class:'muted'},'В источниках не нашлось характеристик с подходящими ссылками.');
   const sources = new Map(result.sources.map(s=>[s.url,s]));
   const normalize = text => text.trim().replace(/\s+/g,' ').toLowerCase();
@@ -137,16 +137,15 @@ function specificationTable(result,apply) {
     const values = groups.get(key).values;
     const value = [item.value,item.unit].filter(Boolean).join(' ');
     const id = normalize(value);
-    if (!values.has(id)) values.set(id,{value,item,urls:new Set()});
+    if (!values.has(id)) values.set(id,{value,urls:new Set()});
     for (const url of item.source_urls) if (sources.has(url)) values.get(id).urls.add(url);
   }
   return el('div',{class:'pm-specs'},
-    el('p',{class:'help'},apply?'Предложения ИИ. Нажмите на значение, чтобы проверить, исправить и сохранить его.':'Предложения ИИ. Сверьте значения с указанными страницами.'),
+    el('p',{class:'help'},'Предложения ИИ. Сверьте значения с указанными страницами.'),
     table(['Характеристика','Значение','Источники'],[...groups.values()].flatMap(group =>
-      [...group.values.values()].map(({value,item,urls},i)=>[
+      [...group.values.values()].map(({value,urls},i)=>[
         el('div',{},group.label,group.values.size>1 && !i ? el('div',{class:'pm-state stale'},'Сравнить варианты') : null),
-        apply?el('button',{type:'button',class:'pm-spec-link',title:'Открыть значение для проверки',
-          onClick:()=>apply({...item,source_urls:[...urls]})},value):el('strong',{},value),el('div',{},[...urls].map(url=>{
+        el('strong',{},value),el('div',{},[...urls].map(url=>{
           const s=sources.get(url);
           return el('details',{},el('summary',{},s.source_name),sourceLink(s),el('p',{},s.findings));
         })),
@@ -271,11 +270,22 @@ async function researchPanel(part,actions,media) {
       data.failures.find(f=>f.block==='media')?.error||'';
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
+    specs.showSearch(showSpecs && !spec.seen_at?spec.result:null);
     if (showSpecs) {
-      const output=spec.seen_at ? el('details',{},el('summary',{},'Просмотренные предложения ИИ')) : el('div');
-      output.append(specificationTable(spec.result,specs.apply));
-      if (spec.result.uncertainty) output.append(el('p',{class:'notice'},spec.result.uncertainty));
-      if (spec.result.drafted?.length) output.append(el('p',{class:'help'},'При поиске сохранены черновики · ',spec.result.drafted.join(', ')));
+      const output=el('div');
+      if(spec.seen_at) {
+        const toggle=button('Показать просмотренные предложения',()=>{
+          const expanded=toggle.getAttribute('aria-expanded')!=='true';
+          specs.showSearch(expanded?spec.result:null);
+          toggle.setAttribute('aria-expanded',String(expanded));
+          toggle.textContent=expanded?'Скрыть просмотренные предложения':'Показать просмотренные предложения';
+        });
+        toggle.setAttribute('aria-expanded','false');
+        output.append(toggle);
+      }
+      if (!spec.result.attributes.length) output.append(el('p',{class:'help'},'Поиск не дал характеристик с источниками.'));
+      if (spec.result.uncertainty) output.append(el('details',{class:'fit-summary'},
+        el('summary',{},'Примечание к результатам поиска'),el('p',{},spec.result.uncertainty)));
       if (manage && !spec.seen_at) output.append(button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
         await api(path+'/'+spec.id+'/seen',{method:'POST',body:{}});
         await load();
