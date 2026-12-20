@@ -28,10 +28,19 @@ export function claimValues(d:Claim) {
   const {make,model,generation,modification,year_from,year_to,market,verdict,note,...details}=d;
   return [make,model,generation,modification,year_from||null,year_to||null,market,verdict,note,details];
 }
+// Split only explicit comma lists of short factory codes. A slash can be part
+// of a trim, a comma can be decimal, and free text needs the manual split.
+export function prepareTrims<T extends Claim>(row:T):T[] {
+  const names=row.trim.split(',').map(n=>n.trim());
+  if(names.length<2 || names.length>8 || new Set(names).size!==names.length ||
+    !names.every(n=>/^[A-Z][A-Z0-9-]{0,7}$/.test(n))) return [row];
+  return names.map(trim=>({...row,trim,modification:row.modification.replace(row.trim,trim)}));
+}
+
 type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
 export async function saveLeads(c:pg.PoolClient,run:Run,rows:(Claim & {source_url:string})[]) {
   let saved=0;
-  for(const {lead:{source_url,...d},market_key,trim_key} of await matchVehicles(c,rows)) {
+  for(const {lead:{source_url,...d},market_key,trim_key} of await matchVehicles(c,rows.flatMap(prepareTrims))) {
     const values=claimValues(d);
     // The spelling used for display can change when the directory grows.
     const identity=claimValues({...d,market:market_key,trim:trim_key});

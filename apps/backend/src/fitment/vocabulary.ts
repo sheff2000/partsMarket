@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { relatedParts } from '../taxonomy/peers.js';
 import type { Claim } from './claims.js';
 
-type Terms = {make:string; model:string; generations:string[]; markets:string[]; bodies:string[]; trims:string[]};
+type Terms = {make:string; model:string; generations:string[]; markets:string[]; bodies:string[]; trims:string[]; engines:string[]};
 type ModelTerms = Pick<Terms,'make'|'model'> & Partial<Terms>;
 export type VehicleVocabulary = {models:ModelTerms[]; partial:boolean};
 
@@ -18,13 +18,13 @@ export async function vehicleVocabulary(db:pg.Pool,partId:string,hints?:{type?:s
     SELECT p.id,CASE WHEN peers.by_type THEN 2 ELSE 1 END
     FROM peers JOIN catalog.parts p ON p.id=peers.part_id JOIN target t ON t.brand_id=p.brand_id
   ), known AS (
-    SELECT v.model_id,max(c.priority) AS priority,count(DISTINCT c.part_id) AS uses
+    SELECT coalesce(v.model_id,a.vehicle_id) AS model_id,max(c.priority) AS priority,count(DISTINCT c.part_id) AS uses
     FROM candidates c CROSS JOIN LATERAL (
       SELECT vehicle_id,certainty FROM fitment.active_links WHERE part_id=c.part_id
     ) a
-    JOIN vehicles.versions v ON v.id=a.vehicle_id
+    LEFT JOIN vehicles.scopes v ON v.id=a.vehicle_id
     WHERE c.part_id=$1 OR a.certainty='exact'
-    GROUP BY v.model_id
+    GROUP BY coalesce(v.model_id,a.vehicle_id)
   ), ranked AS (
     SELECT m.id,m.make,m.model,k.uses,greatest(k.priority,
       CASE WHEN (length(m.model)>=3 OR t.brand=catalog.strict_key(m.make))
@@ -37,7 +37,7 @@ export async function vehicleVocabulary(db:pg.Pool,partId:string,hints?:{type?:s
     ORDER BY priority DESC,uses DESC NULLS LAST,make,model LIMIT 65
   ), spellings AS (
     SELECT v.model_id,t.field,min(t.name) AS name
-    FROM chosen m JOIN vehicles.versions v ON v.model_id=m.id
+    FROM chosen m JOIN vehicles.scopes v ON v.model_id=m.id
     CROSS JOIN LATERAL (VALUES
       ('generations',catalog.strict_key(v.generation),v.generation),
       ('markets',vehicles.market_key(v.market),v.market),
@@ -45,12 +45,16 @@ export async function vehicleVocabulary(db:pg.Pool,partId:string,hints?:{type?:s
       ('trims',vehicles.trim_key(v.trim_name),v.trim_name)
     ) t(field,key,name)
     WHERE t.name<>'' GROUP BY v.model_id,t.field,t.key
+    UNION ALL
+    SELECT e.model_id,'engines',min(e.engine) FROM chosen m JOIN vehicles.year_engines e ON e.model_id=m.id
+    GROUP BY e.model_id,catalog.strict_key(e.engine)
   )
   SELECT m.make,m.model,
     coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='generations'),'{}') AS generations,
     coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='markets'),'{}') AS markets,
     coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='bodies'),'{}') AS bodies,
-    coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='trims'),'{}') AS trims
+    coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='trims'),'{}') AS trims,
+    coalesce(array_agg(s.name ORDER BY s.name) FILTER(WHERE field='engines'),'{}') AS engines
   FROM chosen m LEFT JOIN spellings s ON s.model_id=m.id
   GROUP BY m.priority,m.uses,m.make,m.model
   ORDER BY m.priority DESC,m.uses DESC NULLS LAST,m.make,m.model`,[partId,hints?.type,hints?.categories??[]]);
@@ -59,7 +63,7 @@ export async function vehicleVocabulary(db:pg.Pool,partId:string,hints?:{type?:s
   let remaining=9000,partial=rows.length>64;
   for(const {make,model,...groups} of rows.slice(0,64)) {
     const item:ModelTerms={make,model};
-    for(const field of ['generations','markets','bodies','trims'] as const) {
+    for(const field of ['generations','markets','bodies','trims','engines'] as const) {
       const names=groups[field];
       if(names.length>16) partial=true;
       if(names.length) item[field]=names.slice(0,16);
@@ -91,7 +95,7 @@ export async function matchVehicles(db:pg.PoolClient,leads:Lead[]) {
         min(v.trim_name) FILTER(WHERE vehicles.trim_key(v.trim_name)=vehicles.trim_key(d.trim_name)) AS trim_name,
         min(v.generation) FILTER(WHERE catalog.strict_key(v.generation)=catalog.strict_key(d.generation)) AS generation,
         min(v.body) FILTER(WHERE catalog.strict_key(v.body)=catalog.strict_key(d.body)) AS body
-      FROM vehicles.versions v WHERE v.model_id=m.id
+      FROM vehicles.scopes v WHERE v.model_id=m.id
     ) s ON true ORDER BY d.i`,[JSON.stringify(leads.map(({make,model,generation,body,market,trim},i)=>
       ({i,make,model,generation,body,market,trim_name:trim})))]);
   return leads.map((lead,i)=>{

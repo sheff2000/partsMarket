@@ -17,27 +17,39 @@ const selection=z.strictObject({
   rows:z.array(z.strictObject({id:z.uuid(),revision,source_revision:revision})).min(1).max(100),
 });
 async function vehicle(c:pg.PoolClient,d:Claim,user:string) {
-  const result=await c.query('SELECT vehicles.register_version($1,$2,$3,$4,$5,$6,$7,$8) AS id',
-    [d.make,d.model,d.generation,d.market,d.body,d.trim,d.year_from,user]);
+  const result=await c.query('SELECT vehicles.register_version($1,$2,$3,$4,$5,$6,$7,$8,$9) AS id',
+    [d.make,d.model,d.generation,d.market,d.body,d.trim,d.year_from,user,d.engine]);
   return result.rows[0].id;
 }
 
 async function link(c:pg.PoolClient,row:pg.QueryResultRow,vehicleId:string,certainty:string) {
-  await c.query(`INSERT INTO fitment.part_links(claim_id,part_id,vehicle_id,model_year,certainty)
-    VALUES($1,$2,$3,$4,$5)`,[row.id,row.part_id,vehicleId,row.year_from,certainty]);
+  await c.query(`INSERT INTO fitment.part_links(claim_id,part_id,vehicle_id,model_year,certainty,model_id)
+    SELECT $1,$2,s.id,$4,$5,coalesce(s.model_id,$3::uuid)
+    FROM (SELECT $3::uuid AS id) k LEFT JOIN vehicles.scopes s USING(id)`,[row.id,row.part_id,vehicleId,row.year_from,certainty]);
 }
 
 async function read(c:pg.PoolClient,id:string) {
   const claims=(await c.query(`SELECT f.*,
-    m.id AS matched_model,v.id AS matched_vehicle,y.model_year IS NOT NULL AS matched_year,
+    m.id AS matched_model,my.model_year IS NOT NULL AS known_year,
+    CASE WHEN bare THEN m.id ELSE v.id END AS matched_vehicle,
+    CASE WHEN bare THEN my.model_year IS NOT NULL ELSE y.model_year IS NOT NULL END AS matched_year,
+    t.trim_key IS NOT NULL AS known_trim,
+    f.details->>'engine'<>'' AND NOT EXISTS (
+      SELECT FROM vehicles.year_engines e WHERE e.model_id=my.model_id AND e.model_year=my.model_year
+        AND e.vehicle_id IS NOT DISTINCT FROM v.id AND catalog.strict_key(e.engine)=catalog.strict_key(f.details->>'engine')
+    ) AS new_engine,
     u.display_name AS author,page.item->>'findings' AS findings,
     page.item->>'source_name' AS search_name FROM fitment.checked_claims f JOIN staff.users u ON u.id=f.updated_by
     LEFT JOIN vehicles.models m ON catalog.strict_key(m.make)=catalog.strict_key(f.make)
       AND catalog.strict_key(m.model)=catalog.strict_key(f.model)
-    LEFT JOIN vehicles.versions v ON v.model_id=m.id AND catalog.strict_key(v.generation)=catalog.strict_key(f.generation)
+    CROSS JOIN LATERAL (SELECT (f.generation,f.market,f.details->>'body',f.details->>'trim')=('','','','') AS bare) b
+    LEFT JOIN vehicles.model_years my ON my.model_id=m.id AND my.model_year=f.year_from AND f.year_from=f.year_to
+    LEFT JOIN vehicles.year_trims t ON t.model_id=m.id AND t.model_year=my.model_year
+      AND t.trim_key=vehicles.trim_key(f.details->>'trim')
+    LEFT JOIN vehicles.scopes v ON v.model_id=m.id AND catalog.strict_key(v.generation)=catalog.strict_key(f.generation)
       AND vehicles.market_key(v.market)=vehicles.market_key(f.market) AND catalog.strict_key(v.body)=catalog.strict_key(f.details->>'body')
       AND vehicles.trim_key(v.trim_name)=vehicles.trim_key(f.details->>'trim')
-    LEFT JOIN vehicles.version_years y ON y.vehicle_id=v.id AND y.model_year=f.year_from AND f.year_from=f.year_to
+    LEFT JOIN vehicles.scope_years y ON y.vehicle_id=v.id AND y.model_year=f.year_from AND f.year_from=f.year_to
     LEFT JOIN enrichment.runs r ON r.id=f.run_id
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item WHERE item->>'url'=f.url LIMIT 1) page ON true
     WHERE f.part_id=$1 ORDER BY f.conflict DESC,(f.decision='pending') DESC,f.make,f.model,f.year_from,f.updated_at DESC`,[id])).rows;
@@ -54,10 +66,22 @@ async function read(c:pg.PoolClient,id:string) {
 export function registerFitment(route:Route,fail:Fail,audit:Audit) {
   const path='/api/fitment/parts/:id';
   route('get','/api/fitment/vehicles','catalog.read',async c=>({
-    vehicles:(await c.query(`SELECT v.id,v.model_id,m.make,m.model,v.generation,v.market,v.body,v.trim_name AS trim,
-      array_agg(y.model_year ORDER BY y.model_year) AS years FROM vehicles.versions v
-      JOIN vehicles.models m ON m.id=v.model_id JOIN vehicles.version_years y ON y.vehicle_id=v.id
-      GROUP BY v.id,m.id ORDER BY m.make,m.model,v.market,v.generation,v.body,v.trim_name`)).rows,
+    vehicles:(await c.query(`WITH directory AS (
+      SELECT y.model_id,y.model_year,s.id AS scope_id,s.generation,s.market,s.body,s.trim_name
+      FROM vehicles.scope_years y JOIN vehicles.scopes s ON s.id=y.vehicle_id
+      UNION ALL
+      SELECT a.model_id,a.model_year,NULL,'','','','' FROM vehicles.model_years a
+      WHERE NOT EXISTS (SELECT FROM vehicles.scope_years y WHERE (y.model_id,y.model_year)=(a.model_id,a.model_year))
+        OR EXISTS (SELECT FROM vehicles.year_engines e WHERE (e.model_id,e.model_year)=(a.model_id,a.model_year) AND e.vehicle_id IS NULL)
+        OR EXISTS (SELECT FROM fitment.part_links l WHERE (l.model_id,l.model_year)=(a.model_id,a.model_year) AND l.vehicle_id IS NULL)
+    )
+    SELECT coalesce(d.scope_id,m.id) AS id,d.model_id,m.make,m.model,d.generation,d.market,d.body,d.trim_name AS trim,
+      array_agg(d.model_year ORDER BY d.model_year) AS years,jsonb_object_agg(d.model_year,e.names) AS engines
+    FROM directory d JOIN vehicles.models m ON m.id=d.model_id
+    LEFT JOIN LATERAL (SELECT array_agg(engine ORDER BY engine) AS names FROM vehicles.year_engines e
+      WHERE (e.model_id,e.model_year)=(d.model_id,d.model_year) AND e.vehicle_id IS NOT DISTINCT FROM d.scope_id) e ON true
+    GROUP BY d.scope_id,d.model_id,m.id,d.generation,d.market,d.body,d.trim_name
+    ORDER BY m.make,m.model,d.market,d.generation,d.body,d.trim_name`)).rows,
   }));
   route('get',path,'catalog.read',async(c,req)=>{
     const id=z.uuid().parse(req.params.id);
@@ -111,7 +135,7 @@ export function registerFitment(route:Route,fail:Fail,audit:Audit) {
         fail(409,'Условия изменились или требуют уточнения. Обновите карточку и сверьте строки.');
       const vid=await vehicle(c,{...row,...row.details},actor.id);
       if(d.mode==='directory') {
-        await audit(c,actor,'fitment.vehicle.saved','vehicles.versions',vid,'success',
+        await audit(c,actor,'fitment.vehicle.saved',row.market || row.generation || row.details.body || row.details.trim?'vehicles.scopes':'vehicles.models',vid,'success',
           {part_id:id,claim_id:row.id,model_year:String(row.year_from)});
         added++;
         continue;

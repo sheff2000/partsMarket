@@ -629,3 +629,11 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .fit-selection select{width:auto;max-width:100%;font-size:14px}
 .fit-table.conditional caption{color:#855414}
 .fit-table .fit-year-value input[hidden]{display:none}
+.fit-scope{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:6px 0}
+.fit-scope+.fit-scope{border-top:1px solid #dce4e9}
+.fit-scope a{flex-shrink:0}
+.fit-table .fit-batch:not(.fit-open)>tr:not(.fit-annual){display:none}
+.fit-table .fit-annual{background:#f6faf9}
+.fit-table .fit-expand{padding:5px 9px;color:#145e95;font-weight:600}
+.fit-table .fit-expand:focus-visible{outline:2px solid #145e95}
+.fit-table .fit-open .fit-annual{background:#e6f3ee}
