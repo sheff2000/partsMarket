@@ -83,8 +83,9 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
   const cars=(await c.query(`SELECT make,model,generation,modification,market,year_from,year_to,details,note,
-    verdict,stale,conflict,decision='pending' AS pending FROM fitment.checked_claims
-    WHERE part_id=$1 AND decision<>'rejected' ORDER BY verdict,make,model,year_from,id`,[id])).rows;
+    verdict,stale,conflict,decision='pending' AS pending,a.certainty FROM fitment.checked_claims f
+    LEFT JOIN fitment.active_links a ON a.vehicle_id=f.vehicle_id AND a.model_year=f.year_from AND a.part_id=f.part_id
+    WHERE f.part_id=$1 AND decision<>'rejected' ORDER BY verdict,make,model,year_from,id`,[id])).rows;
   // Look up an unresolved opposite proposal on either endpoint, including variants of a number.
   const links=(await c.query(`WITH edges AS (
     SELECT r.kind,r.conditions,r.quantity,r.stale,r.decision='pending' AS pending,r.part_id<>$1 AS incoming,
@@ -135,8 +136,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
       regions:r.reference?[]:allowed.filter(child=>!child.reference && child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
         .map(child=>child.region),
     })),
-    fitment:cars.filter(current).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note})=>
-      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note})),
+    fitment:cars.filter(r=>current(r) && (r.verdict==='excluded' || r.certainty)).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})=>
+      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other})=>
       ({kind,brand,number,incoming,conditions,quantity,...(kind==='original'?{part_id:other}:{})})),
   };

@@ -8,20 +8,36 @@ const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const change=z.strictObject({
   part_revision:revision,brand_revision:revision,revision:z.union([revision,z.literal('0')]),id:z.uuid().optional(),
   url:webUrl,source_revision:revision.optional(),decision:z.enum(['pending','confirmed','rejected']),claim,
-  diagram_id:z.uuid().nullable().default(null),
+  certainty:z.enum(['exact','check']).default('exact'),diagram_id:z.uuid().nullable().default(null),
 });
 
+const selection=z.strictObject({
+  mode:z.enum(['exact','check','directory']).default('exact'),
+  part_revision:revision,brand_revision:revision,
+  rows:z.array(z.strictObject({id:z.uuid(),revision,source_revision:revision})).min(1).max(100),
+});
 async function vehicle(c:pg.PoolClient,d:Claim,user:string) {
-  const names=[d.make,d.model,d.generation,d.modification];
-  await c.query(`INSERT INTO fitment.vehicles(make,model,generation,modification,created_by)
-    VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,[...names,user]);
-  return (await c.query(`SELECT id FROM fitment.vehicles WHERE catalog.strict_key(make)=catalog.strict_key($1)
-    AND catalog.strict_key(model)=catalog.strict_key($2) AND catalog.strict_key(generation)=catalog.strict_key($3)
-    AND catalog.strict_key(modification)=catalog.strict_key($4)`,names)).rows[0].id;
+  const result=await c.query('SELECT vehicles.register_version($1,$2,$3,$4,$5,$6,$7,$8) AS id',
+    [d.make,d.model,d.generation,d.market,d.body,d.trim,d.year_from,user]);
+  return result.rows[0].id;
 }
+
+async function link(c:pg.PoolClient,row:pg.QueryResultRow,vehicleId:string,certainty:string) {
+  await c.query(`INSERT INTO fitment.part_links(claim_id,part_id,vehicle_id,model_year,certainty)
+    VALUES($1,$2,$3,$4,$5)`,[row.id,row.part_id,vehicleId,row.year_from,certainty]);
+}
+
 async function read(c:pg.PoolClient,id:string) {
-  const claims=(await c.query(`SELECT f.*,u.display_name AS author,page.item->>'findings' AS findings,
+  const claims=(await c.query(`SELECT f.*,
+    m.id AS matched_model,v.id AS matched_vehicle,y.model_year IS NOT NULL AS matched_year,
+    u.display_name AS author,page.item->>'findings' AS findings,
     page.item->>'source_name' AS search_name FROM fitment.checked_claims f JOIN staff.users u ON u.id=f.updated_by
+    LEFT JOIN vehicles.models m ON catalog.strict_key(m.make)=catalog.strict_key(f.make)
+      AND catalog.strict_key(m.model)=catalog.strict_key(f.model)
+    LEFT JOIN vehicles.versions v ON v.model_id=m.id AND catalog.strict_key(v.generation)=catalog.strict_key(f.generation)
+      AND vehicles.market_key(v.market)=vehicles.market_key(f.market) AND catalog.strict_key(v.body)=catalog.strict_key(f.details->>'body')
+      AND vehicles.trim_key(v.trim_name)=vehicles.trim_key(f.details->>'trim')
+    LEFT JOIN vehicles.version_years y ON y.vehicle_id=v.id AND y.model_year=f.year_from AND f.year_from=f.year_to
     LEFT JOIN enrichment.runs r ON r.id=f.run_id
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item WHERE item->>'url'=f.url LIMIT 1) page ON true
     WHERE f.part_id=$1 ORDER BY f.conflict DESC,(f.decision='pending') DESC,f.make,f.model,f.year_from,f.updated_at DESC`,[id])).rows;
@@ -38,21 +54,88 @@ async function read(c:pg.PoolClient,id:string) {
 export function registerFitment(route:Route,fail:Fail,audit:Audit) {
   const path='/api/fitment/parts/:id';
   route('get','/api/fitment/vehicles','catalog.read',async c=>({
-    vehicles:(await c.query('SELECT id,make,model,generation,modification FROM fitment.vehicles ORDER BY make,model,generation,modification')).rows,
+    vehicles:(await c.query(`SELECT v.id,v.model_id,m.make,m.model,v.generation,v.market,v.body,v.trim_name AS trim,
+      array_agg(y.model_year ORDER BY y.model_year) AS years FROM vehicles.versions v
+      JOIN vehicles.models m ON m.id=v.model_id JOIN vehicles.version_years y ON y.vehicle_id=v.id
+      GROUP BY v.id,m.id ORDER BY m.make,m.model,v.market,v.generation,v.body,v.trim_name`)).rows,
   }));
   route('get',path,'catalog.read',async(c,req)=>{
     const id=z.uuid().parse(req.params.id);
     await lockEvidence(fail,c,id);
     return read(c,id);
   });
+  route('post',path+'/split','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=z.uuid().parse(req.params.id),d=selection.parse(req.body);
+    await lockEvidence(fail,c,id,d);
+    if(d.rows.length!==1) fail(400,'Выберите одну строку с перечнем комплектаций.');
+    const ref=d.rows[0]!;
+    const row=(await c.query('SELECT * FROM fitment.checked_claims WHERE part_id=$1 AND id=$2',[id,ref.id])).rows[0];
+    if(!row || row.decision!=='pending' || row.stale || row.revision!==ref.revision || row.current_revision!==ref.source_revision)
+      fail(409,'Обновите карточку и сверьте строку.');
+    const names:string[]=row.details.trim.split(/[,;/]/).map((s:string)=>s.trim());
+    if(names.length<2 || names.some(n=>!n) || new Set(names.map(n=>n.toLowerCase())).size!==names.length)
+      fail(400,'Проверьте перечень комплектаций.');
+    // The original keeps its proposal key, so the same search cannot undo the split.
+    for(const [index,name] of names.entries()) {
+      const modification=row.modification.replace(row.details.trim,name);
+      const params=[row.id,JSON.stringify({...row.details,trim:name}),modification,actor.id];
+      const saved=(await c.query(index===0
+        ? `UPDATE fitment.claims SET details=$2,modification=$3,updated_by=$4,updated_at=clock_timestamp(),
+             revision=revision+1 WHERE id=$1 RETURNING *`
+        : `INSERT INTO fitment.claims(part_id,source_id,source_revision,run_id,make,model,generation,modification,year_from,year_to,
+             market,details,verdict,note,updated_by,diagram_id,diagram_revision,source_year_from,source_year_to)
+           SELECT part_id,source_id,source_revision,run_id,make,model,generation,$3,year_from,year_to,
+             market,$2,verdict,note,$4,diagram_id,diagram_revision,source_year_from,source_year_to FROM fitment.claims WHERE id=$1
+           RETURNING *`,params)).rows[0];
+      await audit(c,actor,'fitment.claim.saved','fitment.claims',saved.id,'success',
+        {part_id:id,before:JSON.stringify(index===0?row:null),after:JSON.stringify(saved),split_from:ref.id});
+    }
+    return read(c,id);
+  });
+  route('post',path+'/confirm','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=z.uuid().parse(req.params.id),d=selection.parse(req.body);
+    await lockEvidence(fail,c,id,d);
+    const ids=d.rows.map(row=>row.id);
+    const rows=(await c.query(`SELECT * FROM fitment.checked_claims WHERE part_id=$1 AND id=ANY($2::uuid[])
+      ORDER BY make,model,market,generation,year_from,id`,[id,ids])).rows;
+    if(rows.length!==ids.length) fail(409,'Проверьте выбранные строки. Обновите карточку.');
+    let added=0;
+    for(const row of rows) {
+      const ref=d.rows.find(r=>r.id===row.id);
+      if(!ref || ref.revision!==row.revision || ref.source_revision!==row.current_revision ||
+        row.stale || row.decision!=='pending' || (d.mode!=='directory' &&
+          (row.conflict || row.verdict==='excluded' || (d.mode==='exact' && row.verdict!=='fits'))) ||
+        !row.year_from || row.year_from!==row.year_to || /[,;/]/.test(row.details.trim))
+        fail(409,'Условия изменились или требуют уточнения. Обновите карточку и сверьте строки.');
+      const vid=await vehicle(c,{...row,...row.details},actor.id);
+      if(d.mode==='directory') {
+        await audit(c,actor,'fitment.vehicle.saved','vehicles.versions',vid,'success',
+          {part_id:id,claim_id:row.id,model_year:String(row.year_from)});
+        added++;
+        continue;
+      }
+      const after=(await c.query(`UPDATE fitment.claims SET decision='confirmed',
+        updated_at=clock_timestamp(),updated_by=$1,revision=revision+1 WHERE id=$2 RETURNING *`,[actor.id,row.id])).rows[0];
+      await link(c,after,vid,d.mode);
+      await audit(c,actor,'fitment.claim.saved','fitment.claims',row.id,'success',
+        {part_id:id,before:JSON.stringify(row),after:JSON.stringify({...after,vehicle_id:vid,certainty:d.mode})});
+      added++;
+    }
+    const result=await read(c,id);
+    if(d.mode!=='directory' && result.claims.some(r=>ids.includes(r.id) && r.conflict))
+      fail(409,'Проверьте пересечение с исключениями.');
+    return {...result,confirmed:d.mode==='directory'?0:added,processed:added};
+  });
   route('put',path,'catalog.manage',async(c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);
     const id=z.uuid().parse(req.params.id),d=change.parse(req.body),v=d.claim;
     const key=await lockEvidence(fail,c,id,d);
-    const old=d.id ? (await c.query('SELECT * FROM fitment.claims WHERE part_id=$1 AND id=$2',[id,d.id])).rows[0] : null;
+    const old=d.id ? (await c.query('SELECT * FROM fitment.current_claims WHERE part_id=$1 AND id=$2',[id,d.id])).rows[0] : null;
     if (d.id && !old) fail(404,'Запись не найдена.');
     if ((old?.revision??'0')!==d.revision) fail(409,'Запись изменилась. Сверьте данные заново.');
-    if (d.decision==='confirmed' && v.verdict==='uncertain') fail(400,'Недостаточно данных для подтверждения.');
+    if (d.decision==='confirmed' && v.verdict==='uncertain' && d.certainty!=='check') fail(400,'Недостаточно данных для подтверждения.');
     if (d.decision==='rejected' && !v.note) fail(400,'Укажите причину отклонения.');
     if (d.diagram_id && d.decision!=='rejected' && !(await c.query(`SELECT FROM media.checked_items
       WHERE part_id=$1 AND id=$2 AND position_id IS NOT NULL AND NOT stale`,[id,d.diagram_id])).rowCount)
@@ -67,19 +150,30 @@ export function registerFitment(route:Route,fail:Fail,audit:Audit) {
       fail(409,'Страница изменилась. Сверьте источник заново.');
     if (d.decision!=='rejected' && (!source.current_part || source.decision==='rejected'))
       fail(409,'Сначала сверьте источник в разделе описания.');
-    const vehicleId=d.decision==='confirmed' ? await vehicle(c,v,actor.id) : null;
-    const values=[id,source.id,source.revision,...claimValues(v),d.decision,vehicleId,actor.id,d.diagram_id];
-    const item=(await c.query(old
+    const range=!!v.year_from && !!v.year_to && v.year_from!==v.year_to;
+    if(range && (old || d.decision!=='pending')) fail(400,'Добавьте диапазон новым черновиком и проверьте годы по отдельности.');
+    if(d.decision==='confirmed' && v.verdict!=='excluded' && (!v.year_from || !v.year_to || /[,;/]/.test(v.trim)))
+      fail(400,'Укажите один модельный год и разделите список комплектаций.');
+    const vehicleId=d.decision==='confirmed' && v.verdict!=='excluded' ? await vehicle(c,v,actor.id) : null;
+    if(old?.vehicle_id) await c.query('DELETE FROM fitment.part_links WHERE claim_id=$1',[old.id]);
+    const values=[id,source.id,source.revision,...claimValues(v),d.decision,actor.id,d.diagram_id];
+    const items=(await c.query(old
       ? `UPDATE fitment.claims SET source_revision=$3,make=$4,model=$5,generation=$6,modification=$7,year_from=$8,
-        year_to=$9,market=$10,verdict=$11,note=$12,details=$13,decision=$14,vehicle_id=$15,updated_by=$16,diagram_id=$17,
-        diagram_revision=(SELECT revision FROM media.items WHERE id=$17),updated_at=clock_timestamp(),revision=revision+1
-        WHERE part_id=$1 AND source_id=$2 AND id=$18 RETURNING *`
+        year_to=$9,market=$10,verdict=$11,note=$12,details=$13,decision=$14,updated_by=$15,diagram_id=$16,
+        diagram_revision=(SELECT revision FROM media.items WHERE id=$16),updated_at=clock_timestamp(),revision=revision+1
+        WHERE part_id=$1 AND source_id=$2 AND id=$17 RETURNING *`
       : `INSERT INTO fitment.claims(part_id,source_id,source_revision,make,model,generation,modification,year_from,
-        year_to,market,verdict,note,details,decision,vehicle_id,updated_by,diagram_id,diagram_revision)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,(SELECT revision FROM media.items WHERE id=$17)) RETURNING *`,
-      old?[...values,old.id]:values)).rows[0];
-    await audit(c,actor,'fitment.claim.saved','fitment.claims',item.id,'success',
-      {part_id:id,before:JSON.stringify(old),after:JSON.stringify(item)});
-    return read(c,id);
+        year_to,market,verdict,note,details,decision,updated_by,diagram_id,diagram_revision,source_year_from,source_year_to)
+        SELECT $1,$2,$3,$4,$5,$6,$7,coalesce(yr,$8::int),coalesce(yr,$9::int),$10,$11,$12,$13,$14,$15,$16,
+          (SELECT revision FROM media.items WHERE id=$16),CASE WHEN $17 THEN $8::int END,CASE WHEN $17 THEN $9::int END
+        FROM (SELECT 1) seed LEFT JOIN LATERAL generate_series($8::int,$9::int) yr ON true RETURNING *`,
+      old?[...values,old.id]:[...values,range])).rows;
+    if(vehicleId) await link(c,items[0],vehicleId,d.certainty);
+    for(const item of items) await audit(c,actor,'fitment.claim.saved','fitment.claims',item.id,'success',
+      {part_id:id,before:JSON.stringify(old),after:JSON.stringify({...item,vehicle_id:vehicleId,certainty:vehicleId?d.certainty:null})});
+    const result=await read(c,id);
+    if(vehicleId && result.claims.some(row=>row.id===items[0].id && row.conflict))
+      fail(409,'Найдено пересечение с исключением. Сначала устраните расхождение.');
+    return result;
   });
 }

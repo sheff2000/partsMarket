@@ -34,12 +34,16 @@ export async function saveLeads(c:pg.PoolClient,run:Run,rows:(Claim & {source_ur
     const values=claimValues(d);
     // Changes to wording alone must not reopen an already rejected claim.
     const key=createHash('sha256').update(JSON.stringify([...values.slice(0,8),values[9]]).toLowerCase()).digest('hex');
+    const range=!!d.year_from && !!d.year_to && d.year_from!==d.year_to;
     const result=await c.query(`INSERT INTO fitment.claims(part_id,source_id,source_revision,make,model,generation,modification,
-      year_from,year_to,market,verdict,note,details,run_id,proposal_key,updated_by)
-      SELECT part_id,id,revision,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15 FROM evidence.part_sources
+      year_from,year_to,market,verdict,note,details,run_id,proposal_key,updated_by,source_year_from,source_year_to)
+      SELECT part_id,id,revision,$3,$4,$5,$6,coalesce(yr,$7::int),coalesce(yr,$8::int),$9,$10,$11,$12,$13,
+        CASE WHEN $19 THEN $14::text||':'||yr ELSE $14 END,$15,
+        CASE WHEN $19 THEN $7::int END,CASE WHEN $19 THEN $8::int END
+      FROM evidence.part_sources LEFT JOIN LATERAL generate_series($7::int,$8::int) yr ON true
       WHERE part_id=$1 AND url=$2 AND decision<>'rejected' AND brand_id=$16
         AND catalog.strict_key(brand_name)=catalog.strict_key($17) AND catalog.strict_key(number)=catalog.strict_key($18)
-      ON CONFLICT DO NOTHING`,[run.part_id,source_url,...values,run.id,key,run.started_by,run.brand_id,run.brand,run.number]);
+      ON CONFLICT DO NOTHING`,[run.part_id,source_url,...values,run.id,key,run.started_by,run.brand_id,run.brand,run.number,range]);
     saved+=result.rowCount??0;
   }
   return saved;

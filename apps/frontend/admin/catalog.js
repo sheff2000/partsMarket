@@ -5,7 +5,7 @@ let catalogMutationPending = false;
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const pieces = (path || 'catalog').split('/');
-  return { kind: ['brands', 'types', 'categories', 'research'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
+  return { kind: ['brands', 'types', 'categories', 'vehicles', 'research'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
 }
 function catalogPath(kind = 'parts', id = '', params = null) {
   const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
@@ -72,6 +72,7 @@ function catalogTabs(kind) {
     catalogLink('Бренды запчастей', '#catalog/brands', { class: kind === 'brands' ? 'active' : '' }),
     catalogLink('Типы запчастей', '#catalog/types', { class: kind === 'types' ? 'active' : '' }),
     catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
+    catalogLink('Автомобили', '#catalog/vehicles', { class: kind === 'vehicles' ? 'active' : '' }),
     catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
 
@@ -126,6 +127,7 @@ async function catalogBrandPicker(selectedBrand = null, { required = false, all 
 async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
   if (route.kind === 'research') area.append(await researchSettings());
+  else if (route.kind==='vehicles') area.append(await vehicleDirectory());
   else if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
   else if (route.kind === 'brands') area.append(route.id ? await catalogBrandPage(route.id) : await catalogBrandsPage(route.params));
   else if (route.id === 'new') {
@@ -137,7 +139,7 @@ async function catalogPage() {
 }
 async function catalogPartsPage(rawParams) {
   const canReadLinks = has('suppliers.read');
-  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'related', 'classification', 'progress'];
+  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'vehicle_engine', 'vehicle_certainty', 'related', 'classification', 'progress'];
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
   const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles'),
@@ -165,6 +167,9 @@ async function catalogPartsPage(rawParams) {
     vehicle,el('div',{class:'fields'},
       catalogField('Модельный год','model_year',params.get('model_year'),{type:'number',min:1886,max:2200}),
       catalogField('Рынок автомобиля','vehicle_market',params.get('vehicle_market'),{maxLength:100,placeholder:'Например, EU'})),
+    el('div',{class:'fields'},catalogSelect('Связь с автомобилем','vehicle_certainty',
+      [['','Все связи'],['exact','Точно'],['check','Требует уточнения']],params.get('vehicle_certainty')),
+      catalogField('Двигатель или код содержит','vehicle_engine',params.get('vehicle_engine'),{maxLength:160,placeholder:'Например, J35Z8'})),
     params.has('vehicle_id')?el('p',{class:'notice'},'Проверьте годы, рынок и условия в карточке. Поиск не проверяет VIN.'):null,
     el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));

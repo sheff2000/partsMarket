@@ -602,3 +602,28 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .spec-grid .fit-row td:first-child::before{display:none}
   .spec-grid .fit-choice{align-items:center}
 }
+
+/* Vehicle directory and annual fitment review */
+.vehicle-directory{container:directory / inline-size}
+.vehicle-filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:16px}
+.vehicle-filters .field{min-width:0}
+.vehicle-directory .actions input{flex:1;min-width:160px}
+.vehicle-directory .help{margin:10px 0}
+.vehicle-directory :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.fit-table.disputed caption{color:#94271d}
+.fit-table .fit-registry{width:120px}
+.fit-year-value,.fit-selection{display:flex;gap:7px;align-items:center}
+.fit-year-value input,.fit-selection input{margin:0;width:17px;height:17px;accent-color:#14644b}
+.fit-selection{flex-wrap:wrap;gap:10px 16px;padding:10px 0;font-size:14px}
+.fit-selection button{font-size:13px;padding:8px 12px}
+.fit-selection .help,.fit-selection .check{margin:0}
+@container directory (max-width:800px){.vehicle-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}}
+@container directory (max-width:420px){.vehicle-filters{grid-template-columns:1fr}}
+@container fit (min-width:686px) and (max-width:940px){
+  .fit-review .fit-table .fit-registry{width:95px}
+  .fit-review .fit-table .fit-year{width:78px}
+  .fit-review .fit-table .fit-source{width:96px}
+}
+.fit-selection select{width:auto;max-width:100%;font-size:14px}
+.fit-table.conditional caption{color:#855414}
+.fit-table .fit-year-value input[hidden]{display:none}

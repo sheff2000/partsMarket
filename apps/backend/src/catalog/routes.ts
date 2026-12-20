@@ -96,7 +96,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     // Compiling the nested progress views costs more than executing these short admin reads.
     await c.query('SET LOCAL jit=off');
     const q = z.strictObject({ ...paging, name: z.string().max(500).default(''), brand_id: uuid.optional(),
-      type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),
+      type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),vehicle_engine:z.string().trim().min(1).max(160).optional(),
+      vehicle_certainty:z.enum(['exact','check']).optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),vehicle_market:z.string().trim().min(1).max(100).optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
       related:z.enum(['replacement','alternative','original','other','pending']).optional(),
@@ -105,13 +106,16 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
     if (q.brand_id) conditions.push(`p.brand_id=${bind(q.brand_id)}`);
-    if (q.vehicle_id || q.model_year || q.vehicle_market) {
+    if (q.vehicle_id || q.model_year || q.vehicle_market || q.vehicle_engine || q.vehicle_certainty) {
       const scope=[];
       if (q.vehicle_id) scope.push('f.vehicle_id='+bind(q.vehicle_id));
       if (q.model_year) scope.push(bind(q.model_year)+' BETWEEN f.year_from AND f.year_to');
-      if (q.vehicle_market) scope.push('catalog.strict_key(f.market)=catalog.strict_key('+bind(q.vehicle_market)+')');
-      conditions.push(`EXISTS(SELECT FROM fitment.checked_claims f WHERE f.part_id=p.id
-        AND f.verdict='fits' AND f.decision='confirmed' AND NOT f.stale AND NOT f.conflict AND ${scope.join(' AND ')})`);
+      if (q.vehicle_market) scope.push('vehicles.market_key(f.market)=vehicles.market_key('+bind(q.vehicle_market)+')');
+      if (q.vehicle_engine) scope.push("strpos(catalog.strict_key(f.details->>'engine'),catalog.strict_key("+bind(q.vehicle_engine)+"))>0");
+      if (q.vehicle_certainty) scope.push('a.certainty='+bind(q.vehicle_certainty));
+      conditions.push(`EXISTS(SELECT FROM fitment.checked_claims f JOIN fitment.active_links a
+        ON a.vehicle_id=f.vehicle_id AND a.model_year=f.year_from AND a.part_id=f.part_id WHERE f.part_id=p.id
+        AND f.decision='confirmed' AND NOT f.stale AND NOT f.conflict AND ${scope.join(' AND ')})`);
     }
     if (q.related) {
       const scope={

@@ -1283,7 +1283,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(path,'PUT',{...repeat,part_revision:other.revision,proposal}),409);
   });
 
-  const vehicleClaim={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
+  const vehicleClaim={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2023',year_to:'2023',
     market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
     trim:'',transmission:'',drive:'',equipment:''};
   it('keeps competing fitment drafts, reuses vehicles and filters only confirmed conflict-free matches',async()=>{
@@ -1302,27 +1302,40 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     };
     assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,1);
     const result=await search();
-    assert.equal(result.drafted,2);
+    assert.equal(result.drafted,4);
     assert.match(result.uncertainty,/исключена/);
     const read=async()=>ok(await reader.request(path)).claims;
     const rows=await read();
-    assert.equal(rows.length,2);
-    assert.ok(rows.every((f:Json)=>f.conflict && !f.vehicle_id && f.decision==='pending'));
+    assert.equal(rows.length,4);
+    assert.deepEqual(rows.filter((f:Json)=>f.conflict).map((f:Json)=>f.year_from),[2023,2023]);
+    assert.ok(rows.every((f:Json)=>!f.vehicle_id && f.decision==='pending' && f.year_from===f.year_to));
+    assert.ok(rows.filter((f:Json)=>f.verdict==='fits').every((f:Json)=>f.source_year_from===2021 && f.source_year_to===2023));
     assert.equal(ok(await owner.request('/api/fitment/vehicles')).vehicles.length,0);
     assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].fitment_review,true);
     assert.equal((await list()).recent_drafts[0].block,'fitment');
     const edit=(f:Json)=>({...basis(p),id:f.id,revision:f.revision,source_revision:f.current_revision,url:f.url,
       decision:'confirmed',claim:{...vehicleClaim,verdict:f.verdict,year_from:String(f.year_from)}});
-    const yes=edit(rows.find((f:Json)=>f.verdict==='fits')),no=edit(rows.find((f:Json)=>f.verdict==='excluded'));
+    const yes=edit(rows.find((f:Json)=>f.verdict==='fits' && f.year_from===2023)),no=edit(rows.find((f:Json)=>f.verdict==='excluded'));
     status(await reader.request(path,'PUT',yes),403);
     status(await owner.request(path,'PUT',yes,{csrf:false}),403);
     status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,year_to:'2018'}}),400);
     status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,verdict:'uncertain'}}),400);
+    status(await owner.request(path,'PUT',yes),409);
+    const select=(f:Json)=>({id:f.id,revision:f.revision,source_revision:f.current_revision});
+    const chosen=rows.filter((f:Json)=>!f.conflict).map(select);
+    const bulk={...basis(p),rows:chosen};
+    status(await reader.request(path+'/confirm','POST',bulk),403);
+    status(await owner.request(path+'/confirm','POST',bulk,{csrf:false}),403);
+    status(await owner.request(path+'/confirm','POST',{...bulk,rows:[...chosen,select(rows[0])]}),409);
+    assert.equal(ok(await owner.request('/api/fitment/vehicles')).vehicles.length,0);
+    assert.equal(ok(await owner.request(path+'/confirm','POST',bulk)).confirmed,2);
+    status(await owner.request(path+'/confirm','POST',bulk),409);
+    const version=ok(await owner.request('/api/fitment/vehicles')).vehicles[0],vehicle_id=version.id;
+    assert.deepEqual(version.years,[2021,2022]);
+    assert.equal((await list({vehicle_id,model_year:2023})).total,0);
+    ok(await owner.request(path,'PUT',{...no,decision:'rejected',claim:{...no.claim,note:'Другой артикул'}}));
     ok(await owner.request(path,'PUT',yes));
     status(await owner.request(path,'PUT',yes),409);
-    const vehicle_id=ok(await owner.request('/api/fitment/vehicles')).vehicles[0].id;
-    assert.equal((await list({vehicle_id})).total,0);
-    ok(await owner.request(path,'PUT',{...no,decision:'rejected',claim:{...no.claim,note:'Другой артикул'}}));
     assert.equal((await list({vehicle_id})).parts[0].id,p.id);
     assert.equal((await list({vehicle_id,type_id:randomUUID()})).total,0);
     assert.equal((await list({vehicle_id,model_year:2023,vehicle_market:'eu'})).total,1);
@@ -1343,6 +1356,68 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await save(p,{number:'NEW-FITMENT'});
     assert.equal((await list({vehicle_id})).total,0);
     assert.ok((await read())[0].stale);
+  });
+
+  it('separates trims, markets and model years without treating horsepower as another vehicle',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const add=(patch:Json,decision='confirmed')=>owner.request(path,'PUT',{...basis(p),revision:'0',decision,
+      claim:{...vehicleClaim,make:'Honda',model:'Accord',year_from:'2025',year_to:'2025',market:'США',trim:'EX-L',...patch},
+      url:'https://example.org/'+randomUUID()});
+    const directory=async()=>ok(await owner.request('/api/fitment/vehicles')).vehicles.filter((v:Json)=>v.model==='Accord');
+    const first=ok(await add({engine:'2.0 hybrid 146 hp'})).claims[0];
+    const candidate=ok(await add({market:'USA',trim:'EXL',engine:'2.0 hybrid 204 hp'},'pending')).claims.find((r:Json)=>r.decision==='pending');
+    assert.equal(candidate.matched_vehicle,first.vehicle_id);
+    assert.ok(candidate.matched_year);
+    ok(await add({trim:'Sport',verdict:'excluded'}));
+    assert.equal((await directory()).length,1);
+    assert.equal((await list({vehicle_id:first.vehicle_id,model_year:2025,vehicle_market:'US'})).total,1);
+    ok(await add({market:'Канада'}));
+    ok(await add({body:'Sedan'}));
+    ok(await add({trim:'Sport-L'}));
+    assert.equal((await directory()).length,4);
+    const range=ok(await add({year_from:'2021',year_to:'2026',trim:'Touring'},'pending')).claims.filter((r:Json)=>r.details.trim==='Touring');
+    assert.deepEqual(range.map((r:Json)=>r.year_from),[2021,2022,2023,2024,2025,2026]);
+    status(await add({year_from:'',year_to:''}),400);
+    status(await add({trim:'Sport, EX-L'}),400);
+    const multi=ok(await add({trim:'S, SL, SV',modification:'2.5 S, SL, SV'},'pending')).claims.find((r:Json)=>r.details.trim==='S, SL, SV');
+    const split={...basis(p),rows:[{id:multi.id,revision:multi.revision,source_revision:multi.current_revision}]};
+    const versions=ok(await owner.request(path+'/split','POST',split)).claims.filter((r:Json)=>r.source_id===multi.source_id);
+    assert.deepEqual(versions.map((r:Json)=>r.modification).sort(),['2.5 S','2.5 SL','2.5 SV']);
+    assert.ok(versions.every((r:Json)=>r.decision==='pending' && !r.vehicle_id));
+    status(await owner.request(path+'/split','POST',split),409);
+    const unknown=ok(await add({year_from:'',year_to:'',verdict:'uncertain'},'pending')).claims.find((r:Json)=>r.verdict==='uncertain');
+    assert.equal(unknown.matched_year,false);
+    assert.equal((await directory()).length,4);
+    assert.equal((await db.query("SELECT count(*) FROM vehicles.model_years WHERE model_id=$1",[(await directory())[0].model_id])).rows[0].count,'1');
+  });
+
+  it('keeps directory membership independent from exact and conditional part links',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const claim={...vehicleClaim,model:'Independent',trim:'Premium',engine:'2.0 Hybrid',verdict:'uncertain'};
+    const body={...basis(p),revision:'0',url:'https://example.org/uncertain',decision:'pending',claim};
+    const draft=ok(await owner.request(path,'PUT',body)).claims[0];
+    const request={...basis(p),rows:[{id:draft.id,revision:'1',source_revision:draft.current_revision}]};
+    const created=ok(await owner.request(path+'/confirm','POST',{...request,mode:'directory'})).claims[0];
+    const vehicle_id=created.matched_vehicle;
+    assert.ok(vehicle_id && created.matched_year && !created.vehicle_id);
+    assert.equal((await list({vehicle_id})).total,0);
+    assert.equal((await preview(p)).card.fitment.length,0);
+    status(await owner.request(path+'/confirm','POST',{...request,mode:'exact'}),409);
+    const linked=ok(await owner.request(path+'/confirm','POST',{...request,mode:'check'})).claims[0];
+    assert.equal(linked.certainty,'check');
+    assert.equal((await preview(p)).card.fitment[0].certainty,'check');
+    assert.equal((await list({vehicle_id,vehicle_certainty:'exact'})).total,0);
+    assert.equal((await list({vehicle_id,vehicle_certainty:'check',vehicle_engine:'hybrid'})).total,1);
+    assert.equal((await list({vehicle_id,vehicle_engine:'diesel'})).total,0);
+    const edit={...body,id:linked.id,source_revision:linked.current_revision,revision:linked.revision,
+      decision:'confirmed',certainty:'exact',claim:{...claim,verdict:'fits'}};
+    const exact=ok(await owner.request(path,'PUT',edit)).claims[0];
+    assert.equal((await preview(p)).card.fitment[0].certainty,'exact');
+    assert.equal((await list({vehicle_id,vehicle_certainty:'exact'})).total,1);
+    const unlinked=ok(await owner.request(path,'PUT',{...edit,decision:'pending',revision:exact.revision})).claims[0];
+    assert.equal(unlinked.vehicle_id,null);
+    assert.equal(unlinked.matched_vehicle,vehicle_id);
+    assert.equal((await preview(p)).card.fitment.length,0);
   });
 
   it('requires a separately verified diagram from the same part and invalidates changed positions',async()=>{
