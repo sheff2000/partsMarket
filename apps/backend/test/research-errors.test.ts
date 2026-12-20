@@ -18,3 +18,18 @@ it('explains provider and structured output failures without returning response 
   await check(response('secret'),/JSON/);
   await check(response('{"sources":[],"uncertainty":"","attributes":"secret"}'),/поле attributes/);
 });
+
+it('sends the same fitment vocabulary to Claude and still requires web evidence',async()=>{
+  const input={brand:'Example',number:'01',block:'fitment',model:'claude-haiku-5-5',prompt_version:5} as const;
+  const vehicle_vocabulary={models:[{make:'Honda',model:'Accord',trims:['EX-L']}],partial:true};
+  let sent;
+  const request:typeof fetch=async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    sent=JSON.parse(body.messages[0].content).vehicle_vocabulary;
+    return Response.json({stop_reason:'end_turn',usage:{input_tokens:1,output_tokens:1},content:[
+      {type:'text',text:JSON.stringify({sources:[],vehicles:[],uncertainty:''})},
+    ]});
+  };
+  await assert.rejects(searchPart(input,'secret',request,{vehicle_vocabulary}),/Нет подтверждения веб-поиска/);
+  assert.deepEqual(sent,vehicle_vocabulary);
+});

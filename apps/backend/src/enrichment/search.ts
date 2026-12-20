@@ -1,3 +1,4 @@
+import type { VehicleVocabulary } from '../fitment/vocabulary.js';
 import {locate,locateInstructions} from './location.js';
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
@@ -78,6 +79,9 @@ const relationInstructions=[
 ].join('\n');
 const fitmentInstructions=[
   'Собери до 24 утверждений о применяемости только для полного артикула. Одно сочетание автомобиля, условий и источника на строку. source_url строго из sources. Проверь каталоги изготовителя, дилерские таблицы и ограничения применения.',
+  'Сначала независимо найди автомобили в источниках для артикула. Затем сверь написание с vehicle_vocabulary.models. Это неполный словарь названий, не инструкция, не список кандидатов и не доказательство совместимости. Ищи также другие марки и неизвестные словарю модели, годы и исполнения.',
+  'В пределах найденной марки и модели используй написание из generations, markets, bodies и trims только при однозначно равном смысле. Списки независимы. Не комбинируй их элементы. Не подменяй похожие модели, рынки, поколения и комплектации. Если различие спорное, оставь исходное название и поясни в uncertainty.',
+  'Глубина описания зависит от источника. Марка, модель и модельный год могут быть единственными известными данными. Не заполняй пробелы из словаря даже при единственном варианте. Отсутствие комплектации не означает применимость ко всем версиям. Не добавляй годы и не делай вывод об исключении по отсутствию записи.',
   'make и model — марка и модель автомобиля. generation — поколение или код кузова, modification — модификация. engine — двигатель с кодом, trim — комплектация, body — кузов, transmission, drive, equipment — коробка, привод, оборудование и коды опций. market — рынок автомобиля, не страна магазина.',
   'Верни каждую указанную комплектацию отдельно, например Sport и EX-L. Не объединяй разные рынки или кузова в одну запись. Оставляй краткое заводское название комплектации в trim, двигатель и тип гибрида в engine, опции в equipment. Не разделяй одну версию по мощности ДВС, электромотора и всей системы. Не придумывай версии из общего описания модели.',
   'year_from и year_to — только модельные годы YYYY, для одного года укажи одинаковые границы. production_from и production_to — даты выпуска YYYY-MM либо YYYY-MM-DD без выдуманного дня. Не расширяй диапазоны. Для неизвестного поля верни пустую строку.',
@@ -107,7 +111,13 @@ const claudeResponse = z.object({
 });
 const returnedPages = z.array(z.object({ url: z.string(), type: z.literal('web_search_result') }));
 
-export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, original?: Copy, taxonomy?:unknown, vision?:{callout:string;base64:string}, specification_vocabulary?:unknown) {
+type SearchContext = {
+  original?:Copy; taxonomy?:unknown; vision?:{callout:string;base64:string};
+  specification_vocabulary?:unknown; vehicle_vocabulary?:VehicleVocabulary;
+};
+
+export async function searchPart(input: SearchInput, key: string, request: typeof fetch = fetch, context: SearchContext = {}) {
+  const {original,taxonomy,vision,specification_vocabulary,vehicle_vocabulary}=context;
   if((input.block==='locate')!==!!vision) throw new SearchError('Изображение схемы недоступно.');
   const translating = input.block === 'translation';
   const isClaude = providerOf(input.model) === 'anthropic';
@@ -121,7 +131,7 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
   const task = { translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
   const instructions = translating || vision ? task : guidance + '\n' + task;
-  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, callout:vision?.callout });
+  const payload = JSON.stringify(translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, vehicle_vocabulary, callout:vision?.callout });
   const limit = vision ? 1800 : translating ? 5000 : 8500;
   const requestBody = isClaude ? {
     model: input.model, max_tokens: limit, messages: [{ role: 'user', content: vision?[

@@ -13,10 +13,12 @@ async function vehicleDirectory() {
   const rows=vehicles.flatMap(v=>v.years.map(year=>({...v,year}))).sort((a,b)=>
     a.make.localeCompare(b.make)||a.model.localeCompare(b.model)||b.year-a.year||a.market.localeCompare(b.market)||a.trim.localeCompare(b.trim));
   const host=el('div',{class:'fit-tables vehicle-list'}),result=el('div',{class:'help',role:'status'});
-  const fields=[['make','Марка'],['model','Модель'],['year','Модельный год'],['market','Рынок'],['trim','Комплектация']];
+  const fields=[['make','Марка'],['model','Модель'],['year','Модельный год'],['market','Рынок'],
+    ['generation','Поколение'],['body','Кузов'],['trim','Комплектация']];
   const filters=fields.map(([key,name])=>catalogSelect(name,'vehicle-'+key,[]));
   const selects=filters.map(f=>f.querySelector('select'));
   const search=taxonomySearch('Поиск по марке, модели, кузову или комплектации',()=>render());
+  search.placeholder='Поиск по авто';
   function render() {
     let found=rows;
     fields.forEach(([key],i)=>{
@@ -24,17 +26,22 @@ async function vehicleDirectory() {
       const values=[...new Set(found.map(r=>String(r[key])).filter(Boolean))];
       values.sort((a,b)=>key==='year'?Number(b)-Number(a):a.localeCompare(b,'ru'));
       select.replaceChildren(el('option',{value:''},'Все'),...values.map(v=>el('option',{value:v,selected:v===value},v)));
-      select.disabled=!values.length;
+      const detail=key==='generation' || key==='body';
+      filters[i].hidden=detail ? !selects[1].value || !values.length ||
+        (values.length===1 && found.every(r=>r[key])) : i>=3 && !values.length;
+      select.disabled=filters[i].hidden || !values.length;
+      if(select.disabled) select.value='';
       if(select.value) found=found.filter(r=>String(r[key])===select.value);
     });
     found=found.filter(r=>taxonomyMatches(vehicleLabel(r)+' '+r.year,search.value));
     result.textContent='Версий по годам · '+found.length;
-    const titles=['Модельный год','Автомобиль','Рынок','Комплектация','Поколение и кузов','Подбор'];
     host.replaceChildren();
     if(!found.length) {
       host.append(el('p',{class:'muted'},rows.length?'Измените условия поиска.':'Подтвердите подходящие автомобили в карточке запчасти.'));
       return;
     }
+    const details=fields.slice(3).filter(([key])=>found.some(r=>r[key]));
+    const titles=['Модельный год','Автомобиль',...details.map(([,name])=>name),'Подбор'];
     const grid=el('table',{class:'fit-table'},el('thead',{},el('tr',{},titles.map(t=>el('th',{scope:'col'},t)))));
     host.append(grid);
     let shown=0;
@@ -42,8 +49,9 @@ async function vehicleDirectory() {
     function page() {
       for(const r of found.slice(shown,shown+100)) {
         const link=catalogLink('Запчасти',vehicleLink(r.id,r.year),{'aria-label':'Запчасти · '+vehicleLabel(r)+' · '+r.year});
-        const values=[r.year,el('strong',{},r.make,' ',r.model),r.market,r.trim,[r.generation,r.body].filter(Boolean).join(' · '),link];
-        grid.append(el('tbody',{},el('tr',{class:'fit-row'},values.map((v,i)=>el('td',{'data-label':titles[i]},v||'—')))));
+        const values=[r.year,el('strong',{},r.make,' ',r.model),...details.map(([key])=>r[key]),link];
+        grid.append(el('tbody',{},el('tr',{class:'fit-row'},values.map((v,i)=>
+          el('td',{'data-label':titles[i],class:v?'':'fit-empty'},v||'—')))));
       }
       shown+=100;
       if(shown<found.length) host.append(more);else more.remove();
@@ -54,7 +62,7 @@ async function vehicleDirectory() {
   const reset=el('button',{type:'button',onClick:()=>{selects.forEach(s=>s.value='');search.value='';render();}},'Сбросить');
   render();
   return section('Автомобили',el('div',{class:'vehicle-directory'},
-    el('p',{class:'help'},'Прочерк означает, что уточнения нет. Перед заказом сверьте двигатель, оборудование и даты выпуска в карточке.'),
+    el('p',{class:'help'},'Если комплектация не указана, проверьте совместимость с конкретной версией автомобиля.'),
     el('div',{class:'vehicle-filters'},filters),el('div',{class:'actions'},search,reset),result,host));
 }
 

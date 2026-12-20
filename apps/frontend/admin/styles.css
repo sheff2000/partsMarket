@@ -605,8 +605,10 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 
 /* Vehicle directory and annual fitment review */
 .vehicle-directory{container:directory / inline-size}
-.vehicle-filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:16px}
+.vehicle-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-top:16px}
+.vehicle-list .fit-table{width:100%}
 .vehicle-filters .field{min-width:0}
+.vehicle-filters .field[hidden]{display:none}
 .vehicle-directory .actions input{flex:1;min-width:160px}
 .vehicle-directory .help{margin:10px 0}
 .vehicle-directory :focus-visible{outline:2px solid #145e95;outline-offset:2px}

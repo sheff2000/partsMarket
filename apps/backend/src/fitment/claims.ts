@@ -1,3 +1,4 @@
+import { matchVehicles } from './vocabulary.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -30,10 +31,11 @@ export function claimValues(d:Claim) {
 type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
 export async function saveLeads(c:pg.PoolClient,run:Run,rows:(Claim & {source_url:string})[]) {
   let saved=0;
-  for(const {source_url,...d} of rows) {
+  for(const {lead:{source_url,...d},market_key,trim_key} of await matchVehicles(c,rows)) {
     const values=claimValues(d);
-    // Changes to wording alone must not reopen an already rejected claim.
-    const key=createHash('sha256').update(JSON.stringify([...values.slice(0,8),values[9]]).toLowerCase()).digest('hex');
+    // The spelling used for display can change when the directory grows.
+    const identity=claimValues({...d,market:market_key,trim:trim_key});
+    const key=createHash('sha256').update(JSON.stringify([...identity.slice(0,8),identity[9]]).toLowerCase()).digest('hex');
     const range=!!d.year_from && !!d.year_to && d.year_from!==d.year_to;
     const result=await c.query(`INSERT INTO fitment.claims(part_id,source_id,source_revision,make,model,generation,modification,
       year_from,year_to,market,verdict,note,details,run_id,proposal_key,updated_by,source_year_from,source_year_to)

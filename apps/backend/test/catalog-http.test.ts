@@ -1,3 +1,4 @@
+import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -63,6 +64,8 @@ const mockResearch = {
     const car={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
       market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
       trim:'',transmission:'',drive:'',equipment:'',source_url:pages[0]};
+    const knownCar={...car,make:'hONda',model:'ACCORD',generation:'ii',market:'USA',trim:'EXL',year_from:'2025',year_to:'2025',
+      production_from:'',production_to:'',engine:'2.0 hybrid',modification:''};
     const other={brand:'Related Brand',number:'NEW-01',name:'Фильтр',conditions:'Только EU',reason:'Таблица замен',
       kind:'replaced_by',quantity:'',source_url:pages[0]+'#position'};
     const result = body.text.format.name==='part_relations' ? {
@@ -73,7 +76,13 @@ const mockResearch = {
         {...other,number:'BAD',source_url:'https://invented.example/'},{...other,number:''}],
     } : body.text.format.name==='part_fitment' ? {
       sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta'})),uncertainty:'Сверить годы',
-      vehicles:[car,{...car,verdict:'excluded',source_url:pages[1],year_from:'2023'},car,
+      vehicles:JSON.parse(body.input).part_number==='FIT-LOOKUP' ? [
+        knownCar,{...knownCar,market:'US',trim:'EX L'},
+        {...knownCar,market:'',trim:'',generation:''},
+        {...knownCar,market:'',trim:'Sport',generation:'',verdict:'uncertain'},
+        {...knownCar,year_from:'2026',year_to:'2026'},
+        {...knownCar,make:'unrelated',model:'OTHER',generation:'ii',market:'US',trim:'EXL',verdict:'excluded'},
+      ] : [car,{...car,verdict:'excluded',source_url:pages[1],year_from:'2023'},car,
         {...car,source_url:'https://invented.example/'},{...car,year_to:'2019'}],
     } : body.text.format.name==='part_media' ? {
       sources:[{url:pages[0],source_name:'Test',original_name:'Filter',findings:'Две позиции'}],uncertainty:'',
@@ -1389,6 +1398,83 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(unknown.matched_year,false);
     assert.equal((await directory()).length,4);
     assert.equal((await db.query("SELECT count(*) FROM vehicles.model_years WHERE model_id=$1",[(await directory())[0].model_id])).rows[0].count,'1');
+  });
+
+  it('uses vehicle spellings in batch and single searches without inventing levels, years or links',async()=>{
+    const peer=await part(), target=await part(peer.brand_id,'FIT-LOOKUP'), unrelated=await part();
+    const type=(await db.query("SELECT id FROM taxonomy.part_types WHERE name='Фильтр'")).rows[0];
+    ok(await classify(peer,'0',type.id,[]));
+    ok(await classify(unrelated,'0',type.id,[]));
+    const assign=async(p:Json,make:string,model:string,certainty='exact')=>ok(await owner.request('/api/fitment/parts/'+p.id,'PUT',{
+      ...basis(p),revision:'0',decision:'confirmed',certainty,url:'https://example.org/'+randomUUID(),
+      claim:{...vehicleClaim,make,model,year_from:'2025',year_to:'2025',market:'США',trim:'EX-L',note:'Internal note'},
+    })).claims[0];
+    const linked=await assign(peer,'Honda','Accord');
+    await assign(peer,'Conditional','Other','check');
+    await assign(unrelated,'Unrelated','Other');
+    const before=ok(await owner.request('/api/fitment/vehicles')).vehicles;
+    const path='/api/fitment/parts/'+target.id,history='/api/research/parts/'+target.id;
+    const settings=ok(await owner.request('/api/research/settings'));
+    const order={settings_revision:settings.revision,model:'gpt-5.4-mini'};
+    const wait=async()=>{
+      for(let i=0;i<150;i++){
+        const run=ok(await owner.request(history)).runs.find((r:Json)=>r.block==='fitment');
+        if(run.status==='running'){await delay(40);continue;}
+        assert.equal(run.status,'completed',run.error);
+        assert.equal(run.prompt_version,5);
+        return run.result;
+      }
+      assert.fail('Fitment timed out');
+    };
+    const batch=ok(await owner.request('/api/research/batch','POST',{...order,parts:[{id:target.id,...basis(target)}],
+      blocks:['fitment','classification']}));
+    assert.equal(batch.count,2);
+    const result=await wait();
+    const sent=researchRequests.at(-1)!;
+    assert.equal(sent.text.format.name,'part_fitment');
+    assert.match(sent.instructions,/vehicle_vocabulary/);
+    const terms=JSON.parse(sent.input).vehicle_vocabulary.models;
+    assert.deepEqual(terms.map((m:Json)=>m.model),['Accord']);
+    assert.ok(terms[0].trims.includes('EX-L') && terms[0].markets.includes('США'));
+    assert.ok(!sent.input.includes(peer.id) && !sent.input.includes('Internal note') && !sent.input.includes('2025'));
+    assert.equal(result.vehicles[0].trim,'EXL'); // The source response stays available in history.
+    assert.equal(result.drafted,5);
+    assert.deepEqual(ok(await owner.request('/api/fitment/vehicles')).vehicles,before);
+    const rows=ok(await owner.request(path)).claims;
+    assert.ok(rows.every((r:Json)=>!r.vehicle_id && r.decision==='pending'));
+    const exact=rows.find((r:Json)=>r.matched_year && r.model==='Accord');
+    assert.equal(exact.matched_vehicle,linked.vehicle_id);
+    assert.deepEqual([exact.make,exact.market,exact.generation,exact.details.trim,exact.details.engine],
+      ['Honda','США','II','EX-L','2.0 hybrid']);
+    const extra=rows.find((r:Json)=>r.year_from===2026);
+    assert.equal(extra.matched_vehicle,linked.vehicle_id);
+    assert.equal(extra.matched_year,false);
+    const exclusion=rows.find((r:Json)=>r.verdict==='excluded');
+    assert.equal(exclusion.model,'Other'); // outside the prompt
+    assert.equal(exclusion.market,'США');
+    assert.equal(exclusion.matched_year,true);
+    assert.equal(rows.find((r:Json)=>r.verdict==='uncertain').details.trim,'Sport');
+    const short=rows.find((r:Json)=>r.model==='Accord' && !r.details.trim);
+    assert.deepEqual([short.market,short.generation,short.details.body,short.matched_vehicle],['','','',null]);
+    const confirmed=ok(await owner.request(path+'/confirm','POST',{...basis(target),mode:'check',
+      rows:[{id:short.id,revision:short.revision,source_revision:short.current_revision}]})).claims.find((r:Json)=>r.id===short.id);
+    assert.ok(confirmed.vehicle_id && confirmed.vehicle_id!==linked.vehicle_id);
+    assert.equal((await list({brand_id:target.brand_id,vehicle_id:confirmed.vehicle_id,model_year:2025})).total,1);
+    assert.equal((await list({brand_id:target.brand_id,vehicle_id:linked.vehicle_id})).total,1);
+    ok(await owner.request(history,'POST',{...basis(target),...order,block:'fitment'}));
+    assert.equal((await wait()).drafted,0);
+    assert.equal(ok(await owner.request(path)).claims.find((r:Json)=>r.id===short.id).certainty,'check');
+  });
+
+  it('prioritizes named models, bounds vehicle context and keeps sparse models without optional terms',async()=>{
+    const make='AutoVocabulary',p=await part((await brand(make)).id,'SPARSE','Крыло Coupe');
+    await db.query(`SELECT vehicles.register_version($1,'Model '||i,'','USA','','EXL',2020,$2)
+      FROM generate_series(1,70) i`,[make,ownerId]);
+    await db.query("SELECT vehicles.register_version($1,'Coupe','','','','',2021,$2)",[make,ownerId]);
+    const terms=await vehicleVocabulary(pool,p.id);
+    assert.deepEqual(terms.models[0],{make,model:'Coupe'});
+    assert.ok(terms.partial && terms.models.length<=64 && JSON.stringify(terms.models).length<=9001);
+    assert.equal(JSON.stringify(terms).includes('2021'),false);
   });
 
   it('keeps directory membership independent from exact and conditional part links',async()=>{

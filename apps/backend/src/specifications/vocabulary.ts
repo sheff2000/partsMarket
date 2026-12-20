@@ -1,3 +1,4 @@
+import { relatedParts } from '../taxonomy/peers.js';
 import type pg from 'pg';
 
 type Parameter = {
@@ -7,21 +8,8 @@ type Parameter = {
 type Attribute = {parameter:string;value:string;unit:string;source_urls:string[]};
 const key=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase().replaceAll('ё','е');
 
-// Compare terminology, never use another article as evidence. Count a part only once
-// even if it shares several categories, and prefer the more specific type match.
 export async function vocabulary(db:pg.Pool|pg.PoolClient,id:string,hints?:{type?:string;categories:string[]}) {
-  const {rows}=await db.query<Parameter>(`WITH selected AS (
-    SELECT coalesce((SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=$1),$2::uuid) AS type_id
-  ), categories AS (
-    SELECT category_id FROM taxonomy.part_categories WHERE part_id=$1
-    UNION ALL SELECT unnest($3::uuid[]) WHERE NOT EXISTS(SELECT FROM taxonomy.part_categories WHERE part_id=$1)
-  ), peers AS (
-    SELECT part_id,bool_or(by_type) AS by_type FROM (
-      SELECT b.part_id,true AS by_type FROM selected JOIN taxonomy.part_type_assignments b USING(type_id)
-      UNION ALL
-      SELECT b.part_id,false FROM categories JOIN taxonomy.part_categories b USING(category_id)
-    ) matches WHERE part_id<>$1 GROUP BY part_id
-  ), usage AS (
+  const {rows}=await db.query<Parameter>(`${relatedParts}, usage AS (
     SELECT v.parameter_id, v.value, bool_or(by_type) AS by_type, count(*) AS n
     FROM peers JOIN specs.checked_values v USING(part_id)
     WHERE v.reviewed_at IS NOT NULL AND v.state='known' AND NOT v.stale
