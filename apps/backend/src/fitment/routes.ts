@@ -60,7 +60,9 @@ async function read(c:pg.PoolClient,id:string) {
     ORDER BY r.started_at DESC,r.id DESC LIMIT 1`,[id])).rows[0];
   const diagrams=(await c.query(`SELECT id,title,code,configuration,callout FROM media.checked_items
     WHERE part_id=$1 AND position_id IS NOT NULL AND NOT stale ORDER BY title,callout`,[id])).rows;
-  return {claims,latest,diagrams};
+  const rechecks=(await c.query(`SELECT DISTINCT ON (vehicle_id,model_year,engine) *
+    FROM fitment.lookup($1) WHERE derived ORDER BY vehicle_id,model_year,engine,claim_id`,[id])).rows;
+  return {claims,latest,diagrams,rechecks};
 }
 
 export function registerFitment(route:Route,fail:Fail,audit:Audit) {

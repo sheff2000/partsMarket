@@ -238,6 +238,8 @@ async function catalogPartsPage(rawParams) {
   }
   const progress = p => el('div', { class: 'pm-progress', id:'progress-'+p.id },
     el('div',{class:'pm-states'},
+      p.vehicle_match?openPart(p,p.vehicle_match==='exact'?'Точно подходит':'Требует уточнения',null,
+        'pm-state '+(p.vehicle_match==='exact'?'ready':'review'),'fitment'):null,
       p.failures.map(f=>openPart(p,['Ошибка · '+researchLabels[f.block],el('span',{},f.error)],null,'pm-state failed','errors')),
       !['draft','stale','ready','failed'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
         ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
@@ -248,6 +250,7 @@ async function catalogPartsPage(rawParams) {
       p.tax_review ? openPart(p,'Проверить · Рубрики',null,'pm-state review','classification') : null,
       p.relation_count ? openPart(p,(p.relation_stale?'Сверить · ':p.relation_review?'Проверить · ':'')+'Связи деталей · '+p.relation_count,
         null,'pm-state '+(p.relation_stale || p.relation_review?'review':'ready'),'relations') : null,
+      p.fitment_rechecks?openPart(p,'Перепроверить авто · '+p.fitment_rechecks,null,'pm-state review','fitment'):
       p.fitment_count ? openPart(p,(p.fitment_stale?'Сверить · ':p.fitment_review?'Проверить · ':'')+'Автомобили · '+p.fitment_count,
         null,'pm-state '+(p.fitment_stale || p.fitment_review?'review':'ready'),'fitment') : null,
       p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,

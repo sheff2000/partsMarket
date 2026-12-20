@@ -637,3 +637,8 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .fit-table .fit-expand{padding:5px 9px;color:#145e95;font-weight:600}
 .fit-table .fit-expand:focus-visible{outline:2px solid #145e95}
 .fit-table .fit-open .fit-annual{background:#e6f3ee}
+.fit-rechecks{margin:12px 0;padding:10px 12px;background:#fff8eb;border-left:3px solid #bc790e;font-size:14px}
+.fit-rechecks summary{font-weight:650;color:#75430a;cursor:pointer}
+.fit-rechecks .fit-scope span{overflow-wrap:anywhere}
+.fit-rechecks .fit-verify{flex-shrink:0;white-space:nowrap;padding:6px 10px;font-size:13px}
+.fit-rechecks :focus-visible{outline:2px solid #145e95}

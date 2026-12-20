@@ -103,7 +103,7 @@ function partPreview(id,editor,actions,panels) {
     const {card,review}=data;
     const side=el('aside',{class:'pv-checks'});
     const total=Object.values(edition.checks).filter(Boolean).length;
-    const issues=Object.values(review).some(r=>r.pending||r.stale||r.proposal||r.restricted);
+    const issues=Object.values(review).some(r=>r.pending||r.stale||r.rechecks||r.proposal||r.restricted);
     side.append(el('h3',{},'Проверка карточки'),
       el('div',{class:'pv-score '+(edition.ready_for_review?'ok':'')},
         el('strong',{},total,' из 4'),
@@ -112,7 +112,7 @@ function partPreview(id,editor,actions,panels) {
       el('div',{class:'pv-meter'},Object.values(edition.checks).map(ok=>el('span',{class:ok?'filled':''}))));
     function row(block,label,info,required=false) {
       const r=review[block]||{};
-      const warnings=[r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
+      const warnings=[r.rechecks && 'Перепроверить · '+r.rechecks,r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
         r.pending && 'На проверке · '+r.pending,r.proposal && 'Есть предложения ИИ',r.restricted && 'Нет разрешения · '+r.restricted].filter(Boolean);
       const status=required?'missing':warnings.length?'review':info?'ok':'empty';
       side.append(button([el('span',{},el('strong',{},label),el('small',{},info||(warnings.length?'Пока скрыто':'Нет данных')),

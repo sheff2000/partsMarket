@@ -82,10 +82,15 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
     decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
-  const cars=(await c.query(`SELECT make,model,generation,modification,market,year_from,year_to,details,note,
-    verdict,stale,conflict,decision='pending' AS pending,a.certainty FROM fitment.checked_claims f
-    LEFT JOIN fitment.active_links a ON a.vehicle_id=f.vehicle_id AND a.model_year=f.year_from AND a.part_id=f.part_id
-    WHERE f.part_id=$1 AND decision<>'rejected' ORDER BY verdict,make,model,year_from,id`,[id])).rows;
+  const cars=(await c.query(`SELECT f.make,f.model,coalesce(a.generation,f.generation) AS generation,f.modification,
+    coalesce(a.market,f.market) AS market,f.year_from,f.year_to,
+    CASE WHEN a.derived THEN f.details||jsonb_build_object('body',a.body,'trim',a.trim_name,'engine',a.engine)
+      ELSE f.details END AS details,f.verdict,f.stale,f.conflict,f.decision='pending' AS pending,
+    a.certainty,a.derived,a.broader,CASE WHEN a.derived THEN '' ELSE f.note END AS note
+    FROM fitment.checked_claims f LEFT JOIN fitment.lookup($1) a ON a.claim_id=f.id
+    WHERE f.part_id=$1 AND f.decision<>'rejected' ORDER BY f.verdict,f.make,f.model,f.year_from,f.id,a.trim_name`,[id])).rows;
+  const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
+  const visibleCars=cars.filter(r=>current(r) && !r.broader && (r.verdict==='excluded' || r.certainty));
   // Look up an unresolved opposite proposal on either endpoint, including variants of a number.
   const links=(await c.query(`WITH edges AS (
     SELECT r.kind,r.conditions,r.quantity,r.stale,r.decision='pending' AS pending,r.part_id<>$1 AS incoming,
@@ -105,7 +110,6 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
     LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id ORDER BY e.kind,b.name,n.number`,[id])).rows;
 
-  const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
   const stats=(rows:pg.QueryResultRow[])=>({
     pending:rows.filter(r=>r.pending && !r.stale).length,stale:rows.filter(r=>r.stale).length,
     conflicts:rows.filter(r=>r.conflict).length,
@@ -136,14 +140,14 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
       regions:r.reference?[]:allowed.filter(child=>!child.reference && child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
         .map(child=>child.region),
     })),
-    fitment:cars.filter(r=>current(r) && (r.verdict==='excluded' || r.certainty)).map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})=>
-      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})),
+    fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,derived})=>
+      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,...(derived?{derived:true}:{})})),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other})=>
       ({kind,brand,number,incoming,conditions,quantity,...(kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
-    media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
+    media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:{...stats(cars.filter(r=>!r.derived)),rechecks:visibleCars.filter(r=>r.derived).length},relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
   return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,

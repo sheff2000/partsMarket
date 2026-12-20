@@ -105,18 +105,24 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
+    const scope:string[]=[];
+    if (q.vehicle_id) scope.push('a.vehicle_id='+bind(q.vehicle_id));
+    if (q.model_year) scope.push('a.model_year='+bind(q.model_year));
+    if (q.vehicle_market) scope.push('vehicles.market_key(a.market)=vehicles.market_key('+bind(q.vehicle_market)+')');
+    if (q.vehicle_engine) scope.push("strpos(catalog.strict_key(a.engine),catalog.strict_key("+bind(q.vehicle_engine)+"))>0");
+    if (q.vehicle_certainty) scope.push('a.certainty='+bind(q.vehicle_certainty));
+    const vehicleParams=params.slice();
+    const vehicleMatch=scope.join(' AND ');
     if (q.brand_id) conditions.push(`p.brand_id=${bind(q.brand_id)}`);
-    if (q.vehicle_id || q.model_year || q.vehicle_market || q.vehicle_engine || q.vehicle_certainty) {
-      const scope=[];
-      if (q.vehicle_id) scope.push('f.vehicle_id='+bind(q.vehicle_id));
-      if (q.model_year) scope.push(bind(q.model_year)+' BETWEEN f.year_from AND f.year_to');
-      if (q.vehicle_market) scope.push('vehicles.market_key(f.market)=vehicles.market_key('+bind(q.vehicle_market)+')');
-      if (q.vehicle_engine) scope.push("strpos(catalog.strict_key(f.details->>'engine'),catalog.strict_key("+bind(q.vehicle_engine)+"))>0");
-      if (q.vehicle_certainty) scope.push('a.certainty='+bind(q.vehicle_certainty));
-      conditions.push(`EXISTS(SELECT FROM fitment.checked_claims f JOIN fitment.active_links a
-        ON a.vehicle_id=f.vehicle_id AND a.model_year=f.year_from AND a.part_id=f.part_id WHERE f.part_id=p.id
-        AND f.decision='confirmed' AND NOT f.stale AND NOT f.conflict AND ${scope.join(' AND ')})`);
-    }
+    const linked='SELECT DISTINCT part_id FROM fitment.part_links';
+    const candidates=[];
+    if(q.vehicle_id) candidates.push('model_id=coalesce((SELECT model_id FROM vehicles.scopes WHERE id=$1),$1::uuid)');
+    if(q.model_year) candidates.push('model_year=$'+(q.vehicle_id?2:1));
+    const narrowed=linked+(candidates.length?' WHERE '+candidates.join(' AND '):'');
+    if(vehicleMatch) conditions.push(`p.id IN (SELECT l.part_id FROM (${narrowed}) l
+      CROSS JOIN LATERAL fitment.lookup(l.part_id) a WHERE ${vehicleMatch})`);
+    const rechecks=`p.id IN (SELECT l.part_id FROM (${linked}) l
+      CROSS JOIN LATERAL fitment.lookup(l.part_id) a WHERE a.derived)`;
     if (q.related) {
       const scope={
         replacement:"r.kind IN ('replaces','replaced_by')",alternative:"r.kind IN ('alternative','original')",
@@ -164,7 +170,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     if (q.progress && !mine) {
       const filters: Record<string, string> = {
         working: "progress.state NOT IN ('empty','ready')", draft: 'progress.has_draft',
-        ready: 'progress.texts_ready', review: 'progress.needs_review', stale: 'progress.stale',
+        ready: 'progress.texts_ready', review: 'progress.needs_review', stale: '(progress.stale OR '+rechecks+')',
       };
       conditions.push(filters[q.progress] ?? 'progress.state=' + bind(q.progress));
     }
@@ -182,6 +188,20 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${progressJoin} ${where}
       ORDER BY ${order}p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+    if(parts.length) {
+      const matched=await c.query(`SELECT l.part_id,
+        count(DISTINCT (a.vehicle_id,a.model_year,a.engine)) FILTER(WHERE a.derived)::int AS recheck_count,
+        ${vehicleMatch?`bool_and(a.certainty='exact') FILTER(WHERE ${vehicleMatch})`:'NULL'} AS exact_match
+        FROM (SELECT DISTINCT part_id FROM fitment.part_links WHERE part_id=ANY($${vehicleParams.length+1}::uuid[])) l
+        CROSS JOIN LATERAL fitment.lookup(l.part_id) a GROUP BY l.part_id`,
+        [...vehicleParams,parts.map(p=>p.id)]);
+      const byPart=new Map(matched.rows.map(r=>[r.part_id,r]));
+      for(const p of parts) {
+        const match=byPart.get(p.id);
+        p.fitment_rechecks=match?.recheck_count??0;
+        if(vehicleMatch) p.vehicle_match=match?.exact_match?'exact':'check';
+      }
+    }
     const failures=await latestFailures(c,parts.filter(p=>['failed','running'].includes(p.state)).map(p=>p.id));
     for(const part of parts) part.failures=failures.get(part.id)??[];
     if (actor.permissions.includes('suppliers.read')) {
