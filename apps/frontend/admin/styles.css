@@ -690,7 +690,12 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .vehicle-directory .help{margin:10px 0}
 .vehicle-directory :focus-visible{outline:2px solid #145e95;outline-offset:2px}
 .fit-table.disputed caption{color:#94271d}
-.fit-table .fit-registry{width:120px}
+.fit-table .fit-registry{width:128px}
+.fit-table .fit-directory{display:block;margin-top:4px;padding:4px 6px;color:#145e95;border-color:#bdd1df;max-width:100%}
+.fit-conflict{padding:10px 12px;background:#fff8eb;color:#633d0b;border-left:3px solid #bc790e;font-size:14px;line-height:1.45}
+.fit-conflict>div{margin-top:5px}
+.fit-conflict a{display:inline-block;max-width:100%;vertical-align:top}
+.fit-editor .fit-directory-hint{flex-basis:100%;margin:0;color:#4c6072;font-size:13px}
 .fit-year-value,.fit-selection{display:flex;gap:7px;align-items:center}
 .fit-year-value input,.fit-selection input{margin:0;width:17px;height:17px;accent-color:#14644b}
 .fit-selection{flex-wrap:wrap;gap:10px 16px;padding:10px 0;font-size:14px}
@@ -699,7 +704,7 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 @container directory (max-width:800px){.vehicle-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}}
 @container directory (max-width:420px){.vehicle-filters{grid-template-columns:1fr}}
 @container fit (min-width:686px) and (max-width:940px){
-  .fit-review .fit-table .fit-registry{width:95px}
+  .fit-review .fit-table .fit-registry{width:105px}
   .fit-review .fit-table .fit-year{width:78px}
   .fit-review .fit-table .fit-source{width:96px}
 }

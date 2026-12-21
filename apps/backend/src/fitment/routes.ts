@@ -198,8 +198,14 @@ export function registerFitment(route:Route,fail:Fail,audit:Audit) {
     for(const item of items) await audit(c,actor,'fitment.claim.saved','fitment.claims',item.id,'success',
       {part_id:id,before:JSON.stringify(old),after:JSON.stringify({...item,vehicle_id:vehicleId,certainty:vehicleId?d.certainty:null})});
     const result=await read(c,id);
-    if(vehicleId && result.claims.some(row=>row.id===items[0].id && row.conflict))
-      fail(409,'Найдено пересечение с исключением. Сначала устраните расхождение.');
+    const conflict=vehicleId && result.claims.find(row=>row.id===items[0].id && row.conflict);
+    if(conflict) {
+      const opposite=result.claims.find(row=>conflict.conflict_ids.includes(row.id));
+      const scope=opposite && [opposite.make,opposite.model,opposite.year_from,opposite.market,opposite.generation,
+        opposite.details.trim,opposite.details.body,opposite.details.engine,opposite.details.equipment].filter(Boolean).join(' · ');
+      fail(409,'Связь не создана. Есть пересечение с исключением'+(scope?' «'+scope+'»':'')+
+        '. Сохраните черновик и сравните условия в «Подробнее».');
+    }
     return result;
   });
 }

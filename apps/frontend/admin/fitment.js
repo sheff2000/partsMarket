@@ -5,6 +5,7 @@ const vehicleLink=(id,year)=>catalogPath('parts','',new URLSearchParams({vehicle
 const compoundTrim=r=>/[,;/]/.test(r.details.trim);
 const singleYear=r=>r.year_from && r.year_from===r.year_to;
 const canRegister=r=>r.decision==='pending' && !r.stale && singleYear(r) && !compoundTrim(r);
+const needsRegistration=r=>canRegister(r) && (!r.matched_year || r.new_engine);
 const canLink=r=>canRegister(r) && r.verdict==='fits' && !r.conflict;
 const fitGroup=r=>r.conflict?'disputed':r.certainty==='check'?'conditional':r.verdict;
 
@@ -171,7 +172,7 @@ function fitmentTables(rows,language,controls) {
         const pending=current.filter(r=>r.decision==='pending').length;
         const approved=current.filter(r=>r.decision==='confirmed' && !r.conflict).length;
         const stale=batch.length-current.length;
-        const additions=current.filter(r=>canRegister(r) && (!r.matched_year || r.new_engine));
+        const additions=current.filter(needsRegistration);
         const summary={
           year:el('strong',{},first.year_from),
           model:lines(first.make+' '+first.model,fitNames(current.map(r=>r.generation))),
@@ -229,13 +230,56 @@ function fitmentBlock(part,actions) {
   let data,version=0,refreshDeferred=false;
   const selected=new Set();
   const selectionBar=el('div',{class:'fit-selection'});
-  function selectRows() {
+  const identityOf=row=>join([vehicleLabel(row),row.details.engine,fitRange(row.year_from,row.year_to)]);
+  function submitRows(rows,mode) {
+    const refs=rows.map(r=>({id:r.id,revision:r.revision,source_revision:r.current_revision}));
+    return api(path+'/confirm',{method:'POST',body:{part_revision:part.revision,brand_revision:part.brand_revision,rows:refs,mode}});
+  }
+  function directoryButton(row,error) {
+    const add=button('Только в рубрикатор',()=>catalogSubmit(add,async()=>{
+      const host=editor.open?editor.querySelector('form'):list;
+      const restore=selected.size?{mode:selectionBar.querySelector('select').value,
+        rows:new Map(data.claims.filter(r=>selected.has(r.id)).map(r=>[r.id,r]))}:null;
+      host.inert=true;
+      error.textContent='';
+      try {
+        data=await submitRows([row],'directory');
+      } catch(e) {
+        error.textContent=errorText(e);
+        error.scrollIntoView({block:'nearest'});
+        return;
+      } finally {host.inert=false;}
+      version++;
+      refreshDeferred=false;
+      if(editor.open) editor.close();
+      render(restore);
+      status.textContent=identityOf(row)+' в рубрикаторе. Связь с запчастью не создана.';
+      const cell=list.querySelector('[data-claim="'+row.id+'"] .fit-registry>div');
+      cell?.append(el('small',{},'Добавлено без связи с запчастью'));
+      focusRow(row.id);
+    }),'fit-directory catalog-write');
+    add.setAttribute('aria-label','Только в рубрикатор · '+identityOf(row)+' · Без связи с запчастью');
+    return add;
+  }
+  function conflictInfo(row) {
+    if(!row.conflict) return null;
+    const conflicts=(row.conflict_ids||[]).map(id=>data.claims.find(r=>r.id===id)).filter(Boolean);
+    const condition=r=>el('div',{},el('strong',{},verdictLabel[r.verdict]),' · ',
+      join([fitRange(r.year_from,r.year_to),r.market,r.generation,r.details.trim||'Комплектация не указана',
+        r.details.body,r.details.engine,r.details.transmission,r.details.drive,r.details.equipment]),
+      ' · ',sourceLink({url:r.url,source_name:new URL(r.url).hostname.replace(/^www\./,'')}));
+    return el('div',{class:'fit-conflict'},
+      el('strong',{},'Условия могут пересекаться. Подтверждение недоступно.'),
+      condition(row),conflicts.map(condition),
+      el('div',{},'Сверьте источники. Уточните условия и сохраните черновик для повторной проверки. Отклоняйте только ошибочные сведения.'));
+  }
+  function selectRows(restore) {
     const mode=el('select',{'aria-label':'Действие с выбранными автомобилями'},
       el('option',{value:'exact'},'Связать · Точно'),
       el('option',{value:'check'},'Связать · Требует уточнения'),
       el('option',{value:'directory'},'Только в рубрикатор'));
     const available=data.claims.filter(canRegister);
-    const eligible=r=>mode.value==='directory'?(!r.matched_year || r.new_engine):mode.value==='check'?!r.conflict && r.verdict!=='excluded':canLink(r);
+    const eligible=r=>mode.value==='directory'?needsRegistration(r):mode.value==='check'?!r.conflict && r.verdict!=='excluded':canLink(r);
     let candidates=[];
     const boxes=list.querySelectorAll('.fit-select');
     const total=el('span');
@@ -248,13 +292,13 @@ function fitmentBlock(part,actions) {
       update();
     }});
     const confirm=button('',()=>catalogSubmit(confirm,async()=>{
-      const rows=candidates.filter(r=>selected.has(r.id)).map(r=>({id:r.id,revision:r.revision,source_revision:r.current_revision}));
+      const rows=candidates.filter(r=>selected.has(r.id));
       if(!rows.length || rows.length>100) return;
       const action=mode.value;
       list.inert=true;
       message.textContent='Идёт подтверждение…';
       try {
-        data=await api(path+'/confirm',{method:'POST',body:{part_revision:part.revision,brand_revision:part.brand_revision,rows,mode:action}});
+        data=await submitRows(rows,action);
         version++;
         selected.clear();render();
         status.textContent=action==='directory'?'Обработано строк · '+data.processed+'. Автомобили добавлены без связи с запчастью.':
@@ -295,8 +339,17 @@ function fitmentBlock(part,actions) {
       update();
     };
     if(!available.some(canLink)) mode.value=available.some(r=>!r.conflict && r.verdict!=='excluded')?'check':'directory';
+    if(restore) mode.value=restore.mode;
     selectionBar.replaceChildren(mode,el('label',{class:'check'},all,total),confirm,message);
     mode.onchange();
+    if(restore) {
+      for(const r of candidates) {
+        const old=restore.rows.get(r.id);
+        if(old && old.revision===r.revision && old.current_revision===r.current_revision) selected.add(r.id);
+      }
+      for(const box of boxes) box.checked=selected.has(box.value);
+      update();
+    }
   }
   function focusRow(id) {
     const target=list.querySelector('[data-claim="'+id+'"] .fit-decision .fit-edit');
@@ -334,11 +387,12 @@ function fitmentBlock(part,actions) {
     const verified=row.decision==='confirmed' && !row.stale && !row.conflict;
     const rejected=row.decision==='rejected';
     const state=rejected?'Отклонено':row.conflict?'Расхождение':row.stale?'Сверить заново':verified?(data.rechecks.some(r=>r.claim_id===row.id)?'Перепроверить':row.certainty==='check'?'Требует уточнения':row.certainty==='exact'?'Точно':'Подтверждено'):'На проверке';
-    const identity=join([vehicleLabel(row),fitRange(row.year_from,row.year_to)]);
+    const identity=identityOf(row);
     const source=sourceLink({url:row.url,source_name:new URL(row.url).hostname.replace(/^www\./,'')});
     source.title=row.search_name||row.source_name;
     const toggle=button('Подробнее',()=>{
       more.hidden=!more.hidden;
+      if(row.conflict && !more.hidden && !note.querySelector('.fit-conflict')) note.prepend(conflictInfo(row));
       toggle.setAttribute('aria-expanded',String(!more.hidden));
       toggle.textContent=more.hidden?'Подробнее':'Свернуть';
     },'fit-more');
@@ -371,9 +425,11 @@ function fitmentBlock(part,actions) {
     choice.append(error);
     const match=!singleYear(row)?'Уточнить год':compoundTrim(row)?'Несколько версий':
       row.matched_year?row.new_engine?'Дополнить двигатель':'Есть в рубрикаторе':
-      row.verdict==='excluded'?'Нет в рубрикаторе':!row.matched_model?'Новая модель':!row.known_year?'Новый год':
+      !row.matched_model?'Новая модель':!row.known_year?'Новый год':
       row.details.trim && !row.known_trim?'Новая комплектация':'Уточнение условий';
-    const registry=row.matched_year && !compoundTrim(row) && (row.matched_vehicle!==row.matched_model || row.vehicle_id)?catalogLink(match,vehicleLink(row.matched_vehicle,row.year_from)):el('span',{},match);
+    const registry=el('div',{},row.matched_year && !compoundTrim(row) && (row.matched_vehicle!==row.matched_model || row.vehicle_id)
+      ?catalogLink(match,vehicleLink(row.matched_vehicle,row.year_from)):match);
+    if(manage && needsRegistration(row)) registry.append(directoryButton(row,error));
     if(manage && compoundTrim(row) && row.decision==='pending' && !row.stale) {
       const split=button('Разделить',()=>{
         const variants=row.details.trim.split(/[,;/]/).map(s=>s.trim());
@@ -391,14 +447,14 @@ function fitmentBlock(part,actions) {
     }
     return [el('div',{},source,toggle),registry,choice];
   }
-  function render() {
+  function render(restore=null) {
     const visible=data.claims.filter(r=>r.decision!=='rejected'),rejected=data.claims.filter(r=>r.decision==='rejected');
     const pending=visible.filter(r=>r.decision==='pending'||r.stale||r.conflict).length;
     count.textContent=visible.length?' · Строк '+visible.length+(pending?' · Проверить '+pending:''):'';
     controls.open=new Set([...list.querySelectorAll('.fit-open [data-claim]')].map(line=>line.dataset.claim));
     list.replaceChildren();
     selected.clear();
-    if(visible.some(r=>r.conflict)) list.append(el('p',{class:'notice'},'Есть пересечение применяемости и исключений. Сверьте годы, рынок и модификацию. Спорные строки исключены из подбора.'));
+    if(visible.some(r=>r.conflict)) list.append(el('p',{class:'notice'},'Спорные строки исключены из подбора. Откройте «Подробнее», чтобы сравнить условия. «Только в рубрикатор» добавляет автомобиль без связи с запчастью.'));
     if(data.rechecks.length) {
       const review=el('details',{class:'fit-rechecks',open:true},
         el('summary',{},'Перепроверить применяемость · '+data.rechecks.length),
@@ -427,7 +483,7 @@ function fitmentBlock(part,actions) {
       list.append(el('p',{class:'help'},'В сводке собраны сведения за год. Откройте строки источников и проверьте сочетание рынка, комплектации и двигателя. «Из» указывает диапазон источника.'));
       if(bulk) list.append(selectionBar);
       list.append(fitmentTables(visible,'ru',controls));
-      if(bulk) selectRows();
+      if(bulk) selectRows(restore);
     }
     if(rejected.length) list.append(el('details',{},el('summary',{},'Отклонено · ',rejected.length),fitmentTables(rejected,'ru',controls)));
   }
@@ -478,10 +534,13 @@ function fitmentBlock(part,actions) {
     const certainty=catalogSelect('Связь с запчастью','certainty',[['exact','Точно'],['check','Требует уточнения']],
       row.certainty||'exact');
     const body=el('div',{class:'fit-fields'},
-      el('h3',{id:'fit-title'},row.parent?'Перепроверить применяемость':row.id?join([vehicleLabel(row),fitRange(row.year_from,row.year_to)]):'Добавить автомобиль'),
+      el('h3',{id:'fit-title'},row.parent?'Перепроверить применяемость':row.id?identityOf(row):'Добавить автомобиль'),
+      conflictInfo(row),
       row.parent?el('p',{class:'help'},'Исходная связь · ',vehicleLabel(row.parent),' · ',sourceLink(row.parent),
         '. Укажите источник для этой версии. Исходная связь сохранится.'):null,
-      row.id?el('p',{},sourceLink(row),row.findings && !row.stale?' · '+row.findings:''):field('Страница с данными','url',2048,{type:'url',required:true}),
+      !row.id?field('Страница с данными','url',2048,{type:'url',required:true}):
+        row.conflict?(row.findings && !row.stale?el('details',{},el('summary',{},'Описание источника'),row.findings):null):
+        el('p',{},sourceLink(row),row.findings && !row.stale?' · '+row.findings:''),
       row.stale?el('p',{class:'notice'},'Источник, схема или артикул изменились. Сверьте сведения заново.'):null,
       el('p',{class:'help'},'Выберите версию из подсказок или введите новую. Для добавления в рубрикатор укажите один модельный год.'),
       row.source_year_from?el('p',{class:'help'},'Диапазон источника · ',fitRange(row.source_year_from,row.source_year_to),'. Изменения касаются только этой строки.'):null,
@@ -499,15 +558,21 @@ function fitmentBlock(part,actions) {
         diagrams.length?catalogSelect('Подтверждённая позиция на схеме','diagram_id',[['','Без связи'],...diagrams],row.diagram_id):null),
       field('Условия, сомнения или причина отклонения','note',1200,{tag:'textarea',rows:2}),
       row.id?el('div',{class:'help'},row.decision==='rejected'?'Проверьте условия и сохраните черновик или подтвердите запись.':
-        (row.vehicle_id?'При отклонении связь с авто снимется. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
+        (row.vehicle_id?'Сохранение черновика или отклонение снимет связь с авто. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
       error);
-    const form=el('form',{},body,el('div',{class:'actions'},el('button',{type:'submit',class:'primary',value:'confirmed'},'Подтвердить'),
-        el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
+    const register=needsRegistration(row)?directoryButton(row,error):null;
+    const directoryHint='«Только в рубрикатор» добавит автомобиль без связи с запчастью.';
+    const hint=register?el('div',{class:'fit-directory-hint',role:'status'},directoryHint):null;
+    const form=el('form',{},body,el('div',{class:'actions'},hint,
+        row.conflict?null:el('button',{type:'submit',class:'primary',value:'confirmed'},'Подтвердить'),
+        register,
+        el('button',{type:'submit',class:row.conflict?'primary':'',value:'pending'},'Сохранить черновик'),
         row.id && row.decision!=='rejected'?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,button('Закрыть без сохранения',()=>editor.close())));
     const f=form.elements;
     function sync(event){
       const excluded=f.verdict.value==='excluded', uncertain=f.verdict.value==='uncertain';
-      certainty.hidden=excluded;
+      certainty.hidden=excluded || !!row.conflict;
+      if(row.conflict) return;
       f.certainty.querySelector('[value=exact]').disabled=uncertain;
       if(uncertain) f.certainty.value='check';
       else if(row.parent && !excluded && f.verdict.value==='fits' && event?.target===f.verdict) f.certainty.value='exact';
@@ -515,11 +580,17 @@ function fitmentBlock(part,actions) {
         f.certainty.value==='check'?'Связать с уточнением':'Связать точно';
     }
     f.verdict.onchange=f.certainty.onchange=sync;sync();
+    const original=new FormData(form);
     form.oninput=()=>{
+      if(register) {
+        register.disabled=[...new FormData(form)].some(([name,value])=>original.get(name)!==value);
+        hint.textContent=register.disabled?'Чтобы добавить автомобиль отдельно, сначала сохраните изменения в черновике.':directoryHint;
+      }
+      if(!refreshDeferred) error.textContent='';
       const field=form.querySelector('[aria-invalid=true]');
       if(field) {
         field.removeAttribute('aria-invalid');field.removeAttribute('aria-describedby');
-        form.querySelector('.fit-fields').append(error);error.textContent='';
+        form.querySelector('.fit-fields').append(error);
       }
     };
     form.onkeydown=e=>{
@@ -528,6 +599,7 @@ function fitmentBlock(part,actions) {
     form.onsubmit=e=>{
       e.preventDefault();
       const decision=e.submitter?.value||'pending';
+      if(row.conflict && decision==='confirmed') return;
       const {url,diagram_id,certainty,...claim}=formValues(form);
       if(row.id && row.year_from && !row.year_to && claim.year_from===String(row.year_from) && !claim.year_to && decision==='confirmed')
         return invalid(f.year_to,'Источник указывает только начало диапазона. Для подтверждения укажите проверенный год в обоих полях.');

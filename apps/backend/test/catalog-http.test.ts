@@ -1625,6 +1625,61 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await preview(p)).card.fitment.length,0);
   });
 
+  it('identifies only overlapping equipment claims and can register disputed cars without linking a part',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const add=async(trim:string,equipment:string,verdict='fits')=>{
+      const url='https://example.org/fit/'+encodeURIComponent(trim+equipment);
+      const claim={...vehicleClaim,model:'Equipment',trim,equipment,verdict};
+      const {claims}=ok(await owner.request(path,'PUT',{...basis(p),revision:'0',url,decision:'pending',claim}));
+      return claims.find((r:Json)=>r.url===url);
+    };
+    const ref=(r:Json)=>({id:r.id,revision:r.revision,source_revision:r.current_revision});
+    const withFog=await add('','Без A-SPEC; с противотуманными фарами','excluded');
+    const sport=await add('A-SPEC','','excluded');
+    const plain=await add('','Без A-SPEC; без противотуманных фар');
+    assert.deepEqual(plain.conflict_ids,[]);
+    const tech=await add('TECH','KA');
+    assert.deepEqual(tech.conflict_ids,[withFog.id]);
+    const blocked=await owner.request(path,'PUT',{...basis(p),...ref(tech),url:tech.url,decision:'confirmed',
+      claim:{...vehicleClaim,model:'Equipment',trim:'TECH',equipment:'KA'}});
+    status(blocked,409);
+    assert.match(blocked.data.error,/Без A-SPEC; с противотуманными фарами/);
+    const confirm=(rows:Json[],mode:string)=>owner.request(path+'/confirm','POST',{...basis(p),rows:rows.map(ref),mode});
+    for(const mode of ['exact','check']) status(await confirm([tech],mode),409);
+    const {claims}=ok(await confirm([tech,withFog,sport],'directory'));
+    assert.ok(claims.every((r:Json)=>r.matched_year && !r.vehicle_id && r.decision==='pending'));
+    assert.deepEqual(claims.find((r:Json)=>r.id===withFog.id).conflict_ids,[tech.id]);
+    assert.equal(claims.find((r:Json)=>r.id===sport.id).conflict,false);
+    assert.equal((await preview(p)).card.fitment.length,0);
+    const edit=(equipment:string)=>owner.request(path,'PUT',{...basis(p),...ref(tech),url:tech.url,decision:'pending',
+      claim:{...vehicleClaim,model:'Equipment',trim:'TECH',equipment}});
+    const corrected=ok(await edit('KA; без ПТФ')).claims.find((r:Json)=>r.id===tech.id);
+    assert.equal(corrected.conflict,false);
+    ok(await confirm([corrected],'exact'));
+    assert.equal((await preview(p)).card.fitment.length,1);
+    const mixed=await add('Base','без ПТФ; с ПТФ');
+    assert.deepEqual(mixed.conflict_ids,[withFog.id]);
+    assert.ok((await add('EX','с ПТФ')).conflict);
+  });
+
+  it('keeps explicit equipment restrictions when projecting a general link onto new trims',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const add=async(verdict:string,equipment:string)=>ok(await owner.request(path,'PUT',{...basis(p),revision:'0',
+      url:'https://example.org/'+randomUUID(),decision:'confirmed',
+      claim:{...vehicleClaim,model:'Limited scope',engine:'',verdict,equipment}}));
+    await add('excluded','с ПТФ');
+    await add('fits','Без A-SPEC; без ПТФ');
+    for(const trim of ['A-SPEC','TECH']) {
+      await db.query("SELECT vehicles.register_version('Example','Limited scope','II','EU','',$1,2023,$2)",[trim,ownerId]);
+    }
+    const {rechecks}=ok(await owner.request(path));
+    assert.deepEqual(rechecks.map((r:Json)=>r.trim_name),['TECH']);
+    const projected=(await preview(p)).card.fitment.filter((r:Json)=>r.derived);
+    assert.equal(projected.length,1);
+    assert.equal(projected[0].certainty,'check');
+    assert.equal(projected[0].details.equipment,'Без A-SPEC; без ПТФ');
+  });
+
   it('requires a separately verified diagram from the same part and invalidates changed positions',async()=>{
     const p=await part(),path='/api/fitment/parts/'+p.id,media='/api/media/parts/'+p.id;
     const diagram={...basis(p),revision:'0',kind:'diagram',caption:'Схема',url:'https://example.org/diagram',
