@@ -14,7 +14,7 @@
 | `suppliers/`, `configuration/` | [Імпорт прайсів](../../docs/operations/supplier-imports.md), [зв’язки з каталогом](../../docs/operations/part-links.md) і курс USD |
 | `catalog/`, `taxonomy/` | Деталі, бренди, номери, типи та категорії |
 | `enrichment/` | [Черга завдань ШІ](../../docs/operations/ai-research.md), налаштування, ліміти й результати |
-| `mcp/` | [Локальний STDIO-сервер і міст](../../docs/operations/mcp.md) для читання каталогу та імпорту чернеток Codex |
+| `mcp/` | [Локальний STDIO-сервер і міст](../../docs/operations/mcp.md) для читання каталогу та імпорту чернеток Codex у шість блоків картки |
 | `content/`, `specifications/`, `media/` | Тексти та джерела, характеристики, фото і схеми |
 | `fitment/`, `relations/` | Автомобілі за модельними роками, застосовність і зв’язки запчастин |
 | `preview/` | [Попередній перегляд](../../docs/architecture/0011-card-preview.md), переклади полів, SEO та ціна у гривнях |
