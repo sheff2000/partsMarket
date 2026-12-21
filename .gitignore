@@ -55,3 +55,6 @@ backups/
 # Future local database volumes
 /infra/docker/volumes/
 /infra/docker/.env
+
+# Local Codex project configuration
+/.codex/config.toml

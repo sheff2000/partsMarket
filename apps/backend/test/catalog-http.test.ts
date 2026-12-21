@@ -1,3 +1,7 @@
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { startBridge } from '../src/mcp/bridge.js';
 import { contextFor, dictionary, recentPaths } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import assert from 'node:assert/strict';
@@ -2340,5 +2344,102 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await list({...q,progress:'working'})).parts[0].text_review,false);
     await save(draft,{number:'CAT-NEW'});
     status(await owner.request(research+'/'+textId+'/restore','POST',{}),409);
+  });
+  it('imports Codex drafts via real MCP stdio without provider calls or editorial overwrites', async () => {
+    const b=await brand('Example MCP'), p=await part(b.id,'001-AB','Тестовый фильтр',['001AB']);
+    const other=await part(b.id,'002-AB');
+    const dir=await mkdtemp('/tmp/pm-mcp-');
+    const path=dir+'/test.sock';
+    const bridge=await startBridge(pool,path,[p.id]);
+    const client=new Client({name:'partsmarket-test',version:'1'});
+    try {
+      await client.connect(new StdioClientTransport({command:process.execPath,
+        args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
+      const {tools}=await client.listTools();
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','save_research_draft','search_parts']);
+      const call=async(name:string,args:Json,error=false)=>{
+        const r=await client.callTool({name,arguments:args});
+        const first=r.content[0];
+        assert.ok(first?.type==='text');
+        assert.equal(Boolean(r.isError),error,first.text);
+        return error ? first.text : JSON.parse(first.text);
+      };
+      const read=()=>call('get_part',{part_id:p.id});
+      const submit=(args:Json,error=false)=>call('save_research_draft',args,error);
+      await call('search_parts',{limit:21},true);
+      await call('search_parts',{sql:'SELECT 1'},true);
+      assert.equal((await call('search_parts',{number:'001AB',brand:b.name})).items[0].id,p.id);
+      const pending=await call('get_pending_parts',{brand:b.name,state:'empty',limit:1});
+      assert.ok(pending.next);
+      assert.equal((await call('get_pending_parts',{brand:b.name,after:pending.next})).items.length,1);
+      assert.ok((await call('get_catalog_dictionaries',{kind:'parameters',part_id:p.id})).items.length);
+      const {part_id,brand:label,number,part_revision,brand_revision,snapshot}=await read();
+      const url='https://example.org/mcp';
+      const a={parameter:'Высота',value:'42',unit:'mm',basis:'Сверено с таблицей',source_urls:[url]};
+      const payload={part_id,brand:label,number,part_revision,brand_revision,snapshot,block:'specifications',
+        sources:[{url,source_name:'Example MCP',original_name:'Filter',brand:label,number:'001AB',origin:'manufacturer',
+          accessed_on:'2025-01-01',findings:'Высота фильтра 42 мм'}],
+        attributes:[a,{...a,parameter:'Длина',condition:'Только EU'},
+          {...a,parameter:'Ширина'},{...a,parameter:'Ширина',value:'48'}],unknown:['Материал']};
+      const used=async()=>ok(await owner.request('/api/research/settings')).used;
+      const initial=await used();
+      await submit({...payload,part_id:other.id},true);
+      await submit({...payload,finish:true},true);
+      await submit({...payload,number:'other'},true);
+      await submit({...payload,brand_revision:'111111'},true);
+      await submit({...payload,sources:[{...payload.sources[0],number:'001 AB'}]},true);
+      await submit({...payload,attributes:[{...a,source_urls:['https://other.example/']} ]},true);
+      // Force a failure at the last step, after all pending values have been inserted.
+      await db.query('REVOKE INSERT ON staff.audit_events FROM partsmarket_app');
+      try {
+        await submit(payload,true);
+        const rolledBack=await read();
+        assert.equal(rolledBack.latest,null);
+        assert.deepEqual(rolledBack.sources,[]);
+        assert.deepEqual(rolledBack.values,[]);
+      } finally {
+        await db.query('GRANT INSERT ON staff.audit_events TO partsmarket_app');
+      }
+      const [one,two]=await Promise.all([submit(payload),submit(payload)]);
+      assert.equal(one.run_id,two.run_id);
+      assert.notEqual(one.repeated,two.repeated);
+      assert.deepEqual(one.drafted,['Высота']);
+      assert.equal(await used(),initial);
+      const history=ok(await owner.request('/api/research/parts/'+p.id)).runs;
+      assert.equal(history.length,1);
+      assert.equal(history[0].origin,'codex_mcp');
+      assert.equal(history[0].author,'Codex (MCP)');
+      assert.equal(history[0].usage,null);
+      assert.match(history[0].result.uncertainty,/Материал/);
+      const specs=ok(await owner.request('/api/specifications/parts/'+p.id));
+      assert.equal(specs.values.length,1);
+      assert.equal(specs.values[0].reviewed_at,null);
+      assert.equal(specs.sources.length,1);
+      assert.equal(specs.sources[0].decision,'pending');
+      const audit=await db.query(`SELECT u.status FROM staff.audit_events e JOIN staff.users u ON e.actor_user_id=u.id
+        WHERE u.is_codex AND e.resource_id=$1`,[one.run_id]);
+      assert.deepEqual(audit.rows,[{status:'disabled'}]);
+      const changed={...payload,attributes:[{...a,value:'50'}]};
+      await submit(changed,true);
+      const before=await read();
+      ok(await owner.request('/api/specifications/parts/'+p.id,'PUT',{part_revision,brand_revision,
+        revision:specs.values[0].revision,parameter_id:specs.values[0].parameter_id,state:'known',value:'43',
+        finish:true,sources:specs.values[0].sources}));
+      await submit({...changed,snapshot:before.snapshot},true);
+      const updated=await read();
+      assert.deepEqual((await submit({...changed,snapshot:updated.snapshot})).drafted,[]);
+      assert.equal((await read()).values[0].value,'43');
+      const source=specs.sources[0];
+      ok(await owner.request(contentPath(p)+'/sources/'+source.id+'/review','POST',
+        {...basis(p),revision:source.revision,decision:'rejected',review_note:'Неверный номер'}));
+      const latest=await read();
+      assert.match(await submit({...payload,snapshot:latest.snapshot,unknown:['Цвет']},true),/отклонённый/);
+      await save(p,{number:'CHANGED'});
+      await submit({...payload,snapshot:latest.snapshot},true);
+    } finally {
+      await client.close();
+      await new Promise<void>(resolve=>bridge.close(()=>resolve()));
+      await rmdir(dir);
+    }
   });
 });

@@ -1,0 +1,79 @@
+import express from 'express';
+import { lstat, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import type pg from 'pg';
+import { z } from 'zod';
+import { createRuntimePool } from '../db/runtime.js';
+import { inputs, Refusal, socketPath } from './contract.js';
+import { card, dictionaries, list } from './read.js';
+import { save } from './save.js';
+
+async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:unknown) {
+  switch(tool) {
+    case 'search_parts': return list(db,inputs.search_parts.parse(args),false);
+    case 'get_pending_parts': return list(db,inputs.get_pending_parts.parse(args),true);
+    case 'get_catalog_dictionaries': return dictionaries(db,inputs.get_catalog_dictionaries.parse(args));
+    case 'get_part': {
+      const {part_id}=inputs.get_part.parse(args);
+      return card(db,part_id,allowed.has(part_id));
+    }
+    case 'save_research_draft': {
+      const input=inputs.save_research_draft.parse(args);
+      if(!allowed.has(input.part_id)) throw new Refusal('Запись этой детали не разрешена.');
+      return save(db,input);
+    }
+    default: throw new Refusal('Неизвестная операция.');
+  }
+}
+
+export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
+  const allowed=new Set(z.array(z.uuid()).max(5).parse(ids));
+  const role=(await pool.query(`SELECT FROM pg_roles WHERE rolname=current_user AND current_user='partsmarket_app'
+    AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)`)).rowCount;
+  if(!role) throw new Error('Unsafe runtime role');
+  await mkdir(dirname(path),{recursive:true,mode:0o700});
+  const dir=await lstat(dirname(path));
+  if(!dir.isDirectory() || dir.uid!==process.getuid?.() || (dir.mode & 0o077)!==0)
+    throw new Error('Private socket directory required');
+  const app=express();
+  app.post('/:tool',express.json({limit:'256kb'}),async (req,res)=>{
+    const db=await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query("SET LOCAL statement_timeout='8s'; SET LOCAL jit=off");
+      const result=await invoke(db,allowed,req.params.tool!,req.body);
+      await db.query('COMMIT');
+      res.json(result);
+    } catch(error) {
+      await db.query('ROLLBACK');
+      if(error instanceof Refusal) res.status(409).json({error:error.message});
+      else if(error instanceof z.ZodError) res.status(400).json({error:'Проверьте поля запроса.'});
+      else res.status(500).json({error:'Операция не выполнена. Проверьте БД и миграции.'});
+    } finally {db.release();}
+  });
+  const reject:express.ErrorRequestHandler=(_error,_req,res,_next)=>{
+    res.status(400).json({error:'Запрос недоступен или превышен лимит.'});
+  };
+  app.use(reject);
+  const server=app.listen(path);
+  await once(server,'listening');
+  return server;
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const pool=createRuntimePool();
+  pool.on('error',()=>console.error('Соединение с БД прервано.'));
+  try {
+    const server=await startBridge(pool,socketPath,process.argv.slice(2));
+    console.error('partsMarket MCP · разрешено ID для записи:',process.argv.length-2);
+    const stop=()=>server.close(()=>void pool.end());
+    process.once('SIGTERM',stop);
+    process.once('SIGINT',stop);
+  } catch {
+    console.error('Проверьте ID, роль приложения, доступ к БД и каталог сокета.');
+    await pool.end();
+    process.exitCode=1;
+  }
+}
