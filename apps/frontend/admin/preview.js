@@ -38,8 +38,8 @@ function buyerCard(card,edition) {
   section(t('Идентификация','Ідентифікація'),parameters(card.identification));
   section('Характеристики',parameters(card.specifications));
   if(card.fitment.length) section(t('Применяемость','Застосовність'),[fitmentTables(card.fitment,language)]);
-  if(card.fitment.length) box.append(el('p',{class:'help'},t('Перед заказом сверьте исполнение и комплектацию автомобиля.',
-    'Перед замовленням звірте виконання та комплектацію автомобіля.')));
+  if(card.fitment.length) box.append(el('p',{class:'help'},t('Перед заказом сверьте рынок, исполнение и комплектацию автомобиля.',
+    'Перед замовленням звірте ринок, виконання та комплектацію автомобіля.')));
   const rolesUk={alternative:'Можливий аналог',pair:'Парна деталь',hardware:'Кріплення',required_with:'Потрібно для монтажу',
     optional_with:'Додатково для монтажу',same_assembly:'У тому самому вузлі',service_kit:'Сервісний комплект',repair_related:'Для супутнього ремонту'};
   const reverseUk={...rolesUk,alternative:'Ця деталь вказана як аналог для',hardware:'Ця деталь слугує кріпленням для',
@@ -103,7 +103,7 @@ function partPreview(id,editor,actions,panels) {
     const {review}=data,card=edition.card||data.card;
     const side=el('aside',{class:'pv-checks'});
     const total=Object.values(edition.checks).filter(Boolean).length;
-    const issues=Object.values(review).some(r=>r.pending||r.stale||r.rechecks||r.proposal||r.restricted);
+    const issues=Object.values(review).some(r=>r.pending||r.stale||r.proposal||r.restricted);
     side.append(el('h3',{},'Проверка карточки'),
       el('div',{class:'pv-score '+(edition.ready_for_review?'ok':'')},
         el('strong',{},total,' из 4'),
@@ -115,7 +115,7 @@ function partPreview(id,editor,actions,panels) {
       const missing=lang==='uk' && (field==='type'?original && !translated:Array.isArray(original) && translated.length<original.length);
       if(missing) info=Array.isArray(translated) && translated.length?'Показано '+translated.length+' из '+original.length:'Скрыто до перевода';
       const r=review[block]||{};
-      const warnings=[missing && 'Проверить перевод',r.rechecks && 'Перепроверить · '+r.rechecks,r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
+      const warnings=[missing && 'Проверить перевод',r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
         r.pending && 'На проверке · '+r.pending,r.proposal && 'Есть предложения ИИ',r.restricted && 'Нет разрешения · '+r.restricted].filter(Boolean);
       const status=required?'missing':warnings.length?'review':info?'ok':'empty';
       side.append(button([el('span',{},el('strong',{},label),el('small',{},info||(warnings.length?'Пока скрыто':'Нет данных')),

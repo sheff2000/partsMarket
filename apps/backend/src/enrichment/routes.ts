@@ -60,6 +60,31 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     return { ok: true };
   });
 
+  async function order(c:pg.PoolClient,d:{model?:string;settings_revision:string}) {
+    const config = (await c.query('SELECT * FROM enrichment.settings FOR UPDATE')).rows[0];
+    if (config.revision !== d.settings_revision) fail(409,'Настройки ИИ изменились. Обновите страницу.');
+    const model = d.model ?? config.model;
+    if (!config.enabled) fail(400,'ИИ выключен в настройках.');
+    if (!await secret(options,model)?.read()) fail(400,'Для выбранного провайдера не задан ключ API.');
+    await c.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Запуск прерван.'
+      WHERE status='running' AND dispatched_at<now()-interval '5 minutes'`);
+    return {config,model};
+  }
+  route('post',base+'/vehicles/:id','catalog.manage',async(c,req,res,actor)=>{
+    if(!authorize(actor.permissions)) fail(403);
+    const id=z.uuid().parse(req.params.id);
+    const {config,model}=await order(c,z.strictObject(selection).parse(req.body));
+    const car=(await c.query('SELECT * FROM vehicles.directory WHERE id=$1',[id])).rows[0];
+    if(!car) fail(404,'Автомобиль не найден.');
+    if((await c.query(today)).rows[0].used>=config.daily_limit) fail(429,'Дневной лимит исчерпан.');
+    const run=(await c.query(`INSERT INTO enrichment.runs(car_id,brand,number,block,language,model,started_by,prompt_version)
+      VALUES($1,$2,$3,'vehicle_copy','ru',$4,$5,6) ON CONFLICT DO NOTHING RETURNING id`,
+      [id,car.make,car.model,model,actor.id])).rows[0];
+    if(!run) fail(409,'Описание уже готовится.');
+    await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{vehicle_id:id,block:'vehicle_copy',model});
+    res.locals.afterCommit=()=>drainResearch(pool,options);
+    return {id:run.id};
+  });
   const path = base + '/parts/:id';
   route('get', path, 'catalog.read', async (c,req) => {
     const id = z.uuid().parse(req.params.id);
@@ -87,18 +112,12 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     if (!authorize(actor.permissions)) fail(403);
     const single = bulk ? null : launch.parse(req.body);
     const d = single ? { ...single, parts: [{ ...single, id: z.uuid().parse(req.params.id) }] } : batch.parse(req.body);
-    const config = (await c.query('SELECT * FROM enrichment.settings FOR UPDATE')).rows[0];
-    if (config.revision !== d.settings_revision) fail(409,'Настройки ИИ изменились. Обновите страницу.');
-    const model = d.model ?? config.model;
-    if (!config.enabled) fail(400,'ИИ выключен в настройках.');
-    if (!await secret(options,model)?.read()) fail(400,'Для выбранного провайдера не задан ключ API.');
+    const {config,model}=await order(c,d);
     const batchId = bulk ? randomUUID() : null;
     const ids: string[] = [];
     const blocks=single ? [single.block] : ('blocks' in d && d.blocks ? d.blocks : [d.block!]);
     const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = config.daily_limit - (await c.query(today)).rows[0].used;
-    await c.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Запуск прерван.'
-      WHERE status='running' AND dispatched_at<now()-interval '5 minutes'`);
     for (const part of d.parts) {
       const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number
         FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
@@ -130,7 +149,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
         const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN 5 WHEN $5 IN ('classification','relations','locate','specifications') THEN 4 WHEN $5='media' THEN 3 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN 6 WHEN $5 IN ('classification','relations','locate','specifications') THEN 4 WHEN $5='media' THEN 3 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
           [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');

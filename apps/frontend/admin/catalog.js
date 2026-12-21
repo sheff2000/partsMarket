@@ -139,18 +139,18 @@ async function catalogPage() {
 }
 async function catalogPartsPage(rawParams) {
   const canReadLinks = has('suppliers.read');
-  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'vehicle_engine', 'vehicle_certainty', 'related', 'classification', 'progress'];
+  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_certainty', 'related', 'classification', 'progress'];
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
   query.set('counts','1');
-  const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles'),
+  const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles?summary=1'),
     params.get('brand_id') ? api(`/api/catalog/brands/${encodeURIComponent(params.get('brand_id'))}`) : Promise.resolve({ brand: null })]);
   const picker = await catalogBrandPicker(selected.brand, { all: true });
-  const vehicle=catalogSelect('Автомобиль · подтверждённая применяемость','vehicle_id',
-    [['','Все версии'],...cars.vehicles.map(v=>[v.id,vehicleLabel(v)])],params.get('vehicle_id'));
+  const vehicle=catalogSelect('Автомобиль','vehicle_id',
+    [['','Все автомобили'],...cars.vehicles.map(v=>[v.id,vehicleLabel(v)])],params.get('vehicle_id'));
   if (cars.vehicles.length>10) {
     const select=vehicle.querySelector('select');
-    vehicle.insertBefore(taxonomySearch('Поиск марки, модели или модификации',query=>{
+    vehicle.insertBefore(taxonomySearch('Поиск марки, модели или года',query=>{
       for(const option of select.options) option.hidden=!!option.value && !option.selected && !taxonomyMatches(option.text,query);
     }),select);
   }
@@ -167,10 +167,8 @@ async function catalogPartsPage(rawParams) {
       ['original','Есть оригинал'],['alternative','Аналоги'],['other','Для установки и ремонта'],['pending','Связи на проверке']],params.get('related')),
     vehicle,el('div',{class:'fields'},
       catalogField('Модельный год','model_year',params.get('model_year'),{type:'number',min:1886,max:2200}),
-      catalogField('Рынок автомобиля','vehicle_market',params.get('vehicle_market'),{maxLength:100,placeholder:'Например, EU'})),
-    el('div',{class:'fields'},catalogSelect('Связь с автомобилем','vehicle_certainty',
-      [['','Все связи'],['exact','Точно'],['check','Требует уточнения']],params.get('vehicle_certainty')),
-      catalogField('Двигатель или код содержит','vehicle_engine',params.get('vehicle_engine'),{maxLength:160,placeholder:'Например, J35Z8'})),
+      catalogSelect('Связь с автомобилем','vehicle_certainty',
+        [['','Все связи'],['exact','Точно'],['check','Требует уточнения']],params.get('vehicle_certainty'))),
     params.has('vehicle_id')?el('p',{class:'notice'},'Проверьте годы, рынок и условия в карточке. Поиск не проверяет VIN.'):null,
     el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
@@ -270,14 +268,13 @@ async function catalogPartsPage(rawParams) {
     const metric=(block,label,value,waiting)=>link(block,marked([label,' ',el('strong',{},value)],value>0,waiting));
     const names={specifications:'Характеристики',media:'Фото и схемы',relations:'Связи',fitment:'Авто',ru:'Текст RU',uk:'Текст UA'};
     const alerts=new Set(p.recheck_blocks);
-    if(p.fitment_rechecks) alerts.add('fitment');
     const flags=el('div',{class:'pm-states'},
       p.vehicle_match?link('fitment',p.vehicle_match==='exact'?'Точно подходит':'Требует уточнения',
         'pm-state '+(p.vehicle_match==='exact'?'ready':'review')):null,
       p.failures.map(f=>link('errors',['Ошибка · '+researchLabels[f.block],el('span',{},f.error)],'pm-state failed')),
       p.state==='running'?el('span',{class:'pm-state running'},'Обработка ИИ'):null,
       [...alerts].map(key=>{
-        const label='Перепроверить · '+names[key]+(key==='fitment' && p.fitment_rechecks?' · '+p.fitment_rechecks:'');
+        const label='Перепроверить · '+names[key];
         return partLanguages[key]?openPart(p,label,key,'pm-state stale'):link(key,label,'pm-state stale');
       }));
     const proposals=[];

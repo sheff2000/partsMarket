@@ -20,8 +20,8 @@ it('explains provider and structured output failures without returning response 
 });
 
 it('sends the same fitment vocabulary to Claude and still requires web evidence',async()=>{
-  const input={brand:'Example',number:'01',block:'fitment',model:'claude-haiku-5-5',prompt_version:5} as const;
-  const vehicle_vocabulary={models:[{make:'Honda',model:'Accord',trims:['EX-L']}],partial:true};
+  const input={brand:'Example',number:'01',block:'fitment',model:'claude-haiku-5-5',prompt_version:6} as const;
+  const vehicle_vocabulary={models:[{make:'Honda',model:'Accord',model_aliases:['ACCORD']}],partial:true};
   let sent;
   const request:typeof fetch=async(_url,init)=>{
     const body=JSON.parse(String(init?.body));

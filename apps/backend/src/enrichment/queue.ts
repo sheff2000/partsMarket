@@ -17,14 +17,14 @@ export function secret(options: ResearchOptions, model: string) {
   const provider = providerOf(model);
   return provider === 'anthropic' ? options.anthropic : provider === 'openai' ? options.credentials : undefined;
 }
-type Run = SearchInput & { id: string; phrase_token:string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
+type Run = SearchInput & { car_id:string; id: string; phrase_token:string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
 const live = `SELECT r.*,s.enabled,
-  (p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
+  (r.block='vehicle_copy' OR p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
   (u.status='active' AND u.deleted_at IS NULL AND (SELECT count(DISTINCT gp.permission_code)=3
     FROM staff.user_groups ug JOIN staff.group_permissions gp ON gp.group_id=ug.group_id
     WHERE ug.user_id=u.id AND gp.permission_code IN ('admin.access','catalog.read','catalog.manage'))) AS allowed
-  FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
-  JOIN catalog.part_numbers n ON n.id=p.primary_number_id JOIN staff.users u ON u.id=r.started_by CROSS JOIN enrichment.settings s
+  FROM enrichment.runs r LEFT JOIN catalog.parts p ON p.id=r.part_id LEFT JOIN catalog.brands b ON b.id=p.brand_id
+  LEFT JOIN catalog.part_numbers n ON n.id=p.primary_number_id JOIN staff.users u ON u.id=r.started_by CROSS JOIN enrichment.settings s
   WHERE r.id=$1 AND r.status='running'`;
 async function validate(db: pg.Pool | pg.PoolClient, run: Run, dispatch: boolean) {
   const row = (await db.query(live, [run.id])).rows[0];
@@ -55,6 +55,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const original = await validate(pool,run,true);
   const key = await secret(options,run.model)?.read();
   if (!key) throw new SearchError('Нет ключа провайдера.');
+  if(run.block==='vehicle_copy')
+    run.model_year=(await pool.query('SELECT model_year FROM vehicles.cars WHERE id=$1',[run.car_id])).rows[0].model_year;
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name,
     await recentPaths(pool,run.part_id,dict)) : undefined;
@@ -89,7 +91,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
-    await db.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE',[run.part_id]);
+    if(run.block!=='vehicle_copy') await db.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE',[run.part_id]);
     await validate(db,run,false);
     if(image && !await diagram(db,run.part_id,run.diagram_id,run.input_revision))
       throw new SearchError('Схема изменилась. Выделение не применено.');
@@ -97,6 +99,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     if ('sources' in result) {
       for (const source of result.sources) {
         urls.push(source.url);
+        if(run.block==='vehicle_copy') continue;
         await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,original_name,findings,recorded_by,run_id)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(part_id,url) DO NOTHING`,
           [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
@@ -160,7 +163,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6)
         AND (q.block NOT IN ('specifications','fitment') OR NOT EXISTS (
           SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
             AND t.block='classification' AND t.status='running'))

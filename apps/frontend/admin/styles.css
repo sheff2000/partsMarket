@@ -681,49 +681,32 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 }
 
 /* Vehicle directory and annual fitment review */
-.vehicle-directory{container:directory / inline-size}
-.vehicle-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-top:16px}
+@media(max-width:600px){.vehicle-directory .actions input[type=search]{flex-basis:100%}}
 .vehicle-list .fit-table{width:100%}
-.vehicle-filters .field{min-width:0}
-.vehicle-filters .field[hidden]{display:none}
 .vehicle-directory .actions input{flex:1;min-width:160px}
 .vehicle-directory .help{margin:10px 0}
 .vehicle-directory :focus-visible{outline:2px solid #145e95;outline-offset:2px}
-.fit-table.disputed caption{color:#94271d}
-.fit-table .fit-registry{width:128px}
-.fit-table .fit-directory{display:block;margin-top:4px;padding:4px 6px;color:#145e95;border-color:#bdd1df;max-width:100%}
 .fit-conflict{padding:10px 12px;background:#fff8eb;color:#633d0b;border-left:3px solid #bc790e;font-size:14px;line-height:1.45}
 .fit-conflict>div{margin-top:5px}
 .fit-conflict a{display:inline-block;max-width:100%;vertical-align:top}
-.fit-editor .fit-directory-hint{flex-basis:100%;margin:0;color:#4c6072;font-size:13px}
 .fit-year-value,.fit-selection{display:flex;gap:7px;align-items:center}
 .fit-year-value input,.fit-selection input{margin:0;width:17px;height:17px;accent-color:#14644b}
 .fit-selection{flex-wrap:wrap;gap:10px 16px;padding:10px 0;font-size:14px}
 .fit-selection button{font-size:13px;padding:8px 12px}
 .fit-selection .help,.fit-selection .check{margin:0}
-@container directory (max-width:800px){.vehicle-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}}
-@container directory (max-width:420px){.vehicle-filters{grid-template-columns:1fr}}
-@container fit (min-width:686px) and (max-width:940px){
-  .fit-review .fit-table .fit-registry{width:105px}
-  .fit-review .fit-table .fit-year{width:78px}
-  .fit-review .fit-table .fit-source{width:96px}
-}
-.fit-selection select{width:auto;max-width:100%;font-size:14px}
-.fit-table.conditional caption{color:#855414}
-.fit-table .fit-year-value input[hidden]{display:none}
-.fit-scope{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:6px 0}
-.fit-scope+.fit-scope{border-top:1px solid #dce4e9}
-.fit-scope a{flex-shrink:0}
-.fit-table .fit-batch:not(.fit-open)>tr:not(.fit-annual){display:none}
-.fit-table .fit-annual{background:#f6faf9}
 .fit-table .fit-expand{padding:5px 9px;color:#145e95;font-weight:600}
 .fit-table .fit-expand:focus-visible{outline:2px solid #145e95}
-.fit-table .fit-open .fit-annual{background:#e6f3ee}
-.fit-rechecks{margin:12px 0;padding:10px 12px;background:#fff8eb;border-left:3px solid #bc790e;font-size:14px}
-.fit-rechecks summary{font-weight:650;color:#75430a;cursor:pointer}
-.fit-rechecks .fit-scope span{overflow-wrap:anywhere}
-.fit-rechecks .fit-verify{flex-shrink:0;white-space:nowrap;padding:6px 10px;font-size:13px}
-.fit-rechecks :focus-visible{outline:2px solid #145e95}
+.car-evidence{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;overflow-wrap:anywhere}
+.car-evidence+.car-evidence,.car-condition+.car-condition{border-top:1px solid #dce4e9;padding-top:8px;margin-top:8px}
+.car-evidence button{flex-shrink:0}
+.car-copy section{min-width:0}
+.car-copy textarea{resize:vertical}
+.car-copy .field+.field{margin-top:10px}
+.car-short{display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pm-fitment :focus-visible,.fit-editor :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.fit-editor .check[hidden],.fit-table .fit-note[hidden]{display:none}
+.fit-editor summary{cursor:pointer;color:#145e95;padding-block:8px}
+@media(max-width:600px){.car-evidence{flex-wrap:wrap;gap:4px}.car-copy{grid-template-columns:1fr}}
 .tax-merge-link{color:#145e95;border:0;text-decoration:underline;background:none;padding:6px 0;font-size:14px}
 .tax-merge{width:min(94vw,650px);max-height:92dvh;overflow:auto;border:0;border-radius:11px;color:#1d2c3b;padding:22px;overflow-wrap:anywhere}
 .tax-merge::backdrop{background:#0b222bb3}

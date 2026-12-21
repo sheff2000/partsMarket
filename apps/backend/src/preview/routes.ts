@@ -89,15 +89,15 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
     decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
-  const cars=(await c.query(`SELECT f.make,f.model,coalesce(a.generation,f.generation) AS generation,f.modification,
-    coalesce(a.market,f.market) AS market,f.year_from,f.year_to,
-    CASE WHEN a.derived THEN f.details||jsonb_build_object('body',a.body,'trim',a.trim_name,'engine',a.engine)
-      ELSE f.details END AS details,f.verdict,f.stale,f.conflict,f.decision='pending' AS pending,
-    a.certainty,a.derived,a.broader,CASE WHEN a.derived THEN '' ELSE f.note END AS note
-    FROM fitment.checked_claims f LEFT JOIN fitment.lookup($1) a ON a.claim_id=f.id
-    WHERE f.part_id=$1 AND f.decision<>'rejected' ORDER BY f.verdict,f.make,f.model,f.year_from,f.id,a.trim_name`,[id])).rows;
+  const cars=(await c.query(`SELECT f.display_make AS make,f.display_model AS model,
+    coalesce(f.details->>'generation','') AS generation,coalesce(f.details->>'modification','') AS modification,
+    coalesce(f.details->>'market','') AS market,f.model_year AS year_from,f.model_year AS year_to,
+    f.details-'generation'-'market'-'modification' AS details,f.verdict,f.stale,f.conflict,f.decision='pending' AS pending,
+    a.certainty,f.note
+    FROM fitment.checked_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+    WHERE f.part_id=$1 AND f.decision<>'rejected' ORDER BY make,model,year_from,f.verdict,f.id`,[id])).rows;
   const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
-  const visibleCars=cars.filter(r=>current(r) && !r.broader && (r.verdict==='excluded' || r.certainty));
+  const visibleCars=cars.filter(r=>current(r) && (r.verdict==='excluded' || r.certainty));
   // Look up an unresolved opposite proposal on either endpoint, including variants of a number.
   const links=(await c.query(`WITH edges AS (
     SELECT r.kind,r.conditions,r.quantity,r.stale,r.decision='pending' AS pending,r.part_id<>$1 AS incoming,
@@ -153,14 +153,14 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
       regions:r.reference?[]:allowed.filter(child=>!child.reference && child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
         .map(child=>child.region),
     })),
-    fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,derived})=>
-      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,...(derived?{derived:true}:{})})),
+    fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})=>
+      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru})=>
       ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
-    media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:{...stats(cars.filter(r=>!r.derived)),rechecks:visibleCars.filter(r=>r.derived).length},relations:stats(links),
+    media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
   const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk));

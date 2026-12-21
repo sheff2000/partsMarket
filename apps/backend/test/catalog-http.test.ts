@@ -74,7 +74,11 @@ const mockResearch = {
       production_from:'',production_to:'',engine:'2.0 hybrid',modification:''};
     const other={brand:'Related Brand',number:'NEW-01',name:'Фильтр',conditions:'Только EU',reason:'Таблица замен',
       kind:'replaced_by',quantity:'',source_url:pages[0]+'#position'};
-    const result = body.text.format.name==='part_relations' ? {
+    const result = body.text.format.name==='part_vehicle_copy' ? {
+      ru:{description:'Модель',advice:'Сверьте VIN',seo_title:'Модель',seo_description:''},
+      uk:{description:'Модель',advice:'Звірте VIN',seo_title:'Модель',seo_description:''},
+      sources:[{url:pages[0],source_name:'EPC',original_name:'Car',findings:'Модель'}],uncertainty:'',
+    } : body.text.format.name==='part_relations' ? {
       sources:[{url:pages[0],source_name:'EPC',original_name:'Filter',findings:'Замена номера'}],uncertainty:'',
       relations:[other,other,{...other,kind:'original',brand:'OE Test',number:'000-123',reason:'OE cross'},
         {...other,kind:'hardware',number:'BOLT-2',quantity:'2'},
@@ -1335,354 +1339,173 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const result=await search();
     assert.equal(result.drafted,4);
     assert.match(result.uncertainty,/исключена/);
-    const read=async()=>ok(await reader.request(path)).claims;
-    const rows=await read();
-    assert.equal(rows.length,4);
-    assert.deepEqual(rows.filter((f:Json)=>f.conflict).map((f:Json)=>f.year_from),[2023,2023]);
-    assert.ok(rows.every((f:Json)=>!f.vehicle_id && f.decision==='pending' && f.year_from===f.year_to));
-    assert.ok(rows.filter((f:Json)=>f.verdict==='fits').every((f:Json)=>f.source_year_from===2021 && f.source_year_to===2023));
-    assert.equal(ok(await owner.request('/api/fitment/vehicles')).vehicles.length,0);
-    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].fitment_review,true);
-    assert.equal((await list()).recent_drafts[0].block,'fitment');
-    const edit=(f:Json)=>({...basis(p),id:f.id,revision:f.revision,source_revision:f.current_revision,url:f.url,
-      decision:'confirmed',claim:{...vehicleClaim,verdict:f.verdict,year_from:String(f.year_from)}});
-    const yes=edit(rows.find((f:Json)=>f.verdict==='fits' && f.year_from===2023)),no=edit(rows.find((f:Json)=>f.verdict==='excluded'));
-    status(await reader.request(path,'PUT',yes),403);
-    status(await owner.request(path,'PUT',yes,{csrf:false}),403);
-    status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,year_to:'2018'}}),400);
-    status(await owner.request(path,'PUT',{...yes,claim:{...yes.claim,verdict:'uncertain'}}),400);
-    status(await owner.request(path,'PUT',yes),409);
-    const select=(f:Json)=>({id:f.id,revision:f.revision,source_revision:f.current_revision});
-    const chosen=rows.filter((f:Json)=>!f.conflict).map(select);
-    const bulk={...basis(p),rows:chosen};
-    status(await reader.request(path+'/confirm','POST',bulk),403);
-    status(await owner.request(path+'/confirm','POST',bulk,{csrf:false}),403);
-    status(await owner.request(path+'/confirm','POST',{...bulk,rows:[...chosen,select(rows[0])]}),409);
-    assert.equal(ok(await owner.request('/api/fitment/vehicles')).vehicles.length,0);
-    assert.equal(ok(await owner.request(path+'/confirm','POST',bulk)).confirmed,2);
-    status(await owner.request(path+'/confirm','POST',bulk),409);
-    const version=ok(await owner.request('/api/fitment/vehicles')).vehicles[0],vehicle_id=version.id;
-    assert.deepEqual(version.years,[2021,2022]);
+    const data=ok(await reader.request(path));
+    assert.deepEqual(data.groups.map((g:Json)=>[g.model_year,g.selectable,g.conflict]),
+      [[2021,true,false],[2022,true,false],[2023,false,true]]);
+    assert.equal(data.claims.length,4);
+    assert.ok(data.claims.filter((f:Json)=>f.verdict==='fits').every((f:Json)=>f.source_year_from===2021 && f.source_year_to===2023));
+    const directory='/api/fitment/vehicles';
+    assert.equal(ok(await owner.request(directory)).vehicles.length,0);
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].pending_vehicles,3);
+    const tokens=data.groups.map((g:Json)=>g.token);
+    const confirm={...basis(p),tokens:tokens.slice(0,2)};
+    status(await reader.request(path+'/confirm','POST',confirm),403);
+    status(await owner.request(path+'/confirm','POST',{...confirm,tokens}),409);
+    assert.equal(ok(await owner.request(directory)).vehicles.length,0);
+    const saved=ok(await owner.request(path+'/confirm','POST',confirm));
+    assert.equal(saved.processed,2);
+    status(await owner.request(path+'/confirm','POST',confirm),409);
+    const cars=ok(await reader.request(directory)).vehicles;
+    assert.equal(cars.length,2);
+    assert.equal(cars[0].model_id,cars[1].model_id);
+    const vehicle_id=cars[0].id;
+    assert.equal((await list({vehicle_id})).parts[0].vehicle_match,'check');
+    assert.equal((await list({vehicle_id,vehicle_certainty:'exact'})).total,0);
     assert.equal((await list({vehicle_id,model_year:2023})).total,0);
-    ok(await owner.request(path,'PUT',{...no,decision:'rejected',claim:{...no.claim,note:'Другой артикул'}}));
-    ok(await owner.request(path,'PUT',yes));
-    status(await owner.request(path,'PUT',yes),409);
-    assert.equal((await list({vehicle_id})).parts[0].id,p.id);
-    assert.equal((await list({vehicle_id,type_id:randomUUID()})).total,0);
-    assert.equal((await list({vehicle_id,model_year:2023,vehicle_market:'eu'})).total,1);
-    assert.equal((await list({vehicle_id,model_year:2024})).total,0);
-    assert.equal((await list({vehicle_id,vehicle_market:'US'})).total,0);
-    assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,0);
     ok(await owner.request(history,'POST',{...basis(p),block:'fitment',model:order.model,settings_revision:settings.revision}));
     assert.equal((await search()).drafted,0);
+    assert.equal(ok(await reader.request(path)).groups[0].certainty,'check');
+    assert.deepEqual((await vehicleVocabulary(pool,p.id)).models.map(m=>m.model),['Delta']);
+  });
+
+  it('shares canonical make and model aliases across years, not across makes, including parallel registration',async()=>{
+    const path='/api/fitment/vehicles',d={make:'Mazda',model:'CX-5',model_year:2025};
+    const [a,b]=await Promise.all([d,{...d,make:'MAZDA',model:'cx 5'}].map(async v=>ok(await owner.request(path,'POST',v)))) as [Json,Json];
+    assert.equal(a.id,b.id);
+    const other=ok(await owner.request(path,'POST',{...d,make:'Other',model:'CX5'}));
+    assert.notEqual(other.model_id,a.model_id);
+    const aliases=path+'/'+a.id+'/aliases';
+    ok(await owner.request(aliases,'POST',{kind:'make',name:'Мазда'}));
+    ok(await owner.request(aliases,'POST',{kind:'model',name:'СХ5'}));
+    status(await owner.request(aliases,'POST',{kind:'make',name:'Other'}),409);
+    const later=ok(await owner.request(path,'POST',{make:'Мазда',model:'СХ5',model_year:2026}));
+    assert.equal(later.model_id,a.model_id);
+    assert.notEqual(later.id,a.id);
+    // Either writer can win. All reads must retain the same canonical spelling.
+    assert.deepEqual(a,b);
+    assert.ok([d.model,'cx 5'].includes(a.model));
+    assert.equal(later.model,a.model);
+    assert.equal(later.make,a.make);
+    status(await owner.request(path,'POST',{...d,model_year:0}),400);
+    status(await owner.request(path,'POST',{...d,trim:'SV'}),400);
+  });
+
+  it('keeps conditions and exclusions separate from annual identity and never invents an exact match',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const claim={...vehicleClaim,make:'Acura',model:'TLX',year_from:'2018',year_to:'2018',trim:'TECH'};
+    const base={...basis(p),revision:'0',decision:'pending',url:'https://example.org/a',claim};
+    const first=ok(await owner.request(path,'PUT',base));
+    const next=ok(await owner.request(path,'PUT',{...base,url:'https://example.org/b',claim:{...claim,trim:'Base',engine:'2.4'}}));
+    assert.equal(next.groups.length,1);
+    assert.equal(next.groups[0].ids.length,2);
+    status(await owner.request(path+'/confirm','POST',{...basis(p),tokens:[first.groups[0].token]}),409);
+    const accepted=ok(await owner.request(path+'/confirm','POST',{...basis(p),tokens:[next.groups[0].token]}));
+    const vehicle_id=accepted.groups[0].vehicle_id;
+    assert.equal(accepted.groups[0].certainty,'check');
+    assert.equal((await list({vehicle_id})).parts[0].vehicle_count,1);
+    const excluded={...base,decision:'confirmed',url:'https://example.org/c',claim:{...claim,verdict:'excluded',trim:'A-SPEC'}};
+    const limited=ok(await owner.request(path,'PUT',excluded));
+    assert.equal(limited.groups[0].conflict,false);
+    assert.equal(limited.groups[0].certainty,'check');
+    assert.equal(limited.claims.find((f:Json)=>f.verdict==='excluded').vehicle_id,null);
+    const rows=accepted.claims;
+    for(const [i,row] of rows.entries()) {
+      const edited={...base,revision:row.revision,source_revision:row.current_revision,id:row.id,url:row.url,
+        claim:row.url===base.url?claim:{...claim,trim:'Base',engine:'2.4'},decision:'rejected'};
+      ok(await owner.request(path,'PUT',edited));
+      status(await owner.request(path,'PUT',edited),409);
+      assert.equal((await list({vehicle_id})).total,i===0?1:0);
+    }
+    const only={...claim,generation:'',modification:'',market:'',note:'',trim:'',engine:'',production_from:'',production_to:''};
     const q=await part(),other='/api/fitment/parts/'+q.id;
-    status(await owner.request(other,'PUT',{...yes,...basis(q)}),404);
-    const body={...basis(q),revision:'0',decision:'confirmed',url:'https://example.org/second',claim:{...vehicleClaim,make:'example'}};
-    const added=ok(await owner.request(other,'PUT',body)).claims[0];
-    assert.equal(added.vehicle_id,vehicle_id);
-    assert.equal((await list({vehicle_id})).total,2);
-    ok(await owner.request(contentPath(q)+'/sources/'+added.source_id+'/review','POST',
-      {...basis(q),revision:added.current_revision,decision:'rejected',review_note:'Ошибка'}));
-    assert.equal((await list({vehicle_id})).total,1);
-    await save(p,{number:'NEW-FITMENT'});
-    assert.equal((await list({vehicle_id})).total,0);
-    assert.ok((await read())[0].stale);
-  });
-
-  it('separates trims, markets and model years without treating horsepower as another vehicle',async()=>{
-    const p=await part(),path='/api/fitment/parts/'+p.id;
-    const add=(patch:Json,decision='confirmed')=>owner.request(path,'PUT',{...basis(p),revision:'0',decision,
-      claim:{...vehicleClaim,make:'Honda',model:'Accord',year_from:'2025',year_to:'2025',market:'США',trim:'EX-L',...patch},
-      url:'https://example.org/'+randomUUID()});
-    const directory=async()=>ok(await owner.request('/api/fitment/vehicles')).vehicles.filter((v:Json)=>v.model==='Accord');
-    const first=ok(await add({engine:'2.0 hybrid 146 hp'})).claims[0];
-    const candidate=ok(await add({market:'USA',trim:'EXL',engine:'2.0 hybrid 204 hp'},'pending')).claims.find((r:Json)=>r.decision==='pending');
-    assert.equal(candidate.matched_vehicle,first.vehicle_id);
-    assert.ok(candidate.matched_year);
-    ok(await add({trim:'Sport',verdict:'excluded'}));
-    assert.equal((await directory()).length,1);
-    assert.equal((await list({vehicle_id:first.vehicle_id,model_year:2025,vehicle_market:'US'})).total,1);
-    ok(await add({market:'Канада'}));
-    ok(await add({body:'Sedan'}));
-    ok(await add({trim:'Sport-L'}));
-    assert.equal((await directory()).length,4);
-    const range=ok(await add({year_from:'2021',year_to:'2026',trim:'Touring'},'pending')).claims.filter((r:Json)=>r.details.trim==='Touring');
-    assert.deepEqual(range.map((r:Json)=>r.year_from),[2021,2022,2023,2024,2025,2026]);
-    status(await add({year_from:'',year_to:''}),400);
-    status(await add({trim:'Sport, EX-L'}),400);
-    const multi=ok(await add({trim:'S, SL, SV',modification:'2.5 S, SL, SV'},'pending')).claims.find((r:Json)=>r.details.trim==='S, SL, SV');
-    const split={...basis(p),rows:[{id:multi.id,revision:multi.revision,source_revision:multi.current_revision}]};
-    const versions=ok(await owner.request(path+'/split','POST',split)).claims.filter((r:Json)=>r.source_id===multi.source_id);
-    assert.deepEqual(versions.map((r:Json)=>r.modification).sort(),['2.5 S','2.5 SL','2.5 SV']);
-    assert.ok(versions.every((r:Json)=>r.decision==='pending' && !r.vehicle_id));
-    status(await owner.request(path+'/split','POST',split),409);
-    const unknown=ok(await add({year_from:'',year_to:'',verdict:'uncertain'},'pending')).claims.find((r:Json)=>r.verdict==='uncertain');
-    assert.equal(unknown.matched_year,false);
-    assert.equal((await directory()).length,4);
-    assert.equal((await db.query("SELECT count(*) FROM vehicles.model_years WHERE model_id=$1",[(await directory())[0].model_id])).rows[0].count,'1');
-  });
-
-  it('uses vehicle spellings in batch and single searches without inventing levels, years or links',async()=>{
-    const peer=await part(), target=await part(peer.brand_id,'FIT-LOOKUP'), unrelated=await part();
-    const type=(await db.query("SELECT id FROM taxonomy.part_types WHERE name='Фильтр'")).rows[0];
-    ok(await classify(peer,'0',type.id,[]));
-    ok(await classify(unrelated,'0',type.id,[]));
-    const assign=async(p:Json,make:string,model:string,certainty='exact')=>ok(await owner.request('/api/fitment/parts/'+p.id,'PUT',{
-      ...basis(p),revision:'0',decision:'confirmed',certainty,url:'https://example.org/'+randomUUID(),
-      claim:{...vehicleClaim,make,model,year_from:'2025',year_to:'2025',market:'США',trim:'EX-L',note:'Internal note'},
-    })).claims[0];
-    const linked=await assign(peer,'Honda','Accord');
-    await assign(peer,'Conditional','Other','check');
-    await assign(unrelated,'Unrelated','Other');
-    const before=ok(await owner.request('/api/fitment/vehicles')).vehicles;
-    const path='/api/fitment/parts/'+target.id,history='/api/research/parts/'+target.id;
-    const settings=ok(await owner.request('/api/research/settings'));
-    const order={settings_revision:settings.revision,model:'gpt-5.4-mini'};
-    const wait=async()=>{
-      for(let i=0;i<150;i++){
-        const run=ok(await owner.request(history)).runs.find((r:Json)=>r.block==='fitment');
-        if(run.status==='running'){await delay(40);continue;}
-        assert.equal(run.status,'completed',run.error);
-        assert.equal(run.prompt_version,5);
-        return run.result;
-      }
-      assert.fail('Fitment timed out');
-    };
-    const batch=ok(await owner.request('/api/research/batch','POST',{...order,parts:[{id:target.id,...basis(target)}],
-      blocks:['fitment','classification']}));
-    assert.equal(batch.count,2);
-    const result=await wait();
-    const sent=researchRequests.at(-1)!;
-    assert.equal(sent.text.format.name,'part_fitment');
-    assert.match(sent.instructions,/vehicle_vocabulary/);
-    const terms=JSON.parse(sent.input).vehicle_vocabulary.models;
-    assert.deepEqual(terms.map((m:Json)=>m.model),['Accord']);
-    assert.ok(terms[0].trims.includes('EX-L') && terms[0].markets.includes('США'));
-    assert.ok(!sent.input.includes(peer.id) && !sent.input.includes('Internal note') && !sent.input.includes('2025'));
-    assert.equal(result.vehicles[0].trim,'EXL'); // The source response stays available in history.
-    assert.equal(result.drafted,8);
-    assert.deepEqual(ok(await owner.request('/api/fitment/vehicles')).vehicles,before);
-    const rows=ok(await owner.request(path)).claims;
-    assert.ok(rows.every((r:Json)=>!r.vehicle_id && r.decision==='pending'));
-    const split=rows.filter((r:Json)=>r.details.engine==='2.5L L4 бензин');
-    assert.deepEqual(split.map((r:Json)=>r.details.trim).sort(),['S','SL','SV']);
-    assert.ok(split.every((r:Json)=>r.modification==='2.5 '+r.details.trim && r.market==='Канада'));
-    const exact=rows.find((r:Json)=>r.matched_year && r.model==='Accord' && r.details.trim==='EX-L');
-    assert.equal(exact.matched_vehicle,linked.vehicle_id);
-    assert.deepEqual([exact.make,exact.market,exact.generation,exact.details.trim,exact.details.engine],
-      ['Honda','США','II','EX-L','2.0 hybrid']);
-    const extra=rows.find((r:Json)=>r.year_from===2026);
-    assert.equal(extra.matched_vehicle,linked.vehicle_id);
-    assert.equal(extra.matched_year,false);
-    const exclusion=rows.find((r:Json)=>r.verdict==='excluded');
-    assert.equal(exclusion.model,'Other'); // outside the prompt
-    assert.equal(exclusion.market,'США');
-    assert.equal(exclusion.matched_year,true);
-    assert.equal(rows.find((r:Json)=>r.verdict==='uncertain').details.trim,'Sport');
-    const short=rows.find((r:Json)=>r.model==='Accord' && !r.details.trim);
-    assert.deepEqual([short.market,short.generation,short.details.body,short.matched_vehicle],['','','',short.matched_model]);
-    const confirmed=ok(await owner.request(path+'/confirm','POST',{...basis(target),mode:'check',
-      rows:[{id:short.id,revision:short.revision,source_revision:short.current_revision}]})).claims.find((r:Json)=>r.id===short.id);
-    assert.ok(confirmed.vehicle_id && confirmed.vehicle_id!==linked.vehicle_id);
-    assert.equal((await list({brand_id:target.brand_id,vehicle_id:confirmed.vehicle_id,model_year:2025})).total,1);
-    // The general row still specifies a different engine.
-    assert.equal((await list({brand_id:target.brand_id,vehicle_id:linked.vehicle_id})).total,1);
-    ok(await owner.request(history,'POST',{...basis(target),...order,block:'fitment'}));
-    assert.equal((await wait()).drafted,0);
-    assert.equal(ok(await owner.request(path)).claims.find((r:Json)=>r.id===short.id).certainty,'check');
-  });
-
-  it('enriches one model year across parts, preserving bare links and scoped engine observations',async()=>{
-    const a=await part(),b=await part(),path=(p:Json)=>'/api/fitment/parts/'+p.id;
-    const basic={...vehicleClaim,make:'Mazda',model:'6',generation:'',market:'',modification:'',engine:'',
-      year_from:'2021',year_to:'2021',production_from:'',production_to:''};
-    const add=async(p:Json,patch:Json,decision='confirmed')=>{
-      const url='https://example.org/'+randomUUID();
-      return ok(await owner.request(path(p),'PUT',{...basis(p),url,decision,revision:'0',
-        claim:{...basic,...patch}})).claims.find((r:Json)=>r.url===url);
-    };
-    const base=await add(a,{});
-    const id=base.matched_model;
-    assert.equal(base.vehicle_id,id);
-    const scoped=await add(b,{market:'USA',trim:'Sport'});
-    assert.notEqual(scoped.vehicle_id,id);
-    const motor=await add(a,{market:'США',trim:'Sport',engine:'2.5L L4'},'pending');
-    assert.ok(motor.known_year && motor.known_trim && motor.matched_year && motor.new_engine);
-    const request={...basis(a),rows:[{id:motor.id,revision:motor.revision,source_revision:motor.current_revision}],mode:'directory'};
-    for(let i=0;i<2;i++) {
-      const data=ok(await owner.request(path(a)+'/confirm','POST',request));
-      assert.equal(data.claims.find((r:Json)=>r.id===motor.id).new_engine,false);
-    }
-    await add(b,{market:'Канада',trim:'Sport',engine:'2.5L L4'});
-    await add(b,{market:'США',trim:'Touring',engine:'2.5 Turbo'});
-    const repeat=await add(b,{},'pending');
-    assert.ok(repeat.matched_year && repeat.matched_vehicle===id);
-    ok(await owner.request(path(b)+'/confirm','POST',{...basis(b),mode:'directory',
-      rows:[{id:repeat.id,revision:repeat.revision,source_revision:repeat.current_revision}]}));
-    await add(a,{year_from:'2022',year_to:'2022'});
-    const read=async(table:string)=> (await db.query('SELECT * FROM vehicles.'+table+' WHERE model_id=$1',[id])).rows;
-    assert.equal((await read('model_years')).length,2);
-    assert.equal((await read('scopes')).length,3);
-    assert.deepEqual((await read('year_trims')).map(r=>r.trim_name).sort(),['Sport','Touring']);
-    const engines=await read('year_engines');
-    assert.equal(engines.length,3);
-    assert.ok(engines.every(r=>r.model_year===2021));
-    const matches=await list({vehicle_id:scoped.vehicle_id,model_year:2021});
-    assert.equal(matches.total,2);
-    assert.ok(matches.parts.every((p:Json)=>p.vehicle_match==='check'));
-    assert.equal((await list({vehicle_id:id,model_year:2021})).total,1);
-    assert.equal((await list({vehicle_id:id,model_year:2021})).parts[0].id,a.id);
-    const cars=ok(await owner.request('/api/fitment/vehicles')).vehicles;
-    assert.deepEqual(cars.find((v:Json)=>v.id===scoped.vehicle_id).engines['2021'],['2.5L L4']);
-    const provisional=(await preview(a)).card.fitment.filter((v:Json)=>v.details.trim==='Sport');
-    assert.equal(provisional.length,2);
-    assert.ok(provisional.every((r:Json)=>r.derived && r.certainty==='check'));
-    assert.equal((await list({vehicle_id:scoped.vehicle_id,model_year:2021,vehicle_certainty:'exact'})).total,0);
-    assert.equal((await list({vehicle_id:scoped.vehicle_id,model_year:2022})).total,0);
-    const projected=(await list({brand_id:a.brand_id,progress:'stale',counts:1})).parts[0];
-    assert.equal(projected.fitment_rechecks,3);
-    assert.equal(projected.vehicle_count,2); // two model years, no inferred matches
-    assert.equal((await list({brand_id:a.brand_id,classification:'no_vehicles'})).total,0);
-    assert.equal(ok(await owner.request(path(a))).rechecks.length,3);
-    await add(a,{market:'США',trim:'Sport',engine:'2.5L L4'});
-    const exact=await list({vehicle_id:scoped.vehicle_id,model_year:2021,vehicle_certainty:'exact'});
-    assert.equal(exact.total,1);
-    assert.equal(exact.parts[0].id,a.id);
-    assert.equal(exact.parts[0].fitment_rechecks,2);
-    await add(a,{market:'Канада',trim:'Sport',engine:'2.5L L4',verdict:'excluded'});
-    const rest=ok(await owner.request(path(a))).rechecks;
-    assert.equal(rest.length,1);
-    assert.equal(rest[0].trim_name,'Touring');
-    assert.equal((await list({brand_id:a.brand_id,model_year:2021,vehicle_market:'Canada'})).total,0);
-    await add(a,{market:'США',trim:'Touring',engine:'2.5 Turbo',verdict:'excluded'});
-    assert.equal(ok(await owner.request(path(a))).rechecks.length,0);
-    assert.equal((await list({brand_id:a.brand_id,progress:'stale'})).total,0);
-    const final=(await preview(a)).card.fitment;
-    assert.equal(final.filter((r:Json)=>r.derived).length,0);
-    assert.equal(final.filter((r:Json)=>r.verdict==='excluded').length,2);
-  });
-
-  it('keeps a known market, year and engine restriction, removes stale candidates and respects engine exclusions',async()=>{
-    const p=await part(),peer=await part(),path='/api/fitment/parts/'+p.id;
-    const add=async(item:Json,patch:Json)=> {
-      const url='https://example.org/'+randomUUID();
-      return ok(await owner.request('/api/fitment/parts/'+item.id,'PUT',{...basis(item),revision:'0',
-        decision:'confirmed',url,claim:{...vehicleClaim,model:'Scoped',market:'США',engine:'',...patch}}))
-        .claims.find((r:Json)=>r.url===url);
-    };
-    const broad=await add(p,{});
-    const ca=await add(peer,{market:'Canada',trim:'Sport'});
-    const us=await add(peer,{market:'US',trim:'Sport'});
-    const engine=await add(peer,{market:'US',engine:'2.5'});
-    await add(peer,{year_from:'2024',year_to:'2024',trim:'Other'});
-    const lookup=async(vehicle_id:string)=>list({brand_id:p.brand_id,vehicle_id,model_year:2023});
-    assert.equal((await lookup(ca.vehicle_id)).total,0);
-    assert.equal((await lookup(us.vehicle_id)).parts[0].vehicle_match,'check');
-    assert.equal((await lookup(engine.vehicle_id)).parts[0].vehicle_match,'check');
-    assert.equal(ok(await owner.request(path)).rechecks.length,2);
-    await add(p,{engine:'2.5',verdict:'excluded'});
-    assert.equal((await lookup(engine.vehicle_id)).total,0);
-    assert.equal((await lookup(us.vehicle_id)).parts[0].fitment_rechecks,1);
-    ok(await owner.request(contentPath(p)+'/sources/'+broad.source_id+'/review','POST',
-      {...basis(p),revision:broad.current_revision,decision:'rejected',review_note:'Неверный номер'}));
-    assert.equal((await lookup(us.vehicle_id)).total,0);
-    assert.equal(ok(await owner.request(path)).rechecks.length,0);
-    assert.equal((await preview(p)).card.fitment.some((r:Json)=>r.derived),false);
-  });
-
-  it('prioritizes named models, bounds vehicle context and keeps sparse models without optional terms',async()=>{
-    const make='AutoVocabulary',p=await part((await brand(make)).id,'SPARSE','Крыло Coupe');
-    await db.query(`SELECT vehicles.register_version($1,'Model '||i,'','USA','','EXL',2020,$2)
-      FROM generate_series(1,70) i`,[make,ownerId]);
-    await db.query("SELECT vehicles.register_version($1,'Coupe','','','','',2021,$2)",[make,ownerId]);
-    const terms=await vehicleVocabulary(pool,p.id);
-    assert.deepEqual(terms.models[0],{make,model:'Coupe'});
-    assert.ok(terms.partial && terms.models.length<=64 && JSON.stringify(terms.models).length<=9001);
-    assert.equal(JSON.stringify(terms).includes('2021'),false);
-  });
-
-  it('keeps directory membership independent from exact and conditional part links',async()=>{
-    const p=await part(),path='/api/fitment/parts/'+p.id;
-    const claim={...vehicleClaim,model:'Independent',trim:'Premium',engine:'2.0 Hybrid',verdict:'uncertain'};
-    const body={...basis(p),revision:'0',url:'https://example.org/uncertain',decision:'pending',claim};
-    const draft=ok(await owner.request(path,'PUT',body)).claims[0];
-    const request={...basis(p),rows:[{id:draft.id,revision:'1',source_revision:draft.current_revision}]};
-    const created=ok(await owner.request(path+'/confirm','POST',{...request,mode:'directory'})).claims[0];
-    const vehicle_id=created.matched_vehicle;
-    assert.ok(vehicle_id && created.matched_year && !created.vehicle_id);
-    assert.equal((await list({vehicle_id})).total,0);
-    assert.equal((await preview(p)).card.fitment.length,0);
-    status(await owner.request(path+'/confirm','POST',{...request,mode:'exact'}),409);
-    const linked=ok(await owner.request(path+'/confirm','POST',{...request,mode:'check'})).claims[0];
-    assert.equal(linked.certainty,'check');
-    assert.equal((await preview(p)).card.fitment[0].certainty,'check');
-    assert.equal((await list({vehicle_id,vehicle_certainty:'exact'})).total,0);
-    assert.equal((await list({vehicle_id,vehicle_certainty:'check',vehicle_engine:'hybrid'})).total,1);
-    assert.equal((await list({vehicle_id,vehicle_engine:'diesel'})).total,0);
-    const edit={...body,id:linked.id,source_revision:linked.current_revision,revision:linked.revision,
-      decision:'confirmed',certainty:'exact',claim:{...claim,verdict:'fits'}};
-    const exact=ok(await owner.request(path,'PUT',edit)).claims[0];
-    assert.equal((await preview(p)).card.fitment[0].certainty,'exact');
+    const unrestricted={...base,...basis(q),decision:'confirmed',whole_year:true};
+    status(await owner.request(other,'PUT',unrestricted),400);
+    ok(await owner.request(other,'PUT',{...unrestricted,claim:only}));
     assert.equal((await list({vehicle_id,vehicle_certainty:'exact'})).total,1);
-    const unlinked=ok(await owner.request(path,'PUT',{...edit,decision:'pending',revision:exact.revision})).claims[0];
-    assert.equal(unlinked.vehicle_id,null);
-    assert.equal(unlinked.matched_vehicle,vehicle_id);
-    assert.equal((await preview(p)).card.fitment.length,0);
+    const unknown={...only,year_from:'',year_to:''};
+    status(await owner.request(other,'PUT',{...unrestricted,claim:unknown}),400);
+    const pending=ok(await owner.request(other,'PUT',{...base,...basis(q),claim:unknown}));
+    assert.equal(pending.groups.find((g:Json)=>!g.model_year).selectable,false);
+    ok(await owner.request(other,'PUT',{...base,...basis(q),url:'https://example.org/d',claim:{...claim,verdict:'excluded'}}));
+    assert.equal((await list({vehicle_id})).total,0);
   });
 
-  it('identifies only overlapping equipment claims and can register disputed cars without linking a part',async()=>{
-    const p=await part(),path='/api/fitment/parts/'+p.id;
-    const add=async(trim:string,equipment:string,verdict='fits')=>{
-      const url='https://example.org/fit/'+encodeURIComponent(trim+equipment);
-      const claim={...vehicleClaim,model:'Equipment',trim,equipment,verdict};
-      const {claims}=ok(await owner.request(path,'PUT',{...basis(p),revision:'0',url,decision:'pending',claim}));
-      return claims.find((r:Json)=>r.url===url);
-    };
-    const ref=(r:Json)=>({id:r.id,revision:r.revision,source_revision:r.current_revision});
-    const withFog=await add('','Без A-SPEC; с противотуманными фарами','excluded');
-    const sport=await add('A-SPEC','','excluded');
-    const plain=await add('','Без A-SPEC; без противотуманных фар');
-    assert.deepEqual(plain.conflict_ids,[]);
-    const tech=await add('TECH','KA');
-    assert.deepEqual(tech.conflict_ids,[withFog.id]);
-    const blocked=await owner.request(path,'PUT',{...basis(p),...ref(tech),url:tech.url,decision:'confirmed',
-      claim:{...vehicleClaim,model:'Equipment',trim:'TECH',equipment:'KA'}});
-    status(blocked,409);
-    assert.match(blocked.data.error,/Без A-SPEC; с противотуманными фарами/);
-    const confirm=(rows:Json[],mode:string)=>owner.request(path+'/confirm','POST',{...basis(p),rows:rows.map(ref),mode});
-    for(const mode of ['exact','check']) status(await confirm([tech],mode),409);
-    const {claims}=ok(await confirm([tech,withFog,sport],'directory'));
-    assert.ok(claims.every((r:Json)=>r.matched_year && !r.vehicle_id && r.decision==='pending'));
-    assert.deepEqual(claims.find((r:Json)=>r.id===withFog.id).conflict_ids,[tech.id]);
-    assert.equal(claims.find((r:Json)=>r.id===sport.id).conflict,false);
-    assert.equal((await preview(p)).card.fitment.length,0);
-    const edit=(equipment:string)=>owner.request(path,'PUT',{...basis(p),...ref(tech),url:tech.url,decision:'pending',
-      claim:{...vehicleClaim,model:'Equipment',trim:'TECH',equipment}});
-    const corrected=ok(await edit('KA; без ПТФ')).claims.find((r:Json)=>r.id===tech.id);
-    assert.equal(corrected.conflict,false);
-    ok(await confirm([corrected],'exact'));
-    assert.equal((await preview(p)).card.fitment.length,1);
-    const mixed=await add('Base','без ПТФ; с ПТФ');
-    assert.deepEqual(mixed.conflict_ids,[withFog.id]);
-    assert.ok((await add('EX','с ПТФ')).conflict);
-  });
-
-  it('keeps explicit equipment restrictions when projecting a general link onto new trims',async()=>{
-    const p=await part(),path='/api/fitment/parts/'+p.id;
-    const add=async(verdict:string,equipment:string)=>ok(await owner.request(path,'PUT',{...basis(p),revision:'0',
-      url:'https://example.org/'+randomUUID(),decision:'confirmed',
-      claim:{...vehicleClaim,model:'Limited scope',engine:'',verdict,equipment}}));
-    await add('excluded','с ПТФ');
-    await add('fits','Без A-SPEC; без ПТФ');
-    for(const trim of ['A-SPEC','TECH']) {
-      await db.query("SELECT vehicles.register_version('Example','Limited scope','II','EU','',$1,2023,$2)",[trim,ownerId]);
+  it('collapses independent model spellings and trims while retaining each condition for manual review',async()=>{
+    const directory='/api/fitment/vehicles',p=await part(undefined,'FIT-LOOKUP','Honda Accord');
+    const car=ok(await owner.request(directory,'POST',{make:'Honda',model:'Accord',model_year:2025}));
+    const path='/api/fitment/parts/'+p.id,history='/api/research/parts/'+p.id;
+    const revision=ok(await owner.request('/api/research/settings')).revision;
+    ok(await owner.request(history,'POST',{...basis(p),block:'fitment',model:'gpt-5.4-mini',settings_revision:revision}));
+    let run=ok(await owner.request(history)).runs[0];
+    for(let i=0;i<100 && run.status==='running';i++){
+      await delay(40);
+      run=ok(await owner.request(history)).runs[0];
     }
-    const {rechecks}=ok(await owner.request(path));
-    assert.deepEqual(rechecks.map((r:Json)=>r.trim_name),['TECH']);
-    const projected=(await preview(p)).card.fitment.filter((r:Json)=>r.derived);
-    assert.equal(projected.length,1);
-    assert.equal(projected[0].certainty,'check');
-    assert.equal(projected[0].details.equipment,'Без A-SPEC; без ПТФ');
+    assert.equal(run.status,'completed',run.error);
+    const vocab=JSON.parse(researchRequests.at(-1)!.input).vehicle_vocabulary;
+    assert.ok(vocab.models.some((m:Json)=>m.model==='Accord' && !m.trims && !m.engines && !m.model_year));
+    const result=ok(await owner.request(path));
+    assert.equal(result.groups.length,3);
+    const known=result.groups.find((g:Json)=>g.vehicle_id===car.id);
+    assert.equal(known.ids.length,5);
+    assert.equal(known.selectable,false);
+    assert.equal(known.model,'Accord');
+    const next=result.groups.find((g:Json)=>g.model_year===2026);
+    assert.equal(next.known_model,true);
+    assert.equal(next.selectable,true);
+    const claims=result.claims.filter((r:Json)=>known.ids.includes(r.id));
+    assert.ok(claims.some((r:Json)=>r.details.trim==='S, SL, SV'));
+    assert.ok(claims.some((r:Json)=>!r.details.trim));
+    assert.equal((await list({vehicle_id:car.id})).total,0);
+    const manual=ok(await owner.request(directory,'POST',{make:'HONDA',model:'ACCORD',model_year:2026}));
+    status(await owner.request(path+'/confirm','POST',{...basis(p),tokens:[next.token]}),409);
+    const refreshed=ok(await owner.request(path)).groups.find((g:Json)=>g.model_year===2026);
+    assert.equal(refreshed.vehicle_id,manual.id);
+    ok(await owner.request(path+'/confirm','POST',{...basis(p),tokens:[refreshed.token]}));
+    const q=await part();
+    ok(await owner.request('/api/fitment/parts/'+q.id,'PUT',{...basis(q),revision:'0',decision:'confirmed',
+      claim:{...vehicleClaim,make:'Honda',model:'Accord',year_from:'2026',year_to:'2026'},url:'https://example.org/2026'}));
+    assert.equal((await list({vehicle_id:manual.id})).total,2);
+    assert.equal(ok(await owner.request(directory)).vehicles.find((v:Json)=>v.id===manual.id).part_count,2);
+  });
+
+  it('separates market-specific evidence within a single car and keeps an unknown market unspecified',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const submit=(market:string,verdict:string,whole_year=false)=>owner.request(path,'PUT',{...basis(p),revision:'0',
+      decision:'confirmed',url:'https://example.org/'+(market||'unknown'),whole_year,
+      claim:{...vehicleClaim,make:'Example',model:'Market',generation:'',modification:'',production_from:'',
+        production_to:'',engine:'',note:'',market,verdict}});
+    status(await submit('USA','fits',true),400);
+    ok(await submit('USA','fits'));
+    ok(await submit('Canada','excluded'));
+    const result=ok(await submit('','fits'));
+    assert.equal(result.groups.length,1);
+    assert.equal(result.groups[0].certainty,'check');
+    assert.equal(result.groups[0].conflict,false);
+    assert.equal((await list({vehicle_id:result.groups[0].vehicle_id})).total,1);
+    const card=(await preview(p)).card;
+    assert.deepEqual(card.fitment.map((r:Json)=>[r.market,r.verdict]).sort(),
+      [['','fits'],['Canada','excluded'],['USA','fits']].sort());
+  });
+
+  it('keeps vehicle copy outside parts and requires review and current page revision',async()=>{
+    const path='/api/fitment/vehicles',car=ok(await owner.request(path,'POST',{make:'Test',model:'X',model_year:2022}));
+    const page=path+'/'+car.id;
+    const order={settings_revision:ok(await owner.request('/api/research/settings')).revision,model:'gpt-5.4-mini'};
+    ok(await owner.request('/api/research/vehicles/'+car.id,'POST',order));
+    let data=ok(await owner.request(page));
+    for(let n=0;n<100 && data.latest.status==='running';n++){
+      await delay(30);data=ok(await owner.request(page));
+    }
+    assert.equal(data.latest.status,'completed',data.latest.error);
+    assert.deepEqual(JSON.parse(researchRequests.at(-1)!.input),{make:'Test',model:'X',model_year:2022});
+    assert.equal(data.saved,undefined);
+    const {ru,uk,sources}=data.latest.result;
+    const draft={revision:'0',ru,uk,sources:sources.map((s:Json)=>s.url),reviewed:true};
+    status(await owner.request(page,'PUT',{...draft,sources:[]}),400);
+    ok(await owner.request(page,'PUT',draft));
+    status(await owner.request(page,'PUT',draft),409);
+    assert.equal(ok(await owner.request(page)).saved.uk.advice,'Звірте VIN');
   });
 
   it('requires a separately verified diagram from the same part and invalidates changed positions',async()=>{
@@ -2036,7 +1859,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(result.languages[1].card.fitment[1].note,'Лише 2,4 л');
     const row=ok(await owner.request(path)).claims[0];
     ok(await owner.request(path,'PUT',{...basis(p),id:row.id,revision:row.revision,decision:'confirmed',url:row.url,
-      source_revision:row.current_revision,claim:{...vehicleClaim,year_from:String(row.year_from),year_to:String(row.year_to),
+      source_revision:row.current_revision,claim:{...vehicleClaim,year_from:String(row.model_year),year_to:String(row.model_year),
         engine:'PR25DD',trim:'TECH',equipment:'Без фар',note:'Только 1,8 л'}}));
     const updated=await preview(p);
     assert.equal(updated.translations.count,1);
