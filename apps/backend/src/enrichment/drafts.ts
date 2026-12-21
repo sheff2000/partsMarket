@@ -128,3 +128,13 @@ export async function draftValues(db:pg.PoolClient,run:Run,attributes:Attribute[
   }
   return saved;
 }
+
+type Observation = {url:string; source_name:string; original_name:string; findings:string};
+export async function recordSources(db:pg.PoolClient, run:Run, sources:Observation[]) {
+  for (const source of sources) {
+    await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,original_name,findings,recorded_by,run_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(part_id,url) DO NOTHING`,
+      [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
+  }
+  return sources.map(s=>s.url);
+}

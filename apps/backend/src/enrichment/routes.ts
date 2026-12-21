@@ -28,7 +28,7 @@ const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
   target_revision: z.union([revision,z.literal('0')]).optional() })
   .refine(d=>(d.block==='localization')===!!d.phrase_token)
   .refine(d=>d.block==='locate'?!!d.diagram_id && !!d.input_revision:!d.diagram_id);
-const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
+const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE origin='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
 export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: pg.Pool, options: ResearchOptions) {
 

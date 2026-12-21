@@ -5,7 +5,7 @@ import { canonicalAttributes, searchVocabulary, vocabulary } from '../specificat
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
-import { contextFor, recentPaths, dictionary, draftValues, matchDraft, classificationHints } from './drafts.js';
+import { contextFor, recentPaths, dictionary, recordSources, draftValues, matchDraft, classificationHints } from './drafts.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
@@ -95,16 +95,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     await validate(db,run,false);
     if(image && !await diagram(db,run.part_id,run.diagram_id,run.input_revision))
       throw new SearchError('Схема изменилась. Выделение не применено.');
-    const urls: string[] = [];
-    if ('sources' in result) {
-      for (const source of result.sources) {
-        urls.push(source.url);
-        if(run.block==='vehicle_copy') continue;
-        await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,original_name,findings,recorded_by,run_id)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(part_id,url) DO NOTHING`,
-          [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
-      }
-    }
+    const urls = !('sources' in result) ? [] : run.block==='vehicle_copy'
+      ? result.sources.map(s=>s.url) : await recordSources(db,run,result.sources);
     if ('relations' in result) Object.assign(output,{drafted:await saveRelations(db,run,result.relations)});
     if ('vehicles' in result) Object.assign(output,{drafted:await saveLeads(db,run,result.vehicles)});
     if ('attributes' in result) Object.assign(output,{drafted:await draftValues(db,run,result.attributes)});

@@ -37,7 +37,7 @@ export type Copy = z.infer<typeof translation>;
 export type SearchInput = { brand: string; number: string; block: 'classification' | 'text' | 'translation' | 'localization' | 'specifications' | 'media' | 'fitment' | 'relations' | 'locate' | 'vehicle_copy'; model_year?:number; model: string; prompt_version: number };
 export class SearchError extends Error {}
 
-function canonical(value: string) {
+export function canonical(value: string) {
   const parsed = webUrl.safeParse(value);
   if (!parsed.success) return null;
   const url = new URL(parsed.data);

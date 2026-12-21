@@ -188,7 +188,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     }
     res.clearCookie('pm_session', cookieOptions);
   }, true);
-  route('get', '/api/users', 'staff.users.manage', async (c) => ({ users: (await c.query(`SELECT ${userColumns},COALESCE((SELECT json_agg(ug.group_id) FROM staff.user_groups ug WHERE ug.user_id=u.id),'[]') AS groups FROM staff.users u ORDER BY lower(u.login)`)).rows, groups: (await c.query('SELECT id,code,name,is_system FROM staff.groups ORDER BY code')).rows }));
+  route('get', '/api/users', 'staff.users.manage', async (c) => ({ users: (await c.query(`SELECT ${userColumns},COALESCE((SELECT json_agg(ug.group_id) FROM staff.user_groups ug WHERE ug.user_id=u.id),'[]') AS groups FROM staff.users u WHERE NOT u.is_codex ORDER BY lower(u.login)`)).rows, groups: (await c.query('SELECT id,code,name,is_system FROM staff.groups ORDER BY code')).rows }));
   route('post', '/api/users', 'staff.users.manage', async (c, req, _res, a) => {
     const d = z.strictObject({ ...profile, password }).parse(req.body);
     const u = (await c.query('INSERT INTO staff.users(login,display_name,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id', [d.login, d.display_name, d.email || null, d.phone || null, await hashPassword(d.password)])).rows[0];
@@ -197,7 +197,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   route('patch', '/api/users/:id', 'staff.users.manage', async (c, req, _res, a) => {
     const id = uuid.parse(req.params.id);
     const d = z.strictObject({ ...Object.fromEntries(Object.entries(profile).map(([k, v]) => [k, v.optional()])), status: z.enum(['active', 'disabled']).optional(), deleted: z.boolean().optional(), password: password.optional() }).parse(req.body) as { login?: string; display_name?: string; email?: string | null; phone?: string | null; status?: string; deleted?: boolean; password?: string };
-    const u = (await c.query('SELECT * FROM staff.users WHERE id=$1 FOR UPDATE', [id])).rows[0]; if (!u) fail(404);
+    const u = (await c.query('SELECT * FROM staff.users WHERE id=$1 AND NOT is_codex FOR UPDATE', [id])).rows[0]; if (!u) fail(404);
     if (await targetOwner(c, id) && !a.superAdmin) fail(403);
     if (d.password && !a.superAdmin && (await access(c, id)).permissions.some(p => !a.permissions.includes(p))) fail(403);
     if (d.deleted === false && u.deleted_at) fail(409, 'Деактивированный профиль сохраняется для истории.');
@@ -208,7 +208,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   });
   route('put', '/api/users/:id/groups', 'staff.groups.manage', async (c, req, _res, a) => {
     const id = uuid.parse(req.params.id); const d = z.strictObject({ groupIds: ids }).parse(req.body);
-    if (!(await c.query('SELECT 1 FROM staff.users WHERE id=$1', [id])).rowCount) fail(404);
+    if (!(await c.query('SELECT 1 FROM staff.users WHERE id=$1 AND NOT is_codex', [id])).rowCount) fail(404);
     if (id === a.id || (!a.superAdmin && await targetOwner(c, id))) fail(403);
     const groups = (await c.query("SELECT g.id,g.is_system,ARRAY(SELECT permission_code FROM staff.group_permissions WHERE group_id=g.id) AS permissions FROM staff.groups g WHERE g.id=ANY($1::uuid[])", [d.groupIds])).rows;
     if (groups.length !== d.groupIds.length) fail(400);
@@ -217,7 +217,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
     for (const gid of d.groupIds) await c.query('INSERT INTO staff.user_groups(user_id,group_id,assigned_by) VALUES($1,$2,$3)', [id, gid, a.id]);
     await ownersRemain(c); await audit(c, a, 'staff.user.groups_changed', 'users', id);
   });
-  route('get', '/api/groups', 'staff.groups.manage', async (c) => ({ groups: (await c.query(`SELECT g.*,COALESCE((SELECT json_agg(permission_code) FROM staff.group_permissions WHERE group_id=g.id),'[]') AS permissions,COALESCE((SELECT json_agg(user_id) FROM staff.user_groups WHERE group_id=g.id),'[]') AS members FROM staff.groups g ORDER BY code`)).rows, permissions: (await c.query('SELECT code,name,description FROM staff.permissions ORDER BY code')).rows, users: (await c.query(`SELECT ${userColumns} FROM staff.users u ORDER BY login`)).rows }));
+  route('get', '/api/groups', 'staff.groups.manage', async (c) => ({ groups: (await c.query(`SELECT g.*,COALESCE((SELECT json_agg(permission_code) FROM staff.group_permissions WHERE group_id=g.id),'[]') AS permissions,COALESCE((SELECT json_agg(user_id) FROM staff.user_groups WHERE group_id=g.id),'[]') AS members FROM staff.groups g ORDER BY code`)).rows, permissions: (await c.query('SELECT code,name,description FROM staff.permissions ORDER BY code')).rows, users: (await c.query(`SELECT ${userColumns} FROM staff.users u WHERE NOT u.is_codex ORDER BY login`)).rows }));
   async function groupSave(c: pg.PoolClient, req: Request, a: Actor, existing: boolean) {
     const fields = { name: z.string().trim().min(1).max(150), description: z.string().max(2000).optional(), permissions: grants.optional(), memberIds: ids.optional() };
     const d = existing ? z.strictObject({ ...fields, name: fields.name.optional() }).parse(req.body) : z.strictObject({ ...fields, code: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/) }).parse(req.body);
@@ -257,7 +257,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   route('get', '/api/sessions', 'staff.sessions.manage', async (c) => ({
     sessions: (await c.query(`SELECT s.id,s.user_id,u.login AS user_login,s.login_method,l.issued_by,i.login AS issued_by_login,s.created_at,s.last_seen_at,s.expires_at,s.absolute_expires_at,s.revoked_at,s.revoked_by,r.login AS revoked_by_login,s.revoke_reason FROM staff.sessions s JOIN staff.users u ON u.id=s.user_id LEFT JOIN staff.users r ON r.id=s.revoked_by LEFT JOIN staff.login_links l ON l.id=s.login_link_id LEFT JOIN staff.users i ON i.id=l.issued_by ORDER BY s.created_at DESC LIMIT 500`)).rows,
     links: (await c.query(`SELECT l.id,l.user_id,u.login AS user_login,l.issued_by,i.login AS issued_by_login,l.created_at,l.expires_at,l.consumed_at,l.revoked_at,l.revoked_by,l.revoke_reason FROM staff.login_links l JOIN staff.users u ON u.id=l.user_id JOIN staff.users i ON i.id=l.issued_by ORDER BY l.created_at DESC LIMIT 500`)).rows,
-    users: (await c.query(`SELECT ${userColumns} FROM staff.users u ORDER BY login`)).rows
+    users: (await c.query(`SELECT ${userColumns} FROM staff.users u WHERE NOT u.is_codex ORDER BY login`)).rows
   }));
   route('post', '/api/links', 'staff.sessions.manage', async (c, req, _res, a) => {
     if (!a.superAdmin) fail(403, 'Ссылки выдаёт только суперадминистратор.');
