@@ -38,3 +38,10 @@
 ```sh
 for file in apps/frontend/admin/*.js; do node --check "$file" || exit 1; done
 ```
+
+## Локальна вітрина
+
+Окремий застосунок у `storefront/` використовує HTML, CSS та модулі JavaScript
+без збірки. Запустіть `npm run storefront` з кореня й відкрийте
+[каталог](http://127.0.0.1:3012/). Потрібна локальна база даних з налаштованою
+роллю HTTP. Адмінпанель запускається окремо. [Умови показу й перевірки](../../docs/plans/storefront-v1-handoff.md).
