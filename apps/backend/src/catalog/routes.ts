@@ -154,7 +154,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       UNION ALL SELECT part_id,NULL,finished_at,started_by,NULL,'media' FROM media.pending_locations
       UNION ALL SELECT part_id,NULL,updated_at,updated_by,NULL,'classification' FROM taxonomy.pending
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'fitment'
-      FROM fitment.claims WHERE decision='pending' GROUP BY part_id,updated_by
+      FROM fitment.review_claims WHERE decision='pending' AND reference_reason IS NULL GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'relations'
       FROM relations.claims WHERE decision='pending' GROUP BY part_id,updated_by`;
     const mine = q.progress === 'mine';
@@ -231,7 +231,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       (SELECT count(*)::int FROM relations.claims WHERE (part_id=p.id OR target_id=p.id)
         AND decision='pending') AS pending_relations,
       (SELECT count(DISTINCT (make_key,model_key,model_year))::int
-        FROM fitment.current_claims WHERE part_id=p.id AND decision='pending') AS pending_vehicles,
+        FROM fitment.review_claims WHERE part_id=p.id AND decision='pending' AND reference_reason IS NULL) AS pending_vehicles,
       (SELECT count(*)::int FROM fitment.active_links WHERE part_id=p.id) AS vehicle_count
       FROM unnest($1::uuid[]) WITH ORDINALITY AS page(id,position)
       JOIN catalog.parts p ON p.id=page.id JOIN catalog.brands b ON b.id=p.brand_id

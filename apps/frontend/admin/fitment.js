@@ -55,24 +55,34 @@ function fitmentBlock(part,actions) {
   }
   actions.refreshFitment=refresh;
   function evidence(r) {
-    const state=r.stale?'Сверить заново':r.decision==='confirmed'?'Подтверждено':r.decision==='rejected'?'Отклонено':'На проверке';
-    return el('div',{class:'car-evidence'},el('div',{},el('strong',{},r.details.market||(r.whole_year?'Все рынки':'Рынок не указан')),' · ',verdictLabel[r.verdict],' · ',state,
+    const state=r.stale?'Сверить заново':r.reference_reason?'Справочно':r.decision==='confirmed'?'Подтверждено':r.decision==='rejected'?'Отклонено':'На проверке';
+    const action=r.decision==='rejected'?'Вернуть в работу':r.reference_reason==='missing_year'?'Указать год':
+      r.reference_reason?'Проверить':'Изменить';
+    return el('div',{class:'car-evidence'},el('div',{},
+      r.reference_reason?el('strong',{class:'fit-reference-title'},vehicleLabel(r)):null,
+      el('strong',{},r.details.market||(r.whole_year?'Все рынки':'Рынок не указан')),' · ',verdictLabel[r.verdict],' · ',state,
       el('div',{},fitConditions(r)||(r.whole_year?'Все исполнения':'Ограничения не указаны')),
       el('small',{},sourceLink({...r,source_name:new URL(r.url).hostname}),
         r.source_year_from!==r.source_year_to?' · '+fitRange(r.source_year_from,r.source_year_to):'',
         r.display_make!==r.make || r.display_model!==r.model?' · '+r.make+' '+r.model:'')),
-      manage?carButton(r.decision==='rejected'?'Вернуть в работу':'Изменить',()=>edit(r)):null);
+      manage?carButton(action,()=>edit(r)):null);
   }
   function render() {
     const {groups,claims,latest}=data;
     const byId=new Map(claims.map(r=>[r.id,r]));
     const available=groups.filter(g=>g.selectable);
     const rejected=claims.filter(r=>r.decision==='rejected');
+    const noYear=claims.filter(r=>r.reference_reason==='missing_year');
+    const uncertain=claims.filter(r=>r.reference_reason==='unconfirmed');
     const linked=groups.filter(g=>g.certainty).length;
-    count.textContent=' · Связано '+linked+' · На проверке '+groups.filter(g=>g.pending || g.stale || g.conflict).length;
+    const waiting=groups.filter(g=>g.pending || g.stale || g.conflict).length;
+    count.textContent=' · Связано '+linked+(waiting?' · На проверке '+waiting:'');
     list.replaceChildren();
-    if(latest) list.append(el('p',{class:'help'},'Поиск охватывает найденные источники. Список может быть неполным. ',latest.uncertainty));
-    if(!groups.length) list.append(el('p',{class:'help'},'Нет активных записей. Найдите автомобили с ИИ или добавьте вручную.'));
+    if(latest) list.append(el('details',{class:'fit-summary'},
+      el('summary',{},'Ограничения поиска ИИ · список может быть неполным'),
+      el('p',{class:'help'},latest.uncertainty || 'Поиск охватывает только найденные источники.')));
+    if(!groups.length) list.append(el('p',{class:'help'},noYear.length || uncertain.length?
+      'Нет автомобилей для привязки. Дополнительные сведения сохранены ниже.':'Нет активных записей. Найдите автомобили с ИИ или добавьте вручную.'));
     const all=el('input',{type:'checkbox'});
     const submit=carButton('Сохранить связи',()=>catalogSubmit(submit,async()=>{
       const tokens=[...selected];
@@ -112,10 +122,10 @@ function fitmentBlock(part,actions) {
       if(box) inputs.set(g.token,box);
       const onlyExcluded=rows.every(r=>r.verdict==='excluded');
       const state=g.conflict?carState('Расхождение','failed'):g.stale?carState('Сверить источник','failed'):
-        !g.model_year?carState('Укажите год','review'):g.certainty==='exact'?carState('Точно','ready'):
+        g.certainty==='exact'?carState('Точно','ready'):
         g.certainty?carState('Требует уточнения','review'):onlyExcluded?carState('Исключение'):
         g.selectable?carState('Можно связать','running'):carState('Проверить условия','review');
-      const known=g.vehicle_id?carState('Есть','ready'):!g.model_year?'Год неизвестен':onlyExcluded?'Нет записи':
+      const known=g.vehicle_id?carState('Есть','ready'):onlyExcluded?'Нет записи':
         carState(g.known_model?'Новый год':'Новая модель','running');
       const details=el('tr',{class:'fit-note',hidden:true},el('td',{colSpan:5},
         g.conflict?el('div',{class:'fit-conflict'},'Данные о совместимости пересекаются с исключением. Проверьте условия или отклоните неверную запись.'):null,
@@ -128,13 +138,22 @@ function fitmentBlock(part,actions) {
       toggle.setAttribute('aria-expanded','false');
       const short=[...new Set(rows.map(r=>fitConditions(r)).filter(Boolean))];
       const markets=[...new Set(rows.map(r=>r.details.market||(r.whole_year?'Все рынки':'Не указан')))];
-      add(el('label',{class:'fit-year-value'},box,el('strong',{},g.model_year||'—')),
+      add(el('label',{class:'fit-year-value'},box,el('strong',{},g.model_year)),
         [el('strong',{},g.make,' ',g.model),el('small',{},'Рынок · ',markets.join(', '))],known,[state,g.pending?el('small',{},'На проверке · '+g.pending):null],
         [toggle,short.length?el('small',{class:'car-short'},short.length===1?short[0]:'Вариантов условий · '+short.length):null]);
       body.append(details);
     }
     update();
     if(groups.length) list.append(el('div',{class:'fit-tables'},table));
+    if(noYear.length || uncertain.length) {
+      const summary=[noYear.length && 'без модельного года · '+noYear.length,
+        uncertain.length && 'совместимость не подтверждена · '+uncertain.length].filter(Boolean).join(' / ');
+      list.append(el('details',{class:'fit-references'},
+        el('summary',{},'Справочно · '+summary),
+        el('p',{class:'help'},'Эти сведения не требуют решения. Они не создают автомобили и связи. Отклонять их не нужно.'),
+        noYear.length?['Даты производства не определяют модельный год.',noYear.map(evidence)]:null,
+        uncertain.length?[el('p',{},'Нет подтверждения для указанной модели. Совместимость остаётся открытой.'),uncertain.map(evidence)]:null));
+    }
     if(rejected.length) list.append(el('details',{},el('summary',{},'Отклонено · '+rejected.length),
       rejected.map(r=>el('div',{},el('strong',{},vehicleLabel(r)),evidence(r)))));
   }
@@ -157,6 +176,9 @@ function fitmentBlock(part,actions) {
     const diagrams=data.diagrams.map(d=>[d.id,[d.title,d.code,d.callout].filter(Boolean).join(' · ')]);
     if(r.diagram_id && !diagrams.some(([id])=>id===r.diagram_id)) diagrams.push([r.diagram_id,'Схема изменилась · проверьте связь']);
     const {form}=carDialog(r.id?'Проверка · '+vehicleLabel(r):'Добавить автомобиль к детали',[
+      r.reference_reason?el('p',{class:'help'},r.reference_reason==='missing_year'?
+        'Укажите модельный год, если он подтверждён источником. Без года запись останется в справочных сведениях.':
+        'Источник не подтверждает совместимость. Чтобы отложить решение, закройте окно. Черновик вернёт запись на проверку.'):null,
       r.id?sourceLink(r):inputField('Ссылка на источник','url','',{type:'url',required:true,id:'fit-url',maxLength:2048}),
       carFields(vehicles,r),el('div',{class:'fields'},verdict,
         inputField('Рынок автомобиля','market',values.market,{id:'fit-market',maxLength:100,placeholder:'Например, США или Канада'})),
@@ -175,7 +197,7 @@ function fitmentBlock(part,actions) {
       const result=await api(path,{method:'PUT',body});
       dialog.close();
       version++;data=result;render();
-      message(decision==='pending'?'Черновик сохранён.':decision==='rejected'?'Перенесено в «Отклонено». Запись можно вернуть.':
+      message(decision==='pending'?(year?'Черновик сохранён.':'Сохранено в разделе «Справочно» без модельного года.'):decision==='rejected'?'Перенесено в «Отклонено». Запись можно вернуть.':
         d.verdict==='excluded'?'Исключение сохранено.':'Связь сохранена.');
       if(!r.id) await Promise.all([actions.reloadContent('fitment'),actions.refreshSpecifications(),actions.refreshMedia()]);
     });
@@ -185,6 +207,7 @@ function fitmentBlock(part,actions) {
       whole.disabled=form.elements.verdict.value!=='fits' || !!restrictions;
       if(whole.disabled) whole.checked=false;
       exact.hidden=whole.disabled;
+      confirm.disabled=!!r.reference_reason && (!form.elements.model_year.value || form.elements.verdict.value==='uncertain');
       confirm.textContent=excluded?'Сохранить исключение':whole.checked?'Связать точно':'Связать с уточнением';
     }
     form.oninput=sync;sync();

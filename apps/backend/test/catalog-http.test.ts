@@ -86,7 +86,12 @@ const mockResearch = {
         {...other,number:'BAD',source_url:'https://invented.example/'},{...other,number:''}],
     } : body.text.format.name==='part_fitment' ? {
       sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta'})),uncertainty:'Сверить годы',
-      vehicles:JSON.parse(body.input).part_number==='FIT-LOOKUP' ? [
+      vehicles:JSON.parse(body.input).part_number==='FIT-REFERENCE' ? [
+        {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'2025',year_to:'2026',trim:'',note:'Версия N'},
+        {...car,make:'Hyundai',model:'Ioniq 5',year_from:'2025',year_to:'2026',verdict:'uncertain',source_url:pages[1]},
+        {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'',year_to:'',production_from:'2024-04-19',production_to:'2025-04-03'},
+        {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'2025',year_to:'',production_to:'',source_url:pages[1]},
+      ] : JSON.parse(body.input).part_number==='FIT-LOOKUP' ? [
         knownCar,{...knownCar,market:'US',trim:'EX L'},
         {...knownCar,market:'Canada',trim:'S, SL, SV',modification:'2.5 S, SL, SV',engine:'2.5L L4 бензин'},
         {...knownCar,market:'',trim:'',generation:''},
@@ -1425,7 +1430,8 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const unknown={...only,year_from:'',year_to:''};
     status(await owner.request(other,'PUT',{...unrestricted,claim:unknown}),400);
     const pending=ok(await owner.request(other,'PUT',{...base,...basis(q),claim:unknown}));
-    assert.equal(pending.groups.find((g:Json)=>!g.model_year).selectable,false);
+    assert.ok(pending.groups.every((g:Json)=>g.model_year));
+    assert.equal(pending.claims.find((r:Json)=>!r.model_year).reference_reason,'missing_year');
     ok(await owner.request(other,'PUT',{...base,...basis(q),url:'https://example.org/d',claim:{...claim,verdict:'excluded'}}));
     assert.equal((await list({vehicle_id})).total,0);
   });
@@ -1467,6 +1473,61 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       claim:{...vehicleClaim,make:'Honda',model:'Accord',year_from:'2026',year_to:'2026'},url:'https://example.org/2026'}));
     assert.equal((await list({vehicle_id:manual.id})).total,2);
     assert.equal(ok(await owner.request(directory)).vehicles.find((v:Json)=>v.id===manual.id).part_count,2);
+  });
+
+  it('keeps incomplete years and unsupported AI matches available without requiring decisions',async()=>{
+    const p=await part(undefined,'FIT-REFERENCE'),path='/api/fitment/parts/'+p.id,history='/api/research/parts/'+p.id;
+    const revision=ok(await owner.request('/api/research/settings')).revision;
+    const run=async()=>{
+      ok(await owner.request(history,'POST',{...basis(p),block:'fitment',model:'gpt-5.4-mini',settings_revision:revision}));
+      for(let i=0;i<100;i++){
+        const job=ok(await owner.request(history)).runs[0];
+        if(job.status==='running'){await delay(40);continue;}
+        assert.equal(job.status,'completed',job.error);
+        return job.result;
+      }
+      assert.fail('Fitment timed out');
+    };
+    await run();
+    const data=ok(await owner.request(path));
+    assert.deepEqual(data.groups.map((g:Json)=>[g.model,g.model_year,g.selectable]),
+      [['Ioniq 5 N',2025,true],['Ioniq 5 N',2026,true]]);
+    const refs=data.claims.filter((r:Json)=>r.reference_reason);
+    assert.deepEqual(refs.map((r:Json)=>r.reference_reason).sort(),['missing_year','missing_year','unconfirmed','unconfirmed']);
+    assert.ok(refs.every((r:Json)=>r.decision==='pending' && !r.vehicle_id));
+    const progress=async()=>(await list({brand_id:p.brand_id})).parts[0];
+    assert.equal((await progress()).pending_vehicles,2);
+    const saved=ok(await owner.request(path+'/confirm','POST',{...basis(p),tokens:data.groups.map((g:Json)=>g.token)}));
+    assert.equal(saved.processed,2);
+    assert.equal((await run()).drafted,0);
+    const row=await progress();
+    assert.equal(row.vehicle_count,2);
+    assert.equal(row.fitment_review,false);
+    assert.equal(row.pending_vehicles,0);
+    assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).total,0);
+    const before=await preview(p);
+    assert.equal(before.review.fitment.pending,0);
+    assert.deepEqual(before.card.fitment.map((r:Json)=>r.model),['Ioniq 5 N','Ioniq 5 N']);
+    const ref=refs.find((r:Json)=>r.reference_reason==='unconfirmed');
+    const body={...basis(p),id:ref.id,url:ref.url,revision:ref.revision,source_revision:ref.current_revision,
+      decision:'confirmed',claim:{...vehicleClaim,make:ref.make,model:ref.model,verdict:'uncertain',year_from:'2025',year_to:'2025'}};
+    status(await owner.request(path,'PUT',body),400);
+    const manual=ok(await owner.request(path,'PUT',{...body,decision:'pending'}));
+    assert.equal(manual.groups.length,3);
+    assert.equal((await progress()).pending_vehicles,1);
+    const missing=refs.find((r:Json)=>r.reference_reason==='missing_year');
+    const edit={...body,id:missing.id,url:missing.url,revision:missing.revision,source_revision:missing.current_revision,
+      claim:{...vehicleClaim,make:missing.make,model:missing.model,year_from:'',year_to:''}};
+    status(await owner.request(path,'PUT',edit),400);
+    const recovered=ok(await owner.request(path,'PUT',{...edit,decision:'pending',claim:{...edit.claim,year_from:'2025',year_to:'2025'}}));
+    assert.equal(recovered.groups.length,3);
+    assert.equal(recovered.claims.find((r:Json)=>r.id===missing.id).reference_reason,null);
+    const contradictory=ok(await owner.request(path,'PUT',{...basis(p),revision:'0',url:'https://example.org/exclusion',
+      decision:'pending',claim:{...vehicleClaim,make:'Hyundai',model:'Ioniq 5',year_from:'2026',year_to:'2026',verdict:'excluded'}}));
+    const conflict=contradictory.groups.find((g:Json)=>g.model==='Ioniq 5' && g.model_year===2026);
+    assert.equal(conflict.conflict,true);
+    assert.equal(conflict.ids.length,2);
+    assert.equal(conflict.selectable,false);
   });
 
   it('separates market-specific evidence within a single car and keeps an unknown market unspecified',async()=>{

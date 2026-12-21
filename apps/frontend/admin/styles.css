@@ -699,6 +699,13 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .car-evidence{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;overflow-wrap:anywhere}
 .car-evidence+.car-evidence,.car-condition+.car-condition{border-top:1px solid #dce4e9;padding-top:8px;margin-top:8px}
 .car-evidence button{flex-shrink:0}
+.fit-references{margin:10px 0;font-size:14px;overflow-wrap:anywhere}
+.fit-references summary{padding:8px 0}
+.fit-references .car-evidence{font-size:13px;line-height:1.5}
+.fit-references .car-evidence small{display:block}
+.fit-reference-title{display:block;font-size:14px}
+.fit-references p{margin:8px 0}
+.pm-fitment .fit-summary{overflow-wrap:anywhere}
 .car-copy section{min-width:0}
 .car-copy textarea{resize:vertical}
 .car-copy .field+.field{margin-top:10px}

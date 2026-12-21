@@ -94,8 +94,8 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     coalesce(f.details->>'market','') AS market,f.model_year AS year_from,f.model_year AS year_to,
     f.details-'generation'-'market'-'modification' AS details,f.verdict,f.stale,f.conflict,f.decision='pending' AS pending,
     a.certainty,f.note
-    FROM fitment.checked_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
-    WHERE f.part_id=$1 AND f.decision<>'rejected' ORDER BY make,model,year_from,f.verdict,f.id`,[id])).rows;
+    FROM fitment.review_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+    WHERE f.part_id=$1 AND f.decision<>'rejected' AND f.reference_reason IS NULL ORDER BY make,model,year_from,f.verdict,f.id`,[id])).rows;
   const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
   const visibleCars=cars.filter(r=>current(r) && (r.verdict==='excluded' || r.certainty));
   // Look up an unresolved opposite proposal on either endpoint, including variants of a number.

@@ -28,13 +28,13 @@ function annualGroups(claims:pg.QueryResultRow[]) {
   const makes=new Map<string,string>(),models=new Map<string,string>();
   const byYear=new Map<string,pg.QueryResultRow[]>();
   for(const row of claims) {
-    if(row.decision==='rejected') continue;
+    if(row.decision==='rejected' || row.reference_reason) continue;
     const modelKey=JSON.stringify([row.make_key,row.model_key]);
     if(!makes.has(row.make_key)) makes.set(row.make_key,row.display_make);
     if(!models.has(modelKey)) models.set(modelKey,row.display_model);
     row.display_make=makes.get(row.make_key);
     row.display_model=models.get(modelKey);
-    const key=JSON.stringify([row.make_key,row.model_key,row.model_year??row.id]);
+    const key=JSON.stringify([row.make_key,row.model_key,row.model_year]);
     if(!byYear.has(key)) byYear.set(key,[]);
     byYear.get(key)!.push(row);
   }
@@ -55,7 +55,7 @@ function annualGroups(claims:pg.QueryResultRow[]) {
 
 async function read(c:pg.PoolClient,id:string) {
   const claims=(await c.query(`SELECT f.*,a.certainty
-    FROM fitment.checked_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+    FROM fitment.review_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
     WHERE f.part_id=$1 ORDER BY vehicles.name_key(display_make),vehicles.name_key(display_model),f.model_year,f.updated_at,f.id`,[id])).rows;
   const latest=(await c.query(`SELECT r.result->>'uncertainty' AS uncertainty,jsonb_array_length(r.result->'vehicles') AS total
     FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
@@ -96,9 +96,11 @@ export function registerFitment(route:Route,fail:Fail,audit:Audit) {
     if (!actor.permissions.includes('catalog.read')) fail(403);
     const id=z.uuid().parse(req.params.id),d=change.parse(req.body),v=d.claim;
     const key=await lockEvidence(fail,c,id,d);
-    const old=d.id ? (await c.query('SELECT * FROM fitment.current_claims WHERE part_id=$1 AND id=$2',[id,d.id])).rows[0] : null;
+    const old=d.id ? (await c.query('SELECT * FROM fitment.review_claims WHERE part_id=$1 AND id=$2',[id,d.id])).rows[0] : null;
     if (d.id && !old) fail(404,'Запись не найдена.');
     if ((old?.revision??'0')!==d.revision) fail(409,'Запись изменилась. Сверьте данные заново.');
+    if(old?.reference_reason && d.decision==='confirmed' && v.verdict==='uncertain')
+      fail(400,'Сверьте модель и применяемость по источнику или оставьте запись справочной.');
     const details=conditions(v);
     if(d.whole_year && (v.verdict!=='fits' || Object.keys(details).length || v.note || d.decision!=='confirmed'))
       fail(400,'Для точной связи подтвердите все исполнения без ограничений.');

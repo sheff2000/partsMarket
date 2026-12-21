@@ -83,7 +83,7 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT,INSERT,DELETE ON fitment.part_links TO partsmarket_app;
     GRANT SELECT ON vehicles.directory,fitment.active_links TO partsmarket_app;
     GRANT SELECT,INSERT,UPDATE ON fitment.claims TO partsmarket_app;
-    GRANT SELECT ON fitment.current_claims,fitment.checked_claims TO partsmarket_app;
+    GRANT SELECT ON fitment.current_claims,fitment.checked_claims,fitment.review_claims TO partsmarket_app;
     GRANT USAGE ON SCHEMA media TO partsmarket_app;
     GRANT SELECT, INSERT ON media.assembly_groups, media.diagrams, media.positions, media.files TO partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON media.items, media.galleries, media.source_visibility TO partsmarket_app;
