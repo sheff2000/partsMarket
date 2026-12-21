@@ -12,6 +12,7 @@
 | Загрузка и обновление предложений | [Поставщики, склады и прайсы](../operations/supplier-imports.md) |
 | Создание деталей и привязка предложений | [Базовый каталог](catalog-foundation.md), [правила сопоставления](supplier-catalog-linking.md), [массовые действия](../operations/part-links.md) |
 | Подготовка карточки | [Рубрики](../operations/taxonomy.md), [поиск с ИИ и проверка результатов](../operations/ai-research.md), [характеристики](../operations/specifications.md) |
+| Локальный Codex | [Результаты эксперимента](mcp-handoff.md), [запуск MCP](../operations/mcp.md) |
 | Проверка перед показом | [Предпросмотр RU/UA, цена и SEO](../architecture/0011-card-preview.md) |
 
 ## Открытые задачи
