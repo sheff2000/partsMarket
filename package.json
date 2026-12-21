@@ -20,6 +20,7 @@
     "db:runtime": "node --env-file=.env --import tsx apps/backend/src/cli/provision-runtime.ts",
     "staff:bootstrap": "node --env-file=.env --import tsx apps/backend/src/cli/bootstrap.ts",
     "mcp:bridge": "node --env-file=.env --import tsx apps/backend/src/mcp/bridge.ts",
+    "storefront": "node --env-file=.env --import tsx apps/backend/src/storefront/server.ts",
     "dev": "node --env-file=.env --import tsx apps/backend/src/server.ts",
     "start": "node --env-file=.env --import tsx apps/backend/src/server.ts"
   },

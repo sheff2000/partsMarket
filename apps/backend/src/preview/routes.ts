@@ -52,17 +52,17 @@ async function editions(c:pg.PoolClient,id:string,key:Identity) {
   });
 }
 
-async function preview(c:pg.PoolClient,id:string,key:Identity) {
+export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false) {
   await c.query('SET LOCAL jit=off');
   const languages=await editions(c,id,key);
   const info=(await c.query(`SELECT t.name AS type,EXISTS(SELECT FROM taxonomy.pending WHERE part_id=$1) AS pending
     FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[id])).rows[0];
   const paths=(await c.query(`WITH RECURSIVE paths AS (
-    SELECT c.parent_id,ARRAY[c.name] AS path,a.is_primary FROM taxonomy.part_categories a
+    SELECT c.parent_id,ARRAY[c.id] AS ids,ARRAY[c.name] AS path,a.is_primary FROM taxonomy.part_categories a
     JOIN taxonomy.categories c ON c.id=a.category_id WHERE a.part_id=$1
-    UNION ALL SELECT c.parent_id,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
-  ) SELECT path,is_primary FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
+    UNION ALL SELECT c.parent_id,c.id||p.ids,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
+  ) SELECT path,is_primary${storefront?",ids":""} FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
 
   const specs=(await c.query(`SELECT p.name,p.unit,p.identification,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
     FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
@@ -145,7 +145,7 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     current(r) && r.state!=='na' && !conflicts.includes(clean(r.name).toLowerCase()))
     .map(({name,value,unit,state})=>({name,value,unit,state}));
   const card={
-    brand:key.brand_name,number:key.number,type:info.type,paths,price_uah:await previewPriceUah(c,id),
+    brand:key.brand_name,number:key.number,type:info.type,paths,price_uah:storefront?null:await previewPriceUah(c,id),
     identification:reviewedFields(true),specifications:reviewedFields(false),
     media:allowed.map(r=>({
       kind:r.kind,caption:r.caption,reference:r.reference,view:r.view,callout:r.reference?'':r.callout,main:r===main,
@@ -156,7 +156,7 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})=>
       ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru})=>
-      ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(kind==='original'?{part_id:other}:{})})),
+      ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},

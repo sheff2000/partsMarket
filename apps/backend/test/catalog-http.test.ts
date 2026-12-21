@@ -1,3 +1,4 @@
+import { catalog as storefront, image as publicImage, query as storeQuery } from '../src/storefront/catalog.js';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, rmdir } from 'node:fs/promises';
@@ -2104,6 +2105,38 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(returned.image_count,1);
     assert.equal(returned.pending_images,2);
     assert.equal((await preview(p)).card.media.length,1);
+  });
+
+  it('rechecks pilot identity, editorial approval and file rights for storefront reads',async()=>{
+    const p=await part((await brand('MAZDA')).id,'KB7W52111','PRIVATE',['ABC-003']);
+    const source=await confirmed(p),base='/api/media/parts/'+p.id;
+    const draft={...translation(p,[source]),name:'Крыло'};
+    const c=await pool.connect();
+    const read=async(params:Json={})=>{
+      await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      try { return await storefront(c,storeQuery.parse(params)); }
+      finally { await c.query('ROLLBACK'); }
+    };
+    try {
+      ok(await owner.request(contentPath(p)+'/texts/ru','PUT',draft));
+      assert.equal(await read({part:p.id}),undefined);
+      ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...draft,revision:'1',finish:true}));
+      assert.equal((await read({q:'abc003'}))?.items?.[0]?.candidate,true);
+      assert.equal((await read({q:'abc-003'}))?.items?.[0]?.candidate,false);
+      const file=await sharp({create:{width:220,height:150,channels:3,background:'blue'}}).png().toBuffer();
+      const {id}=ok(await owner.request(base+'/upload?'+new URLSearchParams({...basis(p),caption:'Фото',kind:'photo'}),'POST',file));
+      assert.equal(await publicImage(c,p.id,id,false),undefined);
+      const edit={...basis(p),id,revision:'1',kind:'photo',caption:'Фото',decision:'exact',rights:'allowed',rights_note:'PRIVATE'};
+      ok(await owner.request(base,'PUT',edit));
+      assert.ok(Buffer.isBuffer(await publicImage(c,p.id,id,true)));
+      const data=await read({part:p.id});
+      assert.equal(data?.card?.media.length,1);
+      assert.doesNotMatch(JSON.stringify(data),/PRIVATE|price_uah|sources|revision|reviewed_by|rights_note|draft|file_digest/);
+      ok(await owner.request(base,'PUT',{...edit,revision:'2',rights:'denied'}));
+      assert.equal(await publicImage(c,p.id,id,false),undefined);
+      await save(p,{number:'changed'});
+      assert.equal(await read({part:p.id}),undefined);
+    } finally { c.release(); }
   });
 
   it('keeps a stable gallery order independent of evidence and falls back to an eligible image',async()=>{
