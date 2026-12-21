@@ -1,6 +1,6 @@
 'use strict';
 
-const researchLabels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
+const researchLabels={locate:'Поиск на схеме',classification:'Классификация',text:'Описание',translation:'Перевод текста',localization:'Перевод полей',specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей'};
 const providerNames = { openai:'OpenAI', anthropic:'Anthropic · Claude' };
 
 function researchPicker(config, defaults, onChange) {
@@ -28,13 +28,13 @@ function researchPicker(config, defaults, onChange) {
 }
 
 // The model and settings revision are taken from the same confirmation, even if a panel polls in the background.
-async function researchOrder({title,detail,batchSize,translation=false,vision=false,approval='',replace=false}) {
+async function researchOrder({title,detail,batchSize,translation=false,localization=false,vision=false,approval='',replace=false}) {
   const hash = location.hash;
   const config = await api('/api/research/settings');
   if (location.hash !== hash) return null;
   const remaining = Math.max(0,config.daily_limit-config.used);
   const problem = el('p',{class:'notice error',role:'status'});
-  const launch = el('button',{type:'submit',class:'primary'},vision?'Распознать':translation ? title : 'Запустить поиск');
+  const launch = el('button',{type:'submit',class:'primary'},vision?'Распознать':translation || localization ? title : 'Запустить поиск');
   const current = config.models.find(m => m.id === config.model);
   const cost = el('strong',{},'Один платный запрос');
   const blocks = batchSize ? checks('blocks',[
@@ -66,6 +66,7 @@ async function researchOrder({title,detail,batchSize,translation=false,vision=fa
     el('div',{class:'pm-cost'},cost,
       el('span',{},'Осталось сегодня — ',remaining,' из ',config.daily_limit)),
     batchSize ? el('p',{class:'help'},'Заполненные позиции и повторы пропускаются. Если лимита не хватит, группа не запустится.') : null,
+    localization?el('p',{class:'help'},'Провайдер получит только выбранные системой строки и названия полей. Без веб-поиска. Результат нужно утвердить.'):null,
     translation ? el('p',{class:'help'},'Провайдер получит сохранённый русский текст. Перевод выполняется без веб-поиска.') : null,
     problem);
   dialog.append(form);
@@ -179,7 +180,9 @@ async function researchPanel(part,actions,media) {
       run.error||run.expired?el('p',{class:'notice error'},run.error||'Время ожидания истекло.'):null);
     if (!result) return info;
     if (result.uncertainty) info.append(el('p',{class:'notice'},result.uncertainty));
-    if(run.block==='locate') {
+    if(run.block==='localization') {
+      for(const item of result.phrases) info.append(el('p',{},item.context,' · ',item.source,' → ',item.text));
+    } else if(run.block==='locate') {
       info.append(el('p',{},'Позиция ',result.callout,result.region?' · Предложена область':' · Нет уверенного совпадения',' · ',result.reason));
     } else if (run.block==='specifications') {
       info.append(specificationTable(result));
@@ -243,6 +246,7 @@ async function researchPanel(part,actions,media) {
     const running=runs.filter(r=>r.status==='running'&&!r.expired);
     for(const run of running) watching.add(run.id);
     for(const run of runs) {
+      if(run.block==='localization') {watching.delete(run.id);continue;}
       if(run.block==='locate') {
         if(run.status!=='running' && watching.delete(run.id)) await actions.refreshMedia();
         continue;
@@ -264,6 +268,7 @@ async function researchPanel(part,actions,media) {
     }
     function recovery(block) {
       if(!manage) return null;
+      if(block==='localization') return catalogLink('К переводам карточки',catalogPath('parts',part.id,new URLSearchParams({block:'preview',lang:'uk'})));
       if(block==='translation'||block==='locate') {
         const translate=block==='translation';
         return button(translate?'К русскому тексту':'К схемам',()=>{

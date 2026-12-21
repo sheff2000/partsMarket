@@ -1,3 +1,4 @@
+import { localize, sameIdentifiers } from './translations.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -7,6 +8,12 @@ import { lockEvidence, readContent } from '../content/routes.js';
 const uuid=z.uuid().transform(id=>id.toLowerCase());
 const revision=z.string().regex(/^[1-9]\d{0,18}$/);
 const field=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0')).transform(s=>s.replace(/\s+/g,' '));
+const phraseKey=z.string().regex(/^[a-f0-9]{64}$/);
+const translationsEdit=z.strictObject({
+  part_revision:revision,brand_revision:revision,
+  items:z.array(z.strictObject({key:phraseKey,revision:z.union([revision,z.literal('0')]),value:field(2400).refine(Boolean)}))
+    .min(1).max(100).refine(items=>new Set(items.map(t=>t.key)).size===items.length),
+});
 const edit=z.strictObject({
   revision:z.union([revision,z.literal('0')]),part_revision:revision,brand_revision:revision,text_revision:revision,
   title:field(200),description:field(500),
@@ -97,7 +104,7 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
       CASE WHEN r.part_id=$1 THEN r.target_id ELSE r.part_id END AS other,
       CASE r.kind WHEN 'replaced_by' THEN r.part_id WHEN 'replaces' THEN r.target_id END AS older
     FROM relations.checked_claims r WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
-  ) SELECT e.*,b.name AS brand,n.number,
+  ) SELECT e.*,b.name AS brand,n.number,labels.ru,labels.uk,
     (e.older IS NOT NULL OR e.kind='original') AND NOT e.pending AND EXISTS (
       SELECT FROM relations.checked_claims x JOIN catalog.brands xb ON catalog.strict_key(xb.name)=catalog.strict_key(x.brand)
       JOIN catalog.part_numbers xn ON xn.brand_id=xb.id AND xn.strict_key=catalog.strict_key(x.number)
@@ -108,7 +115,13 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
             (CASE x.kind WHEN 'replaced_by' THEN x.part_id ELSE xn.part_id END)<>e.older))
     ) AS conflict
     FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
-    LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id ORDER BY e.kind,b.name,n.number`,[id])).rows;
+    LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id
+    LEFT JOIN LATERAL (
+      SELECT max(x.name) FILTER (WHERE x.language='ru') AS ru,max(x.name) FILTER (WHERE x.language='uk') AS uk
+      FROM content.part_texts x JOIN enrichment.progress s ON s.part_id=x.part_id
+      WHERE x.part_id=e.other AND s.text_states->>x.language='ready'
+        AND EXISTS (SELECT FROM content.text_sources l WHERE l.part_id=x.part_id AND l.language=x.language)
+    ) labels ON true ORDER BY e.kind,b.name,n.number,e.conditions,e.quantity,e.incoming`,[id])).rows;
 
   const stats=(rows:pg.QueryResultRow[])=>({
     pending:rows.filter(r=>r.pending && !r.stale).length,stale:rows.filter(r=>r.stale).length,
@@ -142,19 +155,28 @@ async function preview(c:pg.PoolClient,id:string,key:Identity) {
     })),
     fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,derived})=>
       ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,...(derived?{derived:true}:{})})),
-    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other})=>
-      ({kind,brand,number,incoming,conditions,quantity,...(kind==='original'?{part_id:other}:{})})),
+    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru})=>
+      ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
     media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:{...stats(cars.filter(r=>!r.derived)),rechecks:visibleCars.filter(r=>r.derived).length},relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
-  return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,
+  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk));
+  return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,translations,
     languages:languages.map(l=>{
-      const checks={text:!!l.copy,type:!!card.type,category:!!paths.length,specifications:!!card.specifications.length};
-      return {...l,checks,ready_for_review:Object.values(checks).every(Boolean) && !disputed && !l.seo.stale};
+      const ua=l.language==='uk',localized=ua?uk:card;
+      const checks={text:!!l.copy,type:!!localized.type,category:!!localized.paths.length,specifications:!!localized.specifications.length};
+      const incomplete=ua && translations.items.some(t=>!t.value);
+      return {...l,...(ua?{card:uk}:{}),checks,ready_for_review:Object.values(checks).every(Boolean) && !incomplete && !disputed && !l.seo.stale};
     })};
+}
+
+export async function translationOrder(c:pg.PoolClient,id:string,token:string,fail:Fail) {
+  const {translations}=await preview(c,id,await lockEvidence(fail,c,id));
+  if(!translations.count || translations.token!==token) fail(409,'Список переводов изменился. Откройте предпросмотр заново.');
+  return translations.items.filter(t=>!t.value && !t.draft).slice(0,translations.count);
 }
 
 export function registerPreview(route:Route,fail:Fail,audit:Audit) {
@@ -162,6 +184,28 @@ export function registerPreview(route:Route,fail:Fail,audit:Audit) {
   route('get',path,'catalog.read',async(c,req)=>{
     const id=uuid.parse(req.params.id);
     return preview(c,id,await lockEvidence(fail,c,id));
+  });
+  route('put',path+'/translations','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=uuid.parse(req.params.id),d=translationsEdit.parse(req.body);
+    const key=await lockEvidence(fail,c,id,d);
+    const {translations}=await preview(c,id,key);
+    const fields=new Map(translations.items.map(t=>[t.key,t]));
+    for(const item of d.items.sort((a,b)=>a.key.localeCompare(b.key))) {
+      const entry=fields.get(item.key);
+      if(!entry || entry.revision!==item.revision) fail(409,'Исходная строка или перевод изменились. Откройте предпросмотр заново.');
+      if(item.value && !sameIdentifiers(entry.source,item.value))
+        fail(400,'Сохраните числа и обозначения в переводе «'+shorten(entry.source,100)+'».');
+      if(item.value===entry.value) continue;
+      const saved=entry.revision==='0'?await c.query(`INSERT INTO content.card_translations
+        (phrase_key,part_id,context,source,value,updated_by) VALUES($1,$2,$3,$4,$5,$6)
+        ON CONFLICT DO NOTHING`,[item.key,entry.shared?null:id,entry.context,entry.source,item.value,actor.id]):
+        await c.query(`UPDATE content.card_translations SET value=$3,revision=revision+1,updated_by=$4,updated_at=clock_timestamp()
+          WHERE phrase_key=$1 AND revision=$2`,[item.key,item.revision,item.value,actor.id]);
+      if(!saved.rowCount) fail(409,'Перевод изменился. Откройте предпросмотр заново.');
+    }
+    await audit(c,actor,'content.translations.saved','catalog.parts',id,'success',{items:JSON.stringify(d.items.map(t=>t.key))});
+    return preview(c,id,key);
   });
   route('put',path+'/seo/:language','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);

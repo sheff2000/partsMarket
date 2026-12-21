@@ -1,3 +1,5 @@
+import { translationOrder } from '../preview/routes.js';
+import { sameIdentifiers } from '../preview/translations.js';
 import { vehicleVocabulary } from '../fitment/vocabulary.js';
 import { canonicalAttributes, searchVocabulary, vocabulary } from '../specifications/vocabulary.js';
 import {diagram,proposal,visualInput} from './location.js';
@@ -15,7 +17,7 @@ export function secret(options: ResearchOptions, model: string) {
   const provider = providerOf(model);
   return provider === 'anthropic' ? options.anthropic : provider === 'openai' ? options.credentials : undefined;
 }
-type Run = SearchInput & { id: string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
+type Run = SearchInput & { id: string; phrase_token:string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
 const live = `SELECT r.*,s.enabled,
   (p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
   (u.status='active' AND u.deleted_at IS NULL AND (SELECT count(DISTINCT gp.permission_code)=3
@@ -36,6 +38,19 @@ async function validate(db: pg.Pool | pg.PoolClient, run: Run, dispatch: boolean
   return rows[0] as Copy;
 }
 
+async function translationInputs(pool:pg.Pool,run:Run) {
+  const c=await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const batch=await translationOrder(c,run.part_id,run.phrase_token,(_status,message)=>{throw new SearchError(message);});
+    await c.query('COMMIT');
+    return batch;
+  } catch(error) {
+    await c.query('ROLLBACK');
+    throw error;
+  } finally {c.release();}
+}
+
 async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const original = await validate(pool,run,true);
   const key = await secret(options,run.model)?.read();
@@ -48,7 +63,9 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const vehicles=run.block==='fitment'?await vehicleVocabulary(pool,run.part_id,hints):undefined;
   const image=run.block==='locate'?await diagram(pool,run.part_id,run.diagram_id,run.input_revision,true):null;
   if(run.block==='locate' && !image) throw new SearchError('Схема изменилась до отправки.');
+  const batch=run.block==='localization'?await translationInputs(pool,run):undefined;
   const { result, usage } = await searchPart(run,key,options.request,{
+    phrases:batch?.map(({context,source},id)=>({id,context,source})),
     original,taxonomy,vision:image?await visualInput(image):undefined,
     specification_vocabulary:parameters?searchVocabulary(parameters):undefined,vehicle_vocabulary:vehicles,
   })
@@ -57,7 +74,18 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       throw new SearchError('Не удалось обработать данные провайдера. Проверьте модель и повторите запрос.');
     });
   if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes);
-  const output=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
+  let output:object=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial} : result;
+  if('phrases' in result) {
+    const byId=new Map(result.phrases.map(p=>[p.id,p.text.trim()]));
+    if(!batch || result.phrases.length!==batch.length || byId.size!==batch.length)
+      throw new SearchError('Провайдер вернул неполный список переводов. Повторите запрос.');
+    output={phrases:batch.map(({key,revision,context,source},id)=>{
+      const text=byId.get(id);
+      if(!text || text.length>2400 || !sameIdentifiers(source,text))
+        throw new SearchError('Проверьте перевод. Модель пропустила строку или изменила числа и обозначения.');
+      return {key,revision,context,source,text};
+    })};
+  }
   const db = await pool.connect();
   try {
     await db.query('BEGIN');

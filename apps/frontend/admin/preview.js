@@ -23,11 +23,11 @@ function buyerCard(card,edition) {
     return el('div',{class:'pv-line'},
       catalogLink(r.brand+' '+r.number,catalogPath('parts',r.part_id,params),
         {target:'_blank',rel:'noopener',title:t('Открыть карточку в новой вкладке','Відкрити картку в новій вкладці')}),
-      el('div',{},join([r.conditions,r.quantity && r.quantity+' шт.'])));
+      el('div',{},join([r.name,r.conditions,r.quantity && r.quantity+' шт.'])));
   }
   section(t('Оригинальные детали','Оригінальні деталі'),oe.filter(r=>!r.incoming).map(oeLine));
   const label=m=>join([m.reference && t('Для ориентира · внешний вид может отличаться','Для орієнтиру · вигляд може відрізнятися'),
-    m.caption,m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
+    m.caption||(!m.view?t('Изображение ','Зображення ')+number:''),m.view,m.callout && t('Позиция ','Позиція ')+m.callout]);
   const files=card.media.filter(m=>m.local);
   if(files.length) box.append(buyerGallery(files,label,uk));
   if(copy) box.append(el('p',{class:'pv-summary'},copy.summary));
@@ -50,7 +50,7 @@ function buyerCard(card,edition) {
     const label=uk?(r.incoming?reverseUk:rolesUk)[r.kind]:(r.incoming?incomingLabels:relationLabels)[r.kind];
     const newer=(r.kind==='replaced_by')!==r.incoming;
     return el('div',{class:'pv-line'},replacement(r)?el('strong',{},newer?number+' → '+other:other+' → '+number):
-      el('div',{},label,' · ',el('strong',{},other)),el('div',{},join([r.conditions,r.quantity && r.quantity+' шт.'])));
+      el('div',{},label,' · ',el('strong',{},other)),el('div',{},join([r.name,r.conditions,r.quantity && r.quantity+' шт.'])));
   }
   section(t('Замены производителя · от старого номера к новому','Заміни виробника · від старого номера до нового'),
     card.relations.filter(replacement).map(related));
@@ -100,7 +100,7 @@ function partPreview(id,editor,actions,panels) {
     finally {launch.disabled=false;}
   }
   function assessment(edition) {
-    const {card,review}=data;
+    const {review}=data,card=edition.card||data.card;
     const side=el('aside',{class:'pv-checks'});
     const total=Object.values(edition.checks).filter(Boolean).length;
     const issues=Object.values(review).some(r=>r.pending||r.stale||r.rechecks||r.proposal||r.restricted);
@@ -110,19 +110,22 @@ function partPreview(id,editor,actions,panels) {
         el('div',{},total<4?'Заполните основные данные':!edition.ready_for_review?'Нужна сверка':
           issues?'Основа готова, есть замечания':'Можно передать на проверку')),
       el('div',{class:'pv-meter'},Object.values(edition.checks).map(ok=>el('span',{class:ok?'filled':''}))));
-    function row(block,label,info,required=false) {
+    function row(block,label,info,required=false,field=block) {
+      const original=data.card[field],translated=card[field];
+      const missing=lang==='uk' && (field==='type'?original && !translated:Array.isArray(original) && translated.length<original.length);
+      if(missing) info=Array.isArray(translated) && translated.length?'Показано '+translated.length+' из '+original.length:'Скрыто до перевода';
       const r=review[block]||{};
-      const warnings=[r.rechecks && 'Перепроверить · '+r.rechecks,r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
+      const warnings=[missing && 'Проверить перевод',r.rechecks && 'Перепроверить · '+r.rechecks,r.conflicts && 'Расхождения · '+r.conflicts,r.parameters?.join(', '),r.stale && 'Сверить заново · '+r.stale,
         r.pending && 'На проверке · '+r.pending,r.proposal && 'Есть предложения ИИ',r.restricted && 'Нет разрешения · '+r.restricted].filter(Boolean);
       const status=required?'missing':warnings.length?'review':info?'ok':'empty';
       side.append(button([el('span',{},el('strong',{},label),el('small',{},info||(warnings.length?'Пока скрыто':'Нет данных')),
         warnings.length?el('small',{class:'pv-warning'},warnings.join(' · ')):null),el('span',{'aria-hidden':true},'›')],
-        ()=>back(block),'pv-check '+status));
+        ()=>missing && has('catalog.manage')?host.querySelector('.pv-translate')?.click():back(block),'pv-check '+status));
     }
     const status={missing:'Добавьте название и описание',draft:'Утвердите текст',stale:'Сверьте текст и источники',reviewed:'Утверждено · источников '+edition.sources};
     row('text','Текст · '+(lang==='uk'?'UA':'RU'),status[edition.status],!edition.copy);
-    row('classification','Тип детали',card.type||'Укажите тип',!card.type);
-    row('classification','Рубрики',card.paths.length?card.paths.map(r=>r.path.join(' › ')).join(' · '):'Выберите рубрику',!card.paths.length);
+    row('classification','Тип детали',card.type||'Укажите тип',!card.type,'type');
+    row('classification','Рубрики',card.paths.length?card.paths.map(r=>r.path.join(' › ')).join(' · '):'Выберите рубрику',!card.paths.length,'paths');
     row('specifications','Характеристики',card.specifications.length?'Проверено · '+card.specifications.length:'Подтвердите хотя бы одну',!card.specifications.length);
     side.append(el('h4',{},'Дополнительно'));
     for(const [key,label] of [['media','Фото и схемы'],['fitment','Автомобили'],['relations','Связи деталей']])
@@ -177,10 +180,36 @@ function partPreview(id,editor,actions,panels) {
         if(lang!==l.language && leave()){dirty=false;lang=l.language;render();}
       },lang===l.language?'chosen':''))));
     const content=el('div',{},el('div',{class:'pv-heading'},'Предпросмотр для покупателя'),
-      buyerCard(data.card,edition),metadata(edition,saved));
+      buyerCard(edition.card||data.card,edition),metadata(edition,saved));
     host.replaceChildren(controls,el('div',{class:'pv-layout'},content,assessment(edition)));
     if(edition.seo.stale) controls.after(el('p',{class:'notice'},'Проверьте сохранённые настройки SEO под карточкой.'));
-    if(lang==='uk') controls.after(el('div',{class:'help'},'Украинская версия текста и SEO. Общие справочники и условия показаны на языке ввода.'));
+    const tr=data.translations;
+    const done=tr.items.filter(t=>t.value).length;
+    if(tr.items.length) {
+      const info=el('span',{class:'pm-state '+(done===tr.items.length?'ready':'review')},done,' из ',tr.items.length);
+      if(has('catalog.manage')) {
+        const launchTranslations=button(['Переводы RU → UA ',info],async()=>{
+          if(!leave()) return;
+          launchTranslations.disabled=true;
+          try {
+            data=await api(path);
+            if(!launchTranslations.isConnected) return;
+            dirty=false;render();
+            previewTranslations(id,data,next=>{data=next;render();},()=>host.querySelector('.pv-translate')?.focus({preventScroll:true}));
+          } catch(e) {notice(errorText(e),'error');}
+          finally {launchTranslations.disabled=false;}
+        },'pv-translate');
+        controls.append(launchTranslations);
+      } else controls.append(el('span',{},'Переводы RU → UA ',info));
+      if(lang==='uk' && done<tr.items.length) {
+        const missing=[...new Set(tr.items.filter(t=>!t.value).map(t=>({classification:'рубрики и тип',identification:'идентификация',
+          specifications:'характеристики',media:'подписи к фото',fitment:'автомобили',relations:'связанные детали'}[t.block])))];
+        controls.after(el('p',{class:'notice'},'Ожидают перевода или проверки — ',missing.join(', '),'. ',
+          missing.includes('автомобили')?'Список автомобилей скрыт до проверки всех условий и исключений.':'Показаны только переведённые строки.'));
+      }
+    } else if(has('catalog.manage')) {
+      controls.append(el('span',{class:'help'},'Нет полей для перевода. Здесь появятся подтверждённые данные карточки.'));
+    }
     if(!edition.copy) content.prepend(el('p',{class:'notice'},'Нет утверждённого текста на выбранном языке. Показаны только доступные проверенные данные.'));
   }
   return {host,launch,open};

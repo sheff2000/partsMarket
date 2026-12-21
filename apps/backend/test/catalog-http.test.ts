@@ -55,6 +55,11 @@ const mockResearch = {
     const body = JSON.parse(String(init?.body));
     researchRequests.push(body);
     await delay(250);
+    if(body.text.format.name==='part_localization') {
+      const phrases=JSON.parse(body.input).map(({id,source}:Json)=>({id,text:source.replace('Только','Лише')})).reverse();
+      return Response.json({status:'completed',usage:{input_tokens:100,output_tokens:50},
+        output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({phrases})}]}]});
+    }
     if(body.text.format.name==='part_locate') return Response.json({status:'completed',usage:{input_tokens:100,output_tokens:50},
       output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({
         found:true,label:'01A',certainty:'high',reason:'Видна линия',left:100,top:200,right:500,bottom:600})}]}]});
@@ -1935,6 +1940,108 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(stale.review.media.stale,2);
     assert.equal(stale.card.specifications.length,0);
     assert.equal(stale.languages[0].ready_for_review,false);
+  });
+
+  it('reuses approved dictionary terms but keeps notes, captions and conditions scoped to the part',async()=>{
+    const a=await part(),b=await part(),related=await part(),root=await category('Внешняя отделка');
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Облицовка тестовая',category_ids:[root.id]})).type;
+    const setup=async(p:Json)=>{
+      ok(await classify(p,'0',type.id,[root.id],root.id));
+      const source=await confirmed(p);
+      const specs='/api/specifications/parts/'+p.id;
+      const param=ok(await owner.request(specs)).parameters.find((r:Json)=>r.name==='Высота');
+      ok(await owner.request(specs,'PUT',{...basis(p),revision:'0',parameter_id:param.id,state:'known',value:'57',
+        note:'internal',sources:[{id:source.id,revision:source.revision}],finish:true}));
+      const parameters=ok(await owner.request(specs)).parameters;
+      for(const [name,value] of [['Производитель','Honda'],['Заводское название','FACE, FR. BUMPER']]) {
+        const field=parameters.find((r:Json)=>r.name===name);
+        ok(await owner.request(specs,'PUT',{...basis(p),revision:'0',parameter_id:field.id,state:'known',value,
+          note:'',sources:[{id:source.id,revision:source.revision}],finish:true}));
+      }
+      ok(await owner.request('/api/media/parts/'+p.id,'PUT',{...basis(p),revision:'0',kind:'photo',caption:'Подпись 012',
+        url:'https://example.org/image',decision:'exact',image_url:'https://example.org/photo.jpg',rights:'allowed',rights_note:'internal'}));
+      ok(await owner.request(contentPath(p)+'/texts/uk','PUT',{...translation(p,[source]),finish:true}));
+    };
+    await setup(a);await setup(b);
+    const src=await confirmed(related);
+    for(const language of ['ru','uk']) ok(await owner.request(contentPath(related)+'/texts/'+language,'PUT',{
+      ...translation(related,[src]),name:language==='uk'?'Кріплення':'Крепление',finish:true}));
+    ok(await owner.request(relationPath(a),'PUT',relationBody(a,related,'hardware')));
+    const tr=previewPath(a)+'/translations';
+    const initial=await preview(a);
+    assert.equal(initial.languages[1].ready_for_review,false);
+    assert.equal(initial.languages[1].card.specifications.length,0);
+    assert.equal(initial.languages[1].card.media.length,0);
+    assert.equal(initial.languages[1].card.relations.length,0);
+    const dict:Record<string,string>={'Высота':'Висота','Производитель':'Виробник','Заводское название':'Заводська назва','Облицовка тестовая':'Тестове облицювання','Внешняя отделка':'Зовнішнє оздоблення',
+      'Подпись 012':'Підпис 012','С 2020':'З 2020'};
+    const items=initial.translations.items.map(({key,revision,source}:Json)=>({key,revision,value:dict[source]}));
+    const body={...basis(a),items};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(tr,'PUT',body),403);
+    status(await owner.request(tr,'PUT',body,{csrf:false}),403);
+    status(await owner.request(tr,'PUT',{...body,items:[{...items[0],key:'0'.repeat(64)}]}),409);
+    status(await owner.request(tr,'PUT',{...body,items:items.map((i:Json)=>i.value==='Підпис 012'?{...i,value:'Підпис 12'}:i)}),400);
+    const saved=ok(await owner.request(tr,'PUT',body));
+    status(await owner.request(tr,'PUT',body),409);
+    const ua=saved.languages[1];
+    assert.equal(ua.ready_for_review,true);
+    assert.deepEqual(ua.card.paths[0].path,['Зовнішнє оздоблення']);
+    assert.equal(ua.card.media[0].caption,'Підпис 012');
+    assert.deepEqual(ua.card.identification.map((r:Json)=>r.value).sort(),['FACE, FR. BUMPER','Honda']);
+    assert.equal(ua.card.relations[0].name,'Кріплення');
+    assert.equal(ua.card.relations[0].conditions,'З 2020');
+    assert.equal(saved.card.relations[0].name,'Крепление');
+    assert.equal(saved.card.specifications[0].name,'Высота');
+    assert.equal(ua.card.specifications[0].value,'57');
+    const other=(await preview(b)).languages[1].card;
+    assert.equal(other.specifications[0].name,'Висота');
+    assert.equal(other.media.length,0);
+    assert.equal(other.type,'Тестове облицювання');
+  });
+
+  it('translates only missing buyer-facing phrases, validates the batch and never auto-approves model output',async()=>{
+    const p=await part(),url=previewPath(p)+'/translations';
+    const path='/api/fitment/parts/'+p.id;
+    for(const year of ['2021','2022']) ok(await owner.request(path,'PUT',{...basis(p),revision:'0',decision:'confirmed',
+      claim:{...vehicleClaim,year_from:year,year_to:year,engine:'PR25DD',trim:'TECH',equipment:'Без фар',note:'Только 2,4 л'},
+      url:'https://example.org/car/'+year}));
+    const first=await preview(p);
+    assert.equal(first.translations.count,2);
+    const launch={...basis(p),block:'localization',model:'gpt-5.4-mini',phrase_token:first.translations.token,
+      settings_revision:ok(await owner.request('/api/research/settings')).revision};
+    const history='/api/research/parts/'+p.id;
+    const equipment=first.translations.items.find((r:Json)=>r.source==='Без фар');
+    const approve=(t:Json,value:string)=>owner.request(url,'PUT',{...basis(p),items:[{key:t.key,revision:t.revision,value}]});
+    const reviewed=ok(await approve(equipment,'Без фар'));
+    assert.equal(reviewed.languages[1].card.fitment.length,0);
+    status(await owner.request(history,'POST',launch),409);
+    ok(await owner.request(history,'POST',{...launch,phrase_token:reviewed.translations.token}));
+    for(let n=0;n<100;n++){
+      const run=ok(await owner.request(history)).runs[0];
+      if(run.status==='running') {await delay(30);continue;}
+      assert.equal(run.status,'completed',run.error);
+      break;
+    }
+    const request=researchRequests.at(-1)!;
+    assert.equal(request.tools,undefined);
+    assert.deepEqual(JSON.parse(request.input),[{id:0,source:'Только 2,4 л',context:'Условия применяемости'}]);
+    const draft=await preview(p);
+    assert.equal(draft.languages[1].card.fitment.length,0);
+    const proposed=draft.translations.items.find((r:Json)=>r.draft);
+    assert.equal(proposed.draft,'Лише 2,4 л');
+    const result=ok(await approve(proposed,proposed.draft));
+    assert.equal(result.languages[1].card.fitment.length,2);
+    assert.equal(result.languages[1].card.fitment[0].details.engine,'PR25DD');
+    assert.equal(result.languages[1].card.fitment[1].note,'Лише 2,4 л');
+    const row=ok(await owner.request(path)).claims[0];
+    ok(await owner.request(path,'PUT',{...basis(p),id:row.id,revision:row.revision,decision:'confirmed',url:row.url,
+      source_revision:row.current_revision,claim:{...vehicleClaim,year_from:String(row.year_from),year_to:String(row.year_to),
+        engine:'PR25DD',trim:'TECH',equipment:'Без фар',note:'Только 1,8 л'}}));
+    const updated=await preview(p);
+    assert.equal(updated.translations.count,1);
+    assert.equal(updated.languages[1].card.fitment.length,0);
+    assert.equal(updated.card.fitment.length,2);
   });
 
   it('removes disputed fitment and replacements from both previews and preserves limitations',async()=>{

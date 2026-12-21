@@ -1,3 +1,4 @@
+import { translationOrder } from '../preview/routes.js';
 import { latestFailures } from './failures.js';
 import {diagram} from './location.js';
 import type pg from 'pg';
@@ -22,8 +23,10 @@ const batch = z.strictObject({ parts: z.array(item).min(1).max(100), block:block
   blocks:z.array(block).min(1).max(6).optional(), ...selection })
   .refine(d=>!!d.block!==!!d.blocks && (!d.blocks || new Set(d.blocks).size===d.blocks.length));
 const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
-  block: z.enum(['text','classification','translation','specifications','media','fitment','relations','locate']), diagram_id:z.uuid().optional(), input_revision: revision.optional(),
+  block: z.enum(['text','classification','translation','specifications','media','fitment','relations','locate','localization']),
+  phrase_token:z.string().regex(/^[0-9a-f]{64}$/).optional(), diagram_id:z.uuid().optional(), input_revision: revision.optional(),
   target_revision: z.union([revision,z.literal('0')]).optional() })
+  .refine(d=>(d.block==='localization')===!!d.phrase_token)
   .refine(d=>d.block==='locate'?!!d.diagram_id && !!d.input_revision:!d.diagram_id);
 const today = `SELECT count(*)::int AS used FROM enrichment.runs WHERE started_at>=date_trunc('day',now(),'Europe/Kyiv')`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
@@ -107,6 +110,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
         }
         if(target==='locate' && !await diagram(c,part.id,single!.diagram_id!,single!.input_revision!))
           fail(409,'Нужна актуальная сохранённая схема с номером позиции. Сверьте её и повторите запрос.');
+        if(target==='localization') await translationOrder(c,part.id,single!.phrase_token!,fail);
         if (target === 'translation') {
           const revisions = (await c.query(`SELECT language,revision FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
           const ru = revisions.find(t => t.language === 'ru'), uk = revisions.find(t => t.language === 'uk');
@@ -125,9 +129,9 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           LIMIT 1`, [part.id,target,row.brand_id,row.number,row.brand])).rowCount) {
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
-        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN 5 WHEN $5 IN ('classification','relations','locate','specifications') THEN 4 WHEN $5='media' THEN 3 ELSE 2 END,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING id`,
-          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id])).rows[0];
+        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN 5 WHEN $5 IN ('classification','relations','locate','specifications') THEN 4 WHEN $5='media' THEN 3 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
+          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');
           skipped.push({ id:part.id,block:target,reason:'Уже в очереди' }); continue;
