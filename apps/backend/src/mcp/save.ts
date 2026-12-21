@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence } from '../content/routes.js';
 import { canonical } from '../enrichment/search.js';
-import { draftValues, recordSources } from '../enrichment/drafts.js';
+import { claim, saveLeads } from '../fitment/claims.js';
+import { saveRelations } from '../relations/claims.js';
+import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources } from '../enrichment/drafts.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
@@ -38,7 +40,8 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
   if(previous) return {run_id:previous.id,drafted:previous.result.drafted,repeated:true};
 
   const current=await context(db,part_id,identity);
-  if(current.snapshot!==snapshot || current.run?.status==='running') fail();
+  if(current.snapshot!==snapshot || current.runs.some(r=>r.status==='running' &&
+      (r.block===input.block || (input.block==='text' && r.block==='translation')))) fail();
   const urls=new Set<string>();
   const sources=input.sources.map(source=>{
     const url=link(source.url);
@@ -55,33 +58,68 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     [sources.map(s=>s.brand),sources.map(s=>s.number),brand,part_id]);
   if(matches.rowCount!==sources.length) throw new Refusal('Проверьте точное совпадение бренда и номера на странице.');
 
-  const candidates=input.attributes.map(a=>{
-    const source_urls=[...new Set(a.source_urls.map(link))];
-    if(source_urls.some(url=>!urls.has(url))) throw new Refusal('Для значения не указана страница из списка источников.');
-    return {...a,source_urls};
-  });
-  if(!candidates.length && !input.unknown.length) throw new Refusal('Пустой результат.');
-  const attributes=canonicalAttributes(await vocabulary(db,part_id),candidates)
-    .map((a,i)=>({...a,basis:candidates[i]!.basis,condition:candidates[i]!.condition}));
-  const conditional=new Set(attributes.filter(a=>a.condition).map(a=>a.parameter));
-  const uncertainty=[
-    input.uncertainty,
-    ...input.unknown.map(x=>'Не установлено — '+x),
-    ...attributes.map(a=>[a.parameter+' '+a.value+' '+a.unit,a.basis,a.condition].filter(Boolean).join(' · ')),
-    ...sources.filter(s=>!attributes.some(a=>a.source_urls.includes(s.url))).map(s=>s.source_name+' · '+s.url+' · '+s.findings),
-  ].filter(Boolean).join('\n');
-  const result={attributes,sources,unknown:input.unknown,uncertainty};
+  function checked(value:string) {
+    const url=link(value);
+    if(!urls.has(url)) throw new Refusal('Ссылка должна быть в списке источников запуска.');
+    return url;
+  }
+  const notes=[input.uncertainty,...input.unknown.map(x=>'Не установлено — '+x)];
+  const run={part_id,brand,number,brand_id:identity.brand_id};
+  type Run=typeof run & {id:string; started_by:string};
+  let result:object;
+  let apply:(r:Run)=>Promise<number|string[]>;
+  if(input.attributes) {
+    const candidates=input.attributes.map(a=>({...a,source_urls:[...new Set(a.source_urls.map(checked))]}));
+    if(!candidates.length && !input.unknown.length) throw new Refusal('Пустой результат.');
+    const attributes=canonicalAttributes(await vocabulary(db,part_id),candidates)
+      .map((a,i)=>({...a,basis:candidates[i]!.basis,condition:candidates[i]!.condition}));
+    const conditional=new Set(attributes.filter(a=>a.condition).map(a=>a.parameter));
+    notes.push(...attributes.map(a=>[a.parameter+' '+a.value+' '+a.unit,a.basis,a.condition].filter(Boolean).join(' · ')),
+      ...sources.filter(s=>!attributes.some(a=>a.source_urls.includes(s.url))).map(s=>s.source_name+' · '+s.url+' · '+s.findings));
+    result={attributes};
+    apply=r=>draftValues(db,r,attributes.filter(a=>!conditional.has(a.parameter)));
+  } else if(input.text) {
+    const {language,...copy}=input.text;
+    const from=language==='uk' ? current.texts.find(t=>t.language==='ru')?.revision : null;
+    if(language==='uk' && !from) throw new Refusal('Сначала сохраните русский текст.');
+    result=copy;
+    apply=r=>draftText(db,r,copy,[...urls],language,from);
+  } else if(input.classification) {
+    result=matchDraft(await dictionary(db),structuredClone(input.classification));
+    // The classification itself stays in the run for taxonomy.pending and reviewDraft.
+    apply=async()=>1;
+  } else if(input.materials) {
+    const materials=input.materials.map(item=>({...item,source_url:checked(item.source_url)}));
+    if(materials.some(m=>current.sources.some(s=>s.url===m.source_url &&
+      current.visibility.some(v=>v.source_id===s.id && v.hidden)))) throw new Refusal('Страница скрыта в галерее.');
+    result={materials};
+    apply=r=>draftMedia(db,r,materials);
+  } else if(input.vehicles) {
+    const vehicles=input.vehicles.map(({source_url,...data})=>({...claim.parse(data),source_url:checked(source_url)}));
+    result={vehicles};
+    apply=r=>saveLeads(db,r,vehicles);
+  } else if(input.relations) {
+    const relations=input.relations.map(row=>({...row,source_url:checked(row.source_url)}));
+    const self=await db.query(`SELECT FROM unnest($1::text[],$2::text[]) s(brand,number)
+      JOIN catalog.part_numbers n ON n.part_id=$3 AND n.strict_key=catalog.strict_key(s.number)
+      WHERE catalog.strict_key(s.brand)=catalog.strict_key($4)`,
+      [relations.map(r=>r.brand),relations.map(r=>r.number),part_id,brand]);
+    if(self.rowCount) throw new Refusal('Связь с собственным номером недопустима.');
+    result={relations};
+    apply=r=>saveRelations(db,r,relations);
+  } else throw new Refusal('Не указан блок.');
+  const output={...result,sources,unknown:input.unknown,uncertainty:notes.filter(Boolean).join('\n')};
   const started_by=await author(db);
   const inserted=await db.query(`INSERT INTO enrichment.runs(
       part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,origin,import_key,status,finished_at,result)
-    VALUES($1,$2,$3,$4,'specifications','ru','Codex (MCP)',$5,0,'codex_mcp',$6,'completed',clock_timestamp(),$7)
-    RETURNING id`,[part_id,identity.brand_id,brand,number,started_by,key,result]);
-  const run={id:inserted.rows[0].id,part_id,brand_id:identity.brand_id,brand,number,started_by};
-  await recordSources(db,run,sources);
-  const drafted=await draftValues(db,run,attributes.filter(a=>!conditional.has(a.parameter)));
-  await db.query(`UPDATE enrichment.runs SET result=result || $2::jsonb WHERE id=$1`,[run.id,{drafted}]);
+    VALUES($1,$2,$3,$4,$8,$9,'Codex (MCP)',$5,0,'codex_mcp',$6,'completed',clock_timestamp(),$7)
+    RETURNING id`,[part_id,identity.brand_id,brand,number,started_by,key,output,input.block,input.text?.language??'ru']);
+  const imported={...run,id:inserted.rows[0].id,started_by};
+  await recordSources(db,imported,sources);
+  const drafted=await apply(imported);
+  await db.query(`UPDATE enrichment.runs SET result=result || $2::jsonb WHERE id=$1`,[imported.id,{drafted}]);
   await db.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
     VALUES($1,'enrichment.codex.imported','success','enrichment.runs',$2,$3)`,
-    [started_by,run.id,{part_id,origin:'codex_mcp',block:input.block,sources:sources.length,drafted,snapshot}]);
-  return {run_id:run.id,drafted,repeated:false};
+    [started_by,imported.id,{part_id,origin:'codex_mcp',block:input.block,sources:sources.length,drafted,snapshot}]);
+  return {run_id:imported.id,drafted,repeated:false};
 }

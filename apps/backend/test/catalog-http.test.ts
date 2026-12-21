@@ -2442,4 +2442,100 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await rmdir(dir);
     }
   });
+  it('imports Codex card blocks with one approval scope and the existing editor workflow', async()=>{
+    const b=await brand('Scope Test'), p=await part(b.id,'SCOPE-01','Тестовая панель',['SCOPE01']);
+    const dir=await mkdtemp('/tmp/pm-card-');
+    const path=dir+'/test.sock';
+    await assert.rejects(startBridge(pool,path,['--part',b.name,'SCOPE 01']));
+    const reader=await startBridge(pool,path,[]);
+    const bridge=await startBridge(pool,path,['--part',b.name,'SCOPE01']);
+    const client=new Client({name:'partsmarket-test',version:'1'});
+    try {
+      await client.connect(new StdioClientTransport({command:process.execPath,
+        args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
+      const call=async(name:string,args:Json,error=false)=>{
+        const firstResult=await client.callTool({name,arguments:args});
+        const item=firstResult.content[0];
+        assert.ok(item?.type==='text');
+        assert.equal(!!firstResult.isError,error,item.text);
+        return error ? item.text : JSON.parse(item.text);
+      };
+      const tools=(await client.listTools()).tools;
+      const schema=tools.find(t=>t.name==='save_research_draft')!.inputSchema;
+      for(const block of ['specifications','text','classification','media','fitment','relations'])
+        assert.ok(JSON.stringify(schema.properties?.block).includes(block));
+      const url='https://example.org/body';
+      const read=()=>call('get_part',{part_id:p.id});
+      const input=async(block:string,fields:Json)=>{
+        const {part_id,brand,number,part_revision,brand_revision,snapshot,writable}=await read();
+        assert.equal(writable,true);
+        return {part_id,brand,number,part_revision,brand_revision,snapshot,block,...fields,unknown:['Цвет'],
+          sources:[{url,source_name:'Каталог',original_name:'Panel',brand,number,origin:'catalog',
+            accessed_on:'2025-01-01',findings:'Панель и крепёж'}]};
+      };
+      const submit=(args:Json,error=false)=>call('save_research_draft',args,error);
+      const saveBlock=async(block:string,fields:Json,expected:number)=>{
+        const data=await input(block,fields);
+        const result=await submit(data);
+        assert.equal(result.drafted,expected);
+        assert.deepEqual(await submit(data),{...result,repeated:true});
+      };
+      const text={language:'ru',name:'Панель',short_description:'Передняя панель',description:'Тестовый текст',aliases:['Накладка']};
+      const uk={...text,language:'uk',name:'Панель',short_description:'Передня панель',description:'Тестовий текст'};
+      const classification={part_type:'Тестовая панель',category_paths:[['Кузов','Тестовые панели']]};
+      const material={kind:'diagram',source_url:url,caption:'Схема панели',callout:'02'};
+      const car={make:'Example',model:'Series',year_from:'2021',year_to:'2022',market:'JP',engine:'ABC',
+        verdict:'fits',note:'Только с опцией',source_url:url};
+      const rel={kind:'pair',brand:b.name,number:'SCOPE-02',name:'Парная',reason:'Один узел',
+        conditions:'Сверить по VIN',quantity:'',source_url:url};
+      const stale=await input('classification',{classification});
+      await submit(await input('text',{text:uk}),true);
+      await submit(await input('text',{text,classification}),true);
+      await submit(await input('media',{materials:[{...material,rights:'allowed'}]}),true);
+      await submit(await input('fitment',{vehicles:[{...car,year_to:'2020'}]}),true);
+      await submit(await input('relations',{relations:[{...rel,number:'SCOPE01'}]}),true);
+      await submit(await input('relations',{relations:[{...rel,source_url:'https://unlisted.example/'}]}),true);
+      await saveBlock('text',{text},1);
+      await submit(stale,true);
+      await saveBlock('text',{text:uk},1);
+      await saveBlock('text',{text:{...text,name:'Другой вариант'}},0);
+      await saveBlock('classification',{classification},1);
+      await saveBlock('media',{materials:[material]},1);
+      await saveBlock('fitment',{vehicles:[car,{...car,year_from:'',year_to:'',market:'EU'}]},3);
+      await saveBlock('relations',{relations:[rel]},1);
+      const result=await read();
+      assert.equal(result.sources.length,1);
+      assert.equal(result.texts.length,2);
+      assert.equal(result.texts[0].name,text.name);
+      assert.ok(result.texts.every((t:Json)=>!t.reviewed));
+      assert.equal(result.texts[1].translated_from,result.texts[0].revision);
+      assert.equal(result.tax_review,true);
+      assert.equal(result.type_id,null);
+      assert.deepEqual(result.categories,[]);
+      assert.equal(result.media[0].rights,'unknown');
+      assert.equal(result.media[0].callout,'02');
+      assert.equal(result.media[0].decision,'pending');
+      assert.equal(result.fitment.length,3);
+      assert.ok(result.fitment.every((f:Json)=>f.decision==='pending' && f.details.engine==='ABC'));
+      assert.ok(result.fitment.some((f:Json)=>f.reference_reason==='missing_year'));
+      assert.equal(result.relations[0].target_id,null);
+      assert.equal(result.relations[0].decision,'pending');
+      for(const block of ['text','classification','media','fitment','relations'])
+        assert.equal((await call('get_pending_parts',{brand:b.name,block,state:'review'})).items[0].id,p.id);
+      const history=ok(await owner.request('/api/research/parts/'+p.id));
+      assert.equal(history.runs.length,7);
+      assert.ok(history.runs.every((r:Json)=>r.origin==='codex_mcp' && r.usage===null && r.dispatched_at===null));
+      assert.deepEqual(history.classification_draft.result.category_paths,classification.category_paths);
+      assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
+      assert.equal((await db.query('SELECT FROM catalog.parts WHERE brand_id=$1',[b.id])).rowCount,1);
+      await new Promise<void>(resolve=>bridge.close(()=>resolve()));
+      assert.equal((await read()).writable,false);
+      await submit(stale,true);
+    } finally {
+      await client.close();
+      if(bridge.listening) await new Promise<void>(resolve=>bridge.close(()=>resolve()));
+      await new Promise<void>(resolve=>reader.close(()=>resolve()));
+      await rmdir(dir);
+    }
+  });
 });

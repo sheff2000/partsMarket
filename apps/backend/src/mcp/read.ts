@@ -15,8 +15,20 @@ function page(rows:pg.QueryResultRow[], limit=10) {
 export async function list(db:pg.PoolClient, query:Input<'search_parts'> & Input<'get_pending_parts'>, pending:boolean) {
   const {brand,number,name,type_id,after,limit=10,state}=query;
   if (!pending && !brand && !number && !name && !type_id) throw new Refusal('Укажите фильтр поиска.');
+  const [empty,review,stale]={
+    specifications:['g.spec_count=0 AND NOT g.spec_review','g.spec_review OR g.spec_draft','g.spec_stale'],
+    text:["NOT (g.text_states ? 'ru' AND g.text_states ? 'uk')",
+      "g.text_states->>'ru'='draft' OR g.text_states->>'uk'='draft'",
+      "g.text_states->>'ru'='stale' OR g.text_states->>'uk'='stale'"],
+    classification:['(t.id IS NULL OR NOT EXISTS(SELECT FROM taxonomy.part_categories WHERE part_id=p.id)) AND NOT g.tax_review',
+      'g.tax_review','false'],
+    media:['g.media_count=0','g.media_review','g.media_stale'],
+    fitment:['g.fitment_count=0','g.fitment_review','g.fitment_stale'],
+    relations:['g.relation_count=0','g.relation_review','g.relation_stale'],
+  }[query.block??'specifications'];
   const rows=await db.query(`SELECT p.id,b.name AS brand,n.number,p.name,t.name AS part_type,
-    g.spec_count,g.spec_review,g.spec_draft,g.spec_stale
+    g.spec_count,g.spec_review,g.spec_draft,g.spec_stale,
+    (${empty}) AS empty,coalesce((${review}),false) AS review,coalesce((${stale}),false) AS stale
     FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
     JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
@@ -26,9 +38,9 @@ export async function list(db:pg.PoolClient, query:Input<'search_parts'> & Input
       AND ($3::text IS NULL OR EXISTS(SELECT FROM catalog.part_numbers x WHERE x.part_id=p.id AND x.strict_key=catalog.strict_key($3)))
       AND ($4::text IS NULL OR strpos(lower(p.name),lower($4))>0)
       AND ($5::uuid IS NULL OR t.id=$5)
-      AND (NOT $6 OR CASE $7::text WHEN 'empty' THEN g.spec_count=0 AND NOT g.spec_review
-        WHEN 'review' THEN g.spec_review OR g.spec_draft WHEN 'stale' THEN g.spec_stale
-        ELSE g.spec_count=0 OR g.spec_review OR g.spec_draft OR g.spec_stale END)
+      AND (NOT $6 OR CASE $7::text WHEN 'empty' THEN (${empty})
+        WHEN 'review' THEN (${review}) WHEN 'stale' THEN (${stale})
+        ELSE (${empty}) OR (${review}) OR (${stale}) END)
     ORDER BY p.id LIMIT $8`,[after,brand,number,name,type_id,pending,state,limit+1]);
   return page(rows.rows,limit);
 }
@@ -43,6 +55,7 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
     return page(rows.slice(start),limit);
   }
   const selection={
+    vehicles:'id,make,model,model_year FROM vehicles.directory',
     types:'id,name FROM taxonomy.part_types',
     categories:'id,name,parent_id FROM taxonomy.categories',
     parameters:'id,name,kind,unit,options,common,identification FROM specs.parameters',
@@ -58,21 +71,34 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     ARRAY(SELECT source_id FROM specs.value_sources WHERE part_id=$1 AND parameter_id=v.parameter_id ORDER BY source_id) AS source_ids
     FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
     WHERE v.part_id=$1 ORDER BY v.parameter_id`,[part_id])).rows;
-  const run=(await db.query(`SELECT id,origin,model,status,seen_at,started_at,result->'attributes' AS attributes
-    FROM enrichment.runs WHERE block='specifications' AND part_id=$1 AND brand_id=$2
-      AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
-    ORDER BY started_at DESC,id DESC LIMIT 1`,[part_id,identity.brand_id,identity.brand_name,identity.number])).rows[0];
+  const runs=(await db.query(`SELECT DISTINCT ON (block,language) block,language,id,origin,model,status,seen_at,
+    dismissed_at,started_at,result->'attributes' AS attributes,result->'part_type' AS part_type,
+    result->'category_paths' AS category_paths
+    FROM enrichment.runs WHERE block IN ('text','classification','media','fitment','relations','specifications','translation')
+      AND part_id=$1 AND brand_id=$2 AND catalog.strict_key(brand)=catalog.strict_key($3)
+      AND catalog.strict_key(number)=catalog.strict_key($4)
+    ORDER BY block,language,started_at DESC,id DESC`,[part_id,identity.brand_id,identity.brand_name,identity.number])).rows;
+  const texts=(await db.query(`SELECT language,name,aliases,short_description,description,revision,translated_from,
+    reviewed_at IS NOT NULL AS reviewed FROM content.part_texts WHERE part_id=$1 ORDER BY language`,[part_id])).rows;
+  const media=(await db.query(`SELECT id,source_id,revision,kind,caption,callout,decision,rights,stale
+    FROM media.checked_items WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
+  const visibility=(await db.query('SELECT source_id,revision,hidden FROM media.source_visibility WHERE part_id=$1 ORDER BY source_id',[part_id])).rows;
+  const fitment=(await db.query(`SELECT id,source_id,revision,make,model,model_year,details,verdict,note,decision,
+    stale,conflict,reference_reason FROM fitment.review_claims WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
+  const relations=(await db.query(`SELECT id,source_id,revision,kind,brand,number,name,conditions,quantity,
+    decision,target_id,stale FROM relations.checked_claims WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const taxonomy=(await db.query(`SELECT t.id AS type_id,t.name AS part_type,
-    ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=$1 ORDER BY category_id) AS categories
+    ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=$1 ORDER BY is_primary DESC,category_id) AS categories
     FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[part_id])).rows[0];
-  const snapshot=digest([part_id,identity,taxonomy,values,sources.map(s=>[s.id,s.revision]),run?.id,run?.status,run?.seen_at]);
-  return {sources,values,run,taxonomy,snapshot};
+  const snapshot=digest([part_id,identity,taxonomy,values,sources.map(s=>[s.id,s.revision]),
+    runs,texts,media,visibility,fitment,relations]);
+  return {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,snapshot};
 }
 
 export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
   const identity=await lockEvidence(fail,db,part_id);
-  const {sources,values,run,taxonomy,snapshot}=await context(db,part_id,identity);
+  const {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,snapshot}=await context(db,part_id,identity);
   const detail=(await db.query(`SELECT p.name,
     ARRAY(SELECT number FROM catalog.part_numbers WHERE part_id=p.id AND id<>p.primary_number_id ORDER BY number) AS variants,
     g.state,g.text_states,g.tax_review,g.spec_count,g.spec_review,g.spec_draft,g.spec_stale,
@@ -83,8 +109,10 @@ export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
     .sort((a,b)=>Number(b.decision==='accepted')-Number(a.decision==='accepted'));
   return {part_id,brand:identity.brand_name,number:identity.number,part_revision:identity.part_revision,
     brand_revision:identity.brand_revision,snapshot,writable,...detail,...taxonomy,
-    values:values.slice(0,100), latest:run ?? null,
+    values:values.slice(0,100), latest:runs.find(r=>r.block==='specifications') ?? null,
+    runs,texts,media:media.slice(0,50),fitment:fitment.slice(0,100),relations:relations.slice(0,50),
+    hidden_media_sources:visibility.filter(v=>v.hidden).map(v=>v.source_id),
     sources:current.slice(0,30).map(({id,url,source_name,decision,revision,findings})=>
       ({id,url,source_name,decision,revision,findings:findings.slice(0,500)})),
-    partial:current.length>30 || values.length>100};
+    partial:current.length>30 || values.length>100 || media.length>50 || fitment.length>100 || relations.length>50};
 }

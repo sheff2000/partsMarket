@@ -5,8 +5,7 @@ import { canonicalAttributes, searchVocabulary, vocabulary } from '../specificat
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
-import { contextFor, recentPaths, dictionary, recordSources, draftValues, matchDraft, classificationHints } from './drafts.js';
-import { createHash } from 'node:crypto';
+import { contextFor, recentPaths, dictionary, recordSources, draftValues, draftMedia, draftText, matchDraft, classificationHints } from './drafts.js';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
 import { providerOf } from './models.js';
@@ -100,36 +99,10 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     if ('relations' in result) Object.assign(output,{drafted:await saveRelations(db,run,result.relations)});
     if ('vehicles' in result) Object.assign(output,{drafted:await saveLeads(db,run,result.vehicles)});
     if ('attributes' in result) Object.assign(output,{drafted:await draftValues(db,run,result.attributes)});
-    if ('materials' in result) {
-      for (const item of result.materials) {
-        // A second search must not reset decisions, including a rejection. Retain competing callouts.
-        const key=createHash('sha256').update(JSON.stringify([item.kind,item.view,item.title,item.code,item.configuration,item.callout])).digest('hex');
-        await db.query(`INSERT INTO media.items(part_id,source_id,source_revision,run_id,proposal_key,kind,caption,
-          view,group_name,title,code,configuration,callout,note,updated_by)
-          SELECT part_id,id,revision,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14 FROM evidence.part_sources
-          WHERE part_id=$1 AND url=$2 AND decision<>'rejected' AND brand_id=$15
-            AND NOT EXISTS(SELECT FROM media.source_visibility v WHERE v.source_id=part_sources.id AND v.part_id=$1 AND v.hidden)
-            AND catalog.strict_key(number)=catalog.strict_key($16) AND catalog.strict_key(brand_name)=catalog.strict_key($17)
-          ON CONFLICT DO NOTHING`,[run.part_id,item.source_url,run.id,key,item.kind,item.caption,item.view,item.group_name,
-          item.title,item.code,item.configuration,item.callout,item.note,run.started_by,run.brand_id,run.number,run.brand]);
-      }
-    }
+    if ('materials' in result) await draftMedia(db,run,result.materials);
     if ('name' in result && (result.name.trim() || result.short_description.trim())) {
       const translating = run.block === 'translation';
-      const saved = await db.query(`INSERT INTO content.part_texts AS t(part_id,language,name,aliases,short_description,description,updated_by,translated_from)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (part_id,language) ${translating
-        ? 'DO UPDATE SET name=$3,aliases=$4,short_description=$5,description=$6,updated_by=$7,translated_from=$8,updated_at=clock_timestamp(),revision=t.revision+1,reviewed_by=NULL,reviewed_at=NULL'
-        : 'DO NOTHING'}`, [run.part_id,translating ? 'uk' : 'ru',result.name,result.aliases,result.short_description,result.description,run.started_by,run.input_revision]);
-      if (saved.rowCount && translating) {
-        await db.query("DELETE FROM content.text_sources WHERE part_id=$1 AND language='uk'",[run.part_id]);
-        await db.query(`INSERT INTO content.text_sources SELECT part_id,'uk',source_id,source_revision FROM content.text_sources
-          WHERE part_id=$1 AND language='ru'`,[run.part_id]);
-      } else if (saved.rowCount) {
-        await db.query(`INSERT INTO content.text_sources SELECT part_id,'ru',id,revision FROM evidence.part_sources
-          WHERE part_id=$1 AND url=ANY($2::text[]) AND decision<>'rejected' AND brand_id=$3
-          AND catalog.strict_key(number)=catalog.strict_key($4) AND catalog.strict_key(brand_name)=catalog.strict_key($5)`,
-          [run.part_id,urls,run.brand_id,run.number,run.brand]);
-      }
+      await draftText(db,run,result,urls,translating ? 'uk' : 'ru',run.input_revision,translating);
     } else if (run.block === 'translation') throw new SearchError('Получен пустой перевод.');
     const done = await db.query(`UPDATE enrichment.runs SET result=$2,usage=$3,status='completed',finished_at=clock_timestamp()
       WHERE id=$1 AND status='running'`, [run.id,'found' in result?proposal(result,image):output,usage]);

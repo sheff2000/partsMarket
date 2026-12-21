@@ -1,4 +1,5 @@
 import express from 'express';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { once } from 'node:events';
@@ -6,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
-import { inputs, Refusal, socketPath } from './contract.js';
+import { inputs, partSocket, Refusal, socketPath } from './contract.js';
 import { card, dictionaries, list } from './read.js';
 import { save } from './save.js';
 
@@ -29,10 +30,24 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:u
 }
 
 export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
-  const allowed=new Set(z.array(z.uuid()).max(5).parse(ids));
+
   const role=(await pool.query(`SELECT FROM pg_roles WHERE rolname=current_user AND current_user='partsmarket_app'
     AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)`)).rowCount;
   if(!role) throw new Error('Unsafe runtime role');
+  const allowed=new Set<string>();
+  if(ids[0]==='--part') {
+    const [,brand,number]=z.tuple([z.literal('--part'),z.string().trim().min(1).max(200),
+      z.string().trim().min(1).max(200)]).parse(ids);
+    const match=await pool.query(`SELECT n.part_id FROM catalog.part_numbers n JOIN catalog.brands b ON b.id=n.brand_id
+      WHERE catalog.strict_key(b.name)=catalog.strict_key($1) AND n.strict_key=catalog.strict_key($2) LIMIT 2`,[brand,number]);
+    if(match.rowCount!==1) throw new Refusal('Не найдено точное совпадение бренда и номера.');
+    const partId=match.rows[0].part_id;
+    allowed.add(partId);
+    // Leave an existing reader running when a chat opens one card for editing.
+    if(existsSync(path)) path=partSocket(path,partId);
+  } else {
+    for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.add(id);
+  }
   await mkdir(dirname(path),{recursive:true,mode:0o700});
   const dir=await lstat(dirname(path));
   if(!dir.isDirectory() || dir.uid!==process.getuid?.() || (dir.mode & 0o077)!==0)
@@ -67,12 +82,12 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   pool.on('error',()=>console.error('Соединение с БД прервано.'));
   try {
     const server=await startBridge(pool,socketPath,process.argv.slice(2));
-    console.error('partsMarket MCP · разрешено ID для записи:',process.argv.length-2);
+    console.error('partsMarket MCP · разрешено ID для записи:',process.argv[2]==='--part'?1:process.argv.length-2);
     const stop=()=>server.close(()=>void pool.end());
     process.once('SIGTERM',stop);
     process.once('SIGINT',stop);
-  } catch {
-    console.error('Проверьте ID, роль приложения, доступ к БД и каталог сокета.');
+  } catch (error) {
+    console.error(error instanceof Refusal ? error.message : 'Проверьте ID, роль приложения, доступ к БД и каталог сокета.');
     await pool.end();
     process.exitCode=1;
   }
