@@ -143,7 +143,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
   function removeButton(row) {
     const remove=button('Удалить',async()=>{
       const warning=row.position_id?'\nСвязь с позицией на схеме будет снята.':'';
-      if(!confirm('Удалить «'+row.caption+'» из карточки запчасти?'+warning+'\nИзображение можно вернуть на проверку.'))return;
+      if(!confirm('Удалить «'+row.caption+'» из карточки запчасти?'+warning+'\nВернуть его на проверку можно в разделе «Скрытые источники и снятые фото».'))return;
       const panel=remove.closest('.pm-media'),tile=remove.closest('.gallery-tile');
       const index=[...panel.querySelectorAll('.gallery-tile')].indexOf(tile);
       const container=tile||remove.closest('.pm-photo');
@@ -190,10 +190,10 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     if(row.location_error) controls.append(el('div',{class:'pv-warning'},row.location_error));
     if(loc?.region && !row.location_saved) {
       controls.append(button('Проверить выделение · '+row.callout,()=>outline(row,true),'primary'),
-        button('Отклонить выделение',e=>catalogSubmit(e.currentTarget,async()=>{
+        button('Скрыть выделение',e=>catalogSubmit(e.currentTarget,async()=>{
           await api('/api/research/parts/'+part.id+'/'+row.location_id+'/dismiss',{method:'POST',body:{}});
-          await refresh();
-        })));
+          await Promise.all([refresh(),actions.refreshHistory()]);
+        })),el('small',{},'Вернуть можно в разделе «История и варианты».'));
     } else if(loc && !loc.region) controls.append(el('div',{class:'help'},'Позиция не определена надёжно. '+loc.reason));
     controls.append(launch);
     return controls;

@@ -152,6 +152,21 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     await audit(c,actor,'enrichment.run.seen','enrichment.runs',run,'success',{part_id:id});
     return { ok:true };
   });
+  route('post', path + '/:run/restore', 'catalog.manage', async (c,req,_res,actor) => {
+    if (!authorize(actor.permissions)) fail(403);
+    const id = z.uuid().parse(req.params.id), run = z.uuid().parse(req.params.run);
+    // Restore the historical suggestion only. Never replay draft creation or overwrite edits.
+    const result = await c.query(`UPDATE enrichment.runs r SET dismissed_by=NULL,dismissed_at=NULL
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+      WHERE r.id=$1 AND r.part_id=$2 AND p.id=r.part_id AND r.status='completed' AND r.dismissed_at IS NOT NULL
+        AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)
+        AND catalog.strict_key(r.number)=n.strict_key AND (r.block<>'locate' OR EXISTS (
+          SELECT FROM media.checked_items i WHERE i.id=r.diagram_id AND i.revision=r.input_revision
+            AND i.decision<>'rejected' AND NOT i.stale))`, [run,id]);
+    if (!result.rowCount) fail(409,'Предложение уже возвращено или данные изменились. Обновите карточку.');
+    await audit(c,actor,'enrichment.run.restored','enrichment.runs',run,'success',{part_id:id});
+    return { ok:true };
+  });
   route('post', path + '/:run/dismiss', 'catalog.manage', async (c,req,_res,actor) => {
     if (!authorize(actor.permissions)) fail(403);
     const id = z.uuid().parse(req.params.id), run = z.uuid().parse(req.params.run);

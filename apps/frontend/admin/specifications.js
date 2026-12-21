@@ -199,7 +199,7 @@ function specificationBlock(part,actions) {
     const form=el('form',{},el('div',{class:'fit-fields'},
       el('h3',{id:'spec-title'},proposal?proposal.parameter+' · '+display(proposal,proposal):'Характеристика',
         el('small',{},' · ',part.brand_name,' ',part.numbers.find(n=>n.is_primary).number)),picker,fields,error),buttons);
-    const cancel=button('Отмена',()=>editor.close());
+    const cancel=button('Закрыть без сохранения',()=>editor.close());
     function choose() {
       fields.replaceChildren();buttons.replaceChildren(cancel);error.textContent='';
       if (!select.value) { form.onsubmit=event=>event.preventDefault();return; }

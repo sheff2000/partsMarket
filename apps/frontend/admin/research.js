@@ -172,8 +172,8 @@ async function researchPanel(part,actions,media) {
     const result=run.result;
     const usable=manage && !run.stale && !run.dismissed_at && run.status==='completed';
     const state=run.expired?'Прерван':run.status==='running'?(run.dispatched_at?'Выполняется':'В очереди'):run.status==='failed'?'Ошибка':
-      run.dismissed_at?'Отклонено':run.stale?'Данные изменились':run.seen_at?'Просмотрено':'Завершено';
-    const info=el('details',{class:'research-run'},el('summary',{},labels[run.block],' · ',state,' · ',modelName(run.model),' · ',date(run.started_at)),
+      run.dismissed_at?'Скрыто':run.stale?'Данные изменились':run.seen_at?'Просмотрено':'Завершено';
+    const info=el('details',{class:'research-run','data-run':run.id},el('summary',{},labels[run.block],' · ',state,' · ',modelName(run.model),' · ',date(run.started_at)),
       el('p',{class:'help'},run.author,' · ',run.brand,' ',run.number,' · ',run.model,
         run.usage?' · Поиск: '+run.usage.web_calls+' · Токены: '+(run.usage.input_tokens??'—')+' / '+(run.usage.output_tokens??'—'):''),
       run.error||run.expired?el('p',{class:'notice error'},run.error||'Время ожидания истекло.'):null);
@@ -202,12 +202,29 @@ async function researchPanel(part,actions,media) {
       if (usable) info.append(button('Проверить тип и рубрики',()=>actions.classification(run)));
     }
     if (run.block!=='specifications') for (const source of result.sources||[]) info.append(el('div',{class:'research-source'},sourceLink(source),el('div',{},source.findings)));
-    if (usable && !run.seen_at && !['translation','media','fitment','relations','locate'].includes(run.block)) info.append(button('Отклонить предложение',e=>{
-      if(!confirm('Отклонить предложение? Уже сохранённые материалы останутся.')) return;
-      catalogSubmit(e.currentTarget,async()=>{await api(path+'/'+run.id+'/dismiss',{method:'POST',body:{}});await load();});
-    }));
+    if(manage && run.status==='completed' && !run.stale && !run.seen_at &&
+      (run.dismissed_at || ['text','classification'].includes(run.block))) {
+      const restore=!!run.dismissed_at;
+      info.append(el('div',{class:'actions'},button(restore?'Вернуть предложение':'Скрыть предложение',e=>{
+        const editing=!restore && run.block==='classification' && actions.openReview?.()===run.id;
+        if(editing && !confirm('Скрыть предложение и закрыть форму проверки? Несохранённые правки в ней потеряются. Исходное предложение можно вернуть.')) return;
+        catalogSubmit(e.currentTarget,async()=>{
+          await api(path+'/'+run.id+(restore?'/restore':'/dismiss'),{method:'POST',body:{}});
+          if(editing) actions.closeReview(run.id);
+          if(run.block==='locate') await actions.refreshMedia();
+          await load();
+          const item=historyHost.querySelector('[data-run="'+run.id+'"]');
+          if(item) {
+            item.open=true;
+            item.querySelector('summary').focus({preventScroll:true});
+            item.append(el('p',{class:'pm-feedback',role:'status'},restore?'Предложение возвращено.':'Предложение скрыто. Сохранённые данные остались в карточке.'));
+          }
+        });
+      })),el('p',{class:'help'},restore?'Возврат не меняет данные карточки.':'Уже сохранённые данные останутся в карточке. Вернуть предложение можно здесь.'));
+    }
     return info;
   }
+  actions.refreshHistory=load;
   actions.start=async (block,selection,extra={})=>{
     const response=await api(path,{method:'POST',body:{block,...selection,part_revision:part.revision,
       brand_revision:part.brand_revision,...extra}});
@@ -286,7 +303,8 @@ async function researchPanel(part,actions,media) {
       if (!spec.result.attributes.length) output.append(el('p',{class:'help'},'Поиск не дал характеристик с источниками.'));
       if (spec.result.uncertainty) output.append(el('details',{class:'fit-summary'},
         el('summary',{},'Примечание к результатам поиска'),el('p',{},spec.result.uncertainty)));
-      if (manage && !spec.seen_at) output.append(button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
+      if (manage && !spec.seen_at) output.append(el('p',{class:'help'},'После просмотра предложения можно показать снова. Сохранённые черновики останутся в таблице.'),
+        button('Отметить просмотренным', e=>catalogSubmit(e.currentTarget,async()=>{
         await api(path+'/'+spec.id+'/seen',{method:'POST',body:{}});
         await load();
       })));
@@ -306,7 +324,7 @@ async function researchPanel(part,actions,media) {
     const lastText=data.runs.find(r=>r.block==='text'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
-    else if(!['specifications','media','fitment','relations'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
+    else if(!latest?.dismissed_at && !['specifications','media','fitment','relations'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
     host.replaceChildren(el('div',{class:'pm-ai-tools'},el('div',{},el('strong',{},'Поиск с ИИ'),el('div',{class:'help'},
       !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
       manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),

@@ -46,7 +46,7 @@ function relationBlock(part,actions) {
         !target && r.decision==='pending'?el('div',{class:'help'},'Нет точного совпадения в каталоге'):null,
         el('div',{class:'help'},r.run_id && r.revision==='1'?'Поиск ИИ':r.author,' · ',date(r.updated_at))),
       incoming?link(r.part_id,'К исходной записи'):manage?el('div',{class:'pm-rel-actions'},
-        button(warning?'Проверить':'Изменить',()=>edit(r),'pm-spec-link'),
+        button(r.decision==='rejected'?'Вернуть в работу':warning?'Проверить':'Изменить',()=>edit(r),'pm-spec-link'),
         r.kind==='alternative' && r.decision!=='rejected'?button('Указать как оригинал',()=>edit({...r,kind:'original'}),'pm-spec-link'):null):null);
   }
   function render() {
@@ -100,7 +100,7 @@ function relationBlock(part,actions) {
     const field=(label,key,maxLength,props={})=>inputField(label,key,row[key]??'',{id:'rel-'+key,maxLength,...props});
     const hint=el('p',{class:'help'}),result=el('div',{class:'pm-rel-match',role:'status'});
     const approve=el('button',{type:'submit',class:'primary',value:'confirmed',disabled:true},'Подтвердить связь');
-    const cancel=button('Отмена',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';});
+    const cancel=button('Закрыть без сохранения',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';});
     const role=catalogSelect('Роль другой детали','kind',Object.entries(relationLabels),row.kind||'original');
     role.querySelector('select').id=role.querySelector('label').htmlFor='rel-kind';
     const form=el('form',{},el('strong',{},'Текущая деталь · ',current),role,hint,
@@ -110,8 +110,10 @@ function relationBlock(part,actions) {
       result,el('div',{class:'fields'},field('Название другой детали','name',500),field('Количество, если известно','quantity',5,{type:'number',min:1,max:10000})),
       field('Ограничения и условия','conditions',1200,{tag:'textarea',rows:2}),
       field('Основание связи или причина отклонения','reason',1000,{tag:'textarea',rows:2}),
+      row.id?el('div',{class:'help'},row.decision==='rejected'?'Проверьте сведения и сохраните черновик или подтвердите связь.':
+        (row.target_id?'При отклонении связь между деталями снимется. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
       el('div',{class:'actions'},approve,el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
-        row.id?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,cancel));
+        row.id && row.decision!=='rejected'?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,cancel));
     const f=form.elements;
     let timer,seq=0,match,checked;
     const address=()=>new URLSearchParams({brand:f.brand.value.trim(),number:f.number.value.trim()}).toString();
@@ -191,7 +193,7 @@ function relationBlock(part,actions) {
         try {
           data=await api(path,{method:'PUT',body});
           version++;clearTimeout(timer);editor.replaceChildren();render();
-          status.textContent=confirmed?'Связь подтверждена.':decision==='pending'?'Черновик сохранён.':'Запись отклонена.';
+          status.textContent=confirmed?'Связь подтверждена.':decision==='pending'?'Черновик сохранён.':'Запись перенесена в «Отклонено». Её можно вернуть через «Вернуть в работу».';
           if(confirmed && relation.kind==='original') {
             const saved=data.claims.find(r=>r.part_id===part.id && r.kind==='original' && r.url===body.url &&
               r.decision==='confirmed' && r.brand===relation.brand.trim() && r.number===relation.number.trim());

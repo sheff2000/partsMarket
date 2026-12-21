@@ -46,13 +46,14 @@ function mediaBlock(part,actions) {
     if(data.latest?.count===0) nodes.push(el('p',{},'Последний поиск не дал подходящих материалов.'));
     if(!visible.length) nodes.push(el('p',{class:'help'},'Загрузите фотографии с компьютера или найдите их по бренду и артикулу.'));
     else nodes.push(el('p',{class:'pm-media-guide'},el('strong',{},'Добавить'),' — точный артикул. ',
-      el('strong',{},'Как ориентир'),' — пример с пометкой о возможных отличиях. Без прав снимок виден только в админке.'));
+      el('strong',{},'Как ориентир'),' — пример с пометкой о возможных отличиях. Без прав снимок виден только в админке.',
+      manage && visible.some(r=>r.url && !r.source_hidden)?' Скрытую страницу можно вернуть из «Скрытые источники и снятые фото». Добавленные фото останутся в карточке.':null));
     for(const [id,rows] of groups) {
       const row=rows.find(r=>!r.file_digest && !r.stale)||rows[0];
       const header=el('div',{class:'pm-source-head'},el('div',{},row.url?origin(row):el('strong',{},row.derived_from?'Из схемы':'С компьютера'),
         row.source_hidden?' · Сохранённые изображения':row.url?el('div',{class:'pm-source-text'},row.stale?row.findings:row.search_findings||row.findings):null));
       if(manage && row.url && !row.source_hidden) {
-        const dismiss=button('Отклонить источник',()=>visibility(row,true,header),'pm-spec-link danger');
+        const dismiss=button('Скрыть источник',()=>visibility(row,true,header),'pm-spec-link');
         dismiss.title='Скрыть страницу из подбора фото этой запчасти. Сохранённые файлы останутся.';
         header.append(dismiss);
       }
@@ -78,14 +79,14 @@ function mediaBlock(part,actions) {
     nodes.push(unavailable);
     if(hidden.size || removed.length) {
       const archive=el('details',{class:'pm-archive',open:!!list.querySelector('.pm-archive[open]')},
-        el('summary',{},'Отклонённые источники и удалённые изображения · ',hidden.size+removed.length));
+        el('summary',{},'Скрытые источники и снятые фото · ',hidden.size+removed.length));
       for(const row of hidden.values()) {
         const line=el('div',{class:'pm-source-head'},origin(row));
         if(manage)line.append(button('Вернуть источник',()=>visibility(row,false,line)));
         archive.append(line);
       }
       for(const row of removed)archive.append(files.removed(row));
-      nodes.push(archive);
+      nodes.splice(1,0,archive);
     }
     list.replaceChildren(...nodes);
     if(previous!=null && panel.getClientRects().length) {
@@ -110,7 +111,7 @@ function mediaBlock(part,actions) {
         source_revision:row.current_revision,revision:row.visibility_revision,hidden}});
       version++;data=next;render(row.source_id);
       status.replaceChildren(hidden?'Источник скрыт для этой запчасти. ':'Источник возвращён. ');
-      if(hidden)status.append(button('Отменить',()=>visibility(next.items.find(r=>r.source_id===row.source_id),false,status),'pm-spec-link'));
+      if(hidden)status.append(button('Вернуть источник',()=>visibility(data.items.find(r=>r.source_id===row.source_id),false,status),'pm-spec-link'));
     } catch(error){host.append(el('span',{class:'pv-warning'},errorText(error)));}
     finally{host.inert=false;}
   }
@@ -126,7 +127,7 @@ function mediaBlock(part,actions) {
         const href=new URL(url.value).href;
         const existing=data?.items.find(r=>r.url===href && r.decision!=='rejected');
         if(existing) {
-          if(existing.source_hidden)throw Error('Верните источник из отклонённых внизу списка.');
+          if(existing.source_hidden)throw Error('Верните страницу в разделе «Скрытые источники и снятые фото».');
           dlg.close();files.showPage(existing.source_id);
           return;
         }

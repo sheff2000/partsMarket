@@ -324,7 +324,7 @@ function fitmentBlock(part,actions) {
       refreshDeferred=false;
       if(host.tagName==='FORM') editor.close();
       render();
-      status.textContent=decision==='pending'?'Черновик сохранён.':decision==='rejected'?'Запись отклонена.':certainty==='check' && claim.verdict!=='excluded'?'Связано · Требует уточнения.':'Сохранено · '+verdictLabel[claim.verdict]+'.';
+      status.textContent=decision==='pending'?'Черновик сохранён.':decision==='rejected'?'Запись перенесена в «Отклонено». Её можно вернуть через «Вернуть в работу». ':certainty==='check' && claim.verdict!=='excluded'?'Связано · Требует уточнения.':'Сохранено · '+verdictLabel[claim.verdict]+'.';
       if(row.id) focusRow(row.id);
       else await Promise.all([actions.reloadContent('fitment'),actions.refreshSpecifications(),actions.refreshMedia()]);
     });
@@ -364,8 +364,8 @@ function fitmentBlock(part,actions) {
       choice.append(approve);
     } else choice.append(el('span',{class:'pm-state '+(verified && row.certainty!=='check' && state!=='Перепроверить'?'ready':rejected?'':'review')},state));
     if(manage) {
-      const change=button('Изменить',()=>edit(row),'fit-edit');
-      change.setAttribute('aria-label','Изменить · '+identity);
+      const change=button(rejected?'Вернуть в работу':'Изменить',()=>edit(row),'fit-edit');
+      change.setAttribute('aria-label',change.textContent+' · '+identity);
       choice.append(change);
     }
     choice.append(error);
@@ -498,10 +498,12 @@ function fitmentBlock(part,actions) {
           Object.entries(extra).map(([key,title])=>field(title,key,{modification:160,engine:160,equipment:400}[key]||100))),
         diagrams.length?catalogSelect('Подтверждённая позиция на схеме','diagram_id',[['','Без связи'],...diagrams],row.diagram_id):null),
       field('Условия, сомнения или причина отклонения','note',1200,{tag:'textarea',rows:2}),
+      row.id?el('div',{class:'help'},row.decision==='rejected'?'Проверьте условия и сохраните черновик или подтвердите запись.':
+        (row.vehicle_id?'При отклонении связь с авто снимется. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
       error);
     const form=el('form',{},body,el('div',{class:'actions'},el('button',{type:'submit',class:'primary',value:'confirmed'},'Подтвердить'),
         el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
-        row.id?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,button('Отмена',()=>editor.close())));
+        row.id && row.decision!=='rejected'?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,button('Закрыть без сохранения',()=>editor.close())));
     const f=form.elements;
     function sync(event){
       const excluded=f.verdict.value==='excluded', uncertain=f.verdict.value==='uncertain';

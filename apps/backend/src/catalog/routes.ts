@@ -99,9 +99,10 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       type_id: uuid.optional(), category_id: uuid.optional(), vehicle_id:uuid.optional(),vehicle_engine:z.string().trim().min(1).max(160).optional(),
       vehicle_certainty:z.enum(['exact','check']).optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),vehicle_market:z.string().trim().min(1).max(100).optional(),
+      counts: z.literal('1').optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
       related:z.enum(['replacement','alternative','original','other','pending']).optional(),
-      classification: z.enum(['none','no_type','no_categories']).optional(),
+      classification: z.enum(['none','no_type','no_categories','no_images','no_vehicles']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
@@ -121,8 +122,6 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const narrowed=linked+(candidates.length?' WHERE '+candidates.join(' AND '):'');
     if(vehicleMatch) conditions.push(`p.id IN (SELECT l.part_id FROM (${narrowed}) l
       CROSS JOIN LATERAL fitment.lookup(l.part_id) a WHERE ${vehicleMatch})`);
-    const rechecks=`p.id IN (SELECT l.part_id FROM (${linked}) l
-      CROSS JOIN LATERAL fitment.lookup(l.part_id) a WHERE a.derived)`;
     if (q.related) {
       const scope={
         replacement:"r.kind IN ('replaces','replaced_by')",alternative:"r.kind IN ('alternative','original')",
@@ -143,6 +142,10 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       conditions.push('NOT EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id IS NOT NULL)');
     if (q.classification === 'none' || q.classification === 'no_categories')
       conditions.push('NOT EXISTS(SELECT FROM taxonomy.part_categories pc WHERE pc.part_id=p.id)');
+    if (q.classification === 'no_images')
+      conditions.push("NOT EXISTS(SELECT FROM media.items WHERE part_id=p.id AND file_digest IS NOT NULL AND decision<>'rejected')");
+    if (q.classification === 'no_vehicles')
+      conditions.push('NOT EXISTS(SELECT FROM fitment.part_links WHERE part_id=p.id)');
     for (const fragment of q.name.trim().split(/\s+/).filter(Boolean)) conditions.push(`strpos(lower(p.name),lower(${bind(fragment)}))>0`);
     if (q.number) {
       const placeholder = bind(q.number);
@@ -163,31 +166,88 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'relations'
       FROM relations.claims WHERE decision='pending' GROUP BY part_id,updated_by`;
     const mine = q.progress === 'mine';
-    const personalJoin = mine ? ` JOIN (
+    const personalJoin = mine ? `LEFT JOIN (
       SELECT part_id, max(updated_at) AS saved_at FROM (${drafts}) draft
       WHERE updated_by=${bind(actor.id)} GROUP BY part_id
-    ) personal ON personal.part_id=p.id ` : '';
-    if (q.progress && !mine) {
-      const filters: Record<string, string> = {
-        working: "progress.state NOT IN ('empty','ready')", draft: 'progress.has_draft',
-        ready: 'progress.texts_ready', review: 'progress.needs_review', stale: '(progress.stale OR '+rechecks+')',
-      };
-      conditions.push(filters[q.progress] ?? 'progress.state=' + bind(q.progress));
-    }
-    const progressJoin = ' JOIN enrichment.progress progress ON progress.part_id=p.id ' + personalJoin;
-    const order = mine ? 'personal.saved_at DESC,' : q.progress ? 'progress.last_at DESC NULLS LAST,' : '';
+    ) personal ON personal.part_id=p.id` : '';
+    // An outdated suggestion is still a draft. Only flag previously accepted
+    // data that needs another decision, or a more specific vehicle match.
+    const rechecks = `array_remove(ARRAY[
+      CASE WHEN progress.text_states->>'ru'='stale' AND EXISTS (SELECT FROM content.part_texts
+        WHERE part_id=p.id AND language='ru' AND reviewed_at IS NOT NULL) THEN 'ru' END,
+      CASE WHEN progress.text_states->>'uk'='stale' AND EXISTS (SELECT FROM content.part_texts
+        WHERE part_id=p.id AND language='uk' AND reviewed_at IS NOT NULL) THEN 'uk' END,
+      CASE WHEN progress.spec_stale AND EXISTS (SELECT FROM specs.checked_values
+        WHERE part_id=p.id AND state<>'unknown' AND reviewed_at IS NOT NULL AND stale) THEN 'specifications' END,
+      CASE WHEN progress.media_stale AND EXISTS (SELECT FROM media.checked_items
+        WHERE part_id=p.id AND decision IN ('exact','reference') AND stale) THEN 'media' END,
+      CASE WHEN progress.relation_stale AND EXISTS (SELECT FROM relations.checked_claims
+        WHERE (part_id=p.id OR target_id=p.id) AND decision='confirmed' AND stale) THEN 'relations' END,
+      CASE WHEN (progress.fitment_stale OR progress.fitment_review) AND EXISTS (SELECT FROM fitment.checked_claims
+        WHERE part_id=p.id AND decision='confirmed' AND (stale OR conflict)) THEN 'fitment' END
+    ], NULL)`;
+    const stage = `CASE
+      WHEN progress.state IN ('running','failed','empty') THEN progress.state
+      WHEN cardinality(${rechecks})>0 THEN 'stale'
+      WHEN EXISTS (SELECT FROM fitment.part_links l WHERE l.part_id=p.id)
+        AND EXISTS (SELECT FROM fitment.lookup(p.id) a WHERE a.derived) THEN 'stale'
+      WHEN progress.state<>'ready' THEN 'working'
+    END`;
+    // Retain the more specific filters for saved links and API clients.
+    const legacy: Record<string,string> = {
+      mine:'saved_at IS NOT NULL', draft:'has_draft', ready:'texts_ready', review:'needs_review', done:"state='done'",
+    };
+    const filter = q.progress ? legacy[q.progress] ?? 'stage=' + bind(q.progress) : 'true';
+    const order = mine ? 'saved_at DESC,' : q.progress ? 'last_at DESC NULLS LAST,' : '';
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-    const total = (await c.query(`SELECT count(*)::int AS total FROM catalog.parts p ${q.progress ? progressJoin : ''} ${where}`, params)).rows[0].total;
+    const withProgress = q.counts || q.progress;
+    // Count and page the same filtered set. Supplier lookups skip the full progress scan.
+    const page = (await c.query(`WITH matched AS MATERIALIZED (
+      SELECT p.id ${withProgress ? `, ${stage} AS stage, progress.last_at, progress.state,
+        progress.has_draft,progress.needs_review,progress.texts_ready` : ''} ${mine ? ',personal.saved_at' : ''}
+      FROM catalog.parts p ${withProgress ? 'JOIN enrichment.progress progress ON progress.part_id=p.id' : ''}
+      ${personalJoin} ${where}
+    ) SELECT count(*) FILTER (WHERE ${filter})::int AS total,
+      ${q.counts ? `json_build_object('all',count(*),
+        'empty',count(*) FILTER (WHERE stage='empty'), 'running',count(*) FILTER (WHERE stage='running'),
+        'working',count(*) FILTER (WHERE stage='working'), 'stale',count(*) FILTER (WHERE stage='stale'),
+        'failed',count(*) FILTER (WHERE stage='failed')) AS progress_counts,` : ''}
+      ARRAY(SELECT id FROM matched WHERE ${filter} ORDER BY ${order}id
+        LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page-1)*q.page_size)}) AS ids
+      FROM matched`, params)).rows[0];
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
       progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
       progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,progress.fitment_count,progress.fitment_review,progress.fitment_stale,
       progress.relation_count,progress.relation_review,progress.relation_stale,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,
-      (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count
-      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
-      JOIN catalog.part_numbers n ON n.id=p.primary_number_id ${progressJoin} ${where}
-      ORDER BY ${order}p.id LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page - 1) * q.page_size)}`, params)).rows;
+      (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count,
+      ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=p.id ORDER BY is_primary DESC,category_id) AS category_ids,
+      ${rechecks} AS recheck_blocks,
+      EXISTS (SELECT FROM (
+        SELECT status,dismissed_at,finished_at,language FROM enrichment.runs
+        WHERE part_id=p.id AND block='text' AND brand_id=p.brand_id
+          AND catalog.strict_key(brand)=catalog.strict_key(b.name) AND catalog.strict_key(number)=n.strict_key
+        ORDER BY started_at DESC,id DESC LIMIT 1
+      ) r WHERE r.status='completed' AND r.dismissed_at IS NULL AND NOT EXISTS (
+        SELECT FROM content.part_texts t WHERE t.part_id=p.id AND t.language=r.language AND t.updated_at>=r.finished_at
+      )) AS text_review,
+      (SELECT count(*)::int FROM media.items WHERE part_id=p.id AND file_digest IS NOT NULL AND decision<>'rejected') AS image_count,
+      (SELECT count(*)::int FROM media.items WHERE part_id=p.id AND decision='pending') AS pending_images,
+      (SELECT count(*)::int FROM specs.checked_values WHERE part_id=p.id AND state<>'unknown'
+        AND reviewed_at IS NOT NULL AND NOT stale) AS verified_specs,
+      (SELECT count(*)::int FROM relations.checked_claims WHERE (part_id=p.id OR target_id=p.id)
+        AND decision='confirmed' AND NOT stale) AS verified_relations,
+      (SELECT count(*)::int FROM relations.claims WHERE (part_id=p.id OR target_id=p.id)
+        AND decision='pending') AS pending_relations,
+      (SELECT count(*)::int FROM fitment.claims WHERE part_id=p.id AND decision='pending') AS pending_vehicles,
+      (SELECT count(DISTINCT (coalesce(l.vehicle_id,l.model_id),l.model_year,
+        catalog.strict_key(coalesce(f.details->>'engine',''))))::int
+        FROM fitment.part_links l JOIN fitment.claims f ON f.id=l.claim_id WHERE l.part_id=p.id) AS vehicle_count
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS page(id,position)
+      JOIN catalog.parts p ON p.id=page.id JOIN catalog.brands b ON b.id=p.brand_id
+      JOIN catalog.part_numbers n ON n.id=p.primary_number_id JOIN enrichment.progress progress ON progress.part_id=p.id
+      ORDER BY page.position`, [page.ids])).rows;
     if(parts.length) {
       const matched=await c.query(`SELECT l.part_id,
         count(DISTINCT (a.vehicle_id,a.model_year,a.engine)) FILTER(WHERE a.derived)::int AS recheck_count,
@@ -211,11 +271,13 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const recent = !q.progress && !conditions.length && q.page === 1 ? (await c.query(`
       SELECT p.id,b.name AS brand_name,n.number AS primary_number,coalesce(nullif(t.name,''),p.name) AS name,
         t.language,t.block,t.updated_at FROM (
-          SELECT part_id,language,block,updated_at,name FROM (${drafts}) draft
-          WHERE updated_by=$1 ORDER BY updated_at DESC,part_id,language LIMIT 3
+          SELECT * FROM (
+            SELECT DISTINCT ON (part_id) part_id,language,block,updated_at,name FROM (${drafts}) draft
+            WHERE updated_by=$1 ORDER BY part_id,updated_at DESC,block,language
+          ) latest ORDER BY updated_at DESC,part_id LIMIT 3
         ) t JOIN catalog.parts p ON p.id=t.part_id JOIN catalog.brands b ON b.id=p.brand_id
         JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY t.updated_at DESC,p.id,t.language`, [actor.id])).rows : [];
-    return { parts, total, page: q.page, page_size: q.page_size, recent_drafts: recent };
+    return { parts, total:page.total, progress_counts:page.progress_counts, page:q.page, page_size:q.page_size, recent_drafts:recent };
   });
   route('get', '/api/catalog/parts/:id', 'catalog.read', (c, req) => detail(c, uuid.parse(req.params.id)));
   write('post', '/parts', async (c, req, _res, actor) => {

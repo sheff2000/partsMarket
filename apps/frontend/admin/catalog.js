@@ -142,6 +142,7 @@ async function catalogPartsPage(rawParams) {
   const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_market', 'vehicle_engine', 'vehicle_certainty', 'related', 'classification', 'progress'];
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   const query = new URLSearchParams(params); query.set('page_size', '50');
+  query.set('counts','1');
   const [data, taxonomy, cars, selected] = await Promise.all([api(`/api/catalog/parts?${query}`), api('/api/taxonomy'),api('/api/fitment/vehicles'),
     params.get('brand_id') ? api(`/api/catalog/brands/${encodeURIComponent(params.get('brand_id'))}`) : Promise.resolve({ brand: null })]);
   const picker = await catalogBrandPicker(selected.brand, { all: true });
@@ -173,14 +174,25 @@ async function catalogPartsPage(rawParams) {
     params.has('vehicle_id')?el('p',{class:'notice'},'Проверьте годы, рынок и условия в карточке. Поиск не проверяет VIN.'):null,
     el('p', { class: 'help' }, 'Упрощённый поиск дополнительно игнорирует дефисы и ASCII-пробелы. Совпадение помогает найти кандидата, но не добавляет вариант записи.'),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Найти'), catalogLink('Сбросить фильтры', '#catalog')));
-  const sections = { '': 'Все', working: 'В работе', mine:'Мои черновики', draft:'Черновики', running: 'В очереди', review: 'Проверить ИИ',
-    stale: 'Пересмотреть', failed: 'Ошибки', ready: 'Тексты готовы', empty: 'Не начато', done: 'Есть данные' };
+  const sections = {
+    '': 'Все', empty:'Не начато', running:'Обработка ИИ', working:'В работе', stale:'Перепроверить', failed:'Ошибки',
+  };
   const current = params.get('progress') || '';
-  const nav = el('div', { class: 'pm-views' }, Object.entries(sections).map(([state,label]) => {
+  const counters = new Map();
+  const nav = el('nav', { class:'pm-views pm-stages','aria-label':'Этап наполнения' }, Object.entries(sections).map(([state,label]) => {
     const next = new URLSearchParams(params); next.delete('page');
     if (state) next.set('progress',state); else next.delete('progress');
-    return catalogLink(label, catalogPath('parts','',next), { class: current === state ? 'chosen' : '' });
+    const counter=el('span');
+    counters.set(state||'all',counter);
+    return catalogLink([label,' ',counter],catalogPath('parts','',next),
+      current===state ? {class:'chosen','aria-current':'page'} : {});
   }));
+  function updateCounts(counts) {
+    for(const [key,counter] of counters) counter.textContent=counts[key];
+  }
+  updateCounts(data.progress_counts);
+  const legacy={mine:'Мои черновики',draft:'Черновики',review:'Проверить ИИ',ready:'Тексты готовы',done:'Есть данные'};
+  if(legacy[current]) nav.append(el('span',{class:'help'},'Сохранённый фильтр · ',legacy[current]));
   const manage = has('catalog.manage');
   const list = el('div'), batch = el('div', { class: 'pm-batch' }), status = el('div', { role: 'status' });
   const chosen = new Set();
@@ -197,7 +209,7 @@ async function catalogPartsPage(rawParams) {
       if (!choice) return;
       const parts = selected.map(p => ({ id:p.id,part_revision:p.revision,brand_revision:p.brand_revision }));
       const result = await api('/api/research/batch', { method:'POST', body:{ parts,...choice } });
-      if (location.hash === hash) await renderPage('Добавлено в очередь: ' + result.count + '. Пропущено: ' + result.skipped.length + '. Ход работы виден в разделе «В работе».');
+      if (location.hash === hash) await renderPage('Добавлено в очередь: ' + result.count + '. Пропущено: ' + result.skipped.length + '. Ход работы виден в разделе «Обработка ИИ».');
     });
   } }, name);
   function sync() {
@@ -221,8 +233,7 @@ async function catalogPartsPage(rawParams) {
   function renderRecent(drafts) {
     recent.replaceChildren();
     if (!drafts?.length) return;
-    recent.append(el('div',{class:'toolbar'},el('h2',{},'Продолжить работу'),
-      catalogLink('Мои черновики →','#catalog?progress=mine')),
+    recent.append(el('div',{class:'toolbar'},el('h2',{},'Продолжить работу')),
       el('div',{class:'pm-resume'},drafts.map(d => openPart(d,[
         el('strong',{},d.brand_name,' · ',d.primary_number),
         el('span',{title:d.name},d.name),
@@ -230,43 +241,67 @@ async function catalogPartsPage(rawParams) {
       ],d.language,'pm-resume-link',d.language?'':d.block))));
   }
   renderRecent(data.recent_drafts);
-  function languageLink(p, lang, label) {
-    const state = p.text_states?.[lang];
-    if (!state) return null;
-    const caption = { draft:'Черновик', stale:'Сверить', ready:'Готово' }[state];
-    return openPart(p, caption+' · '+label,lang,'pm-state '+state);
+  const paths = new Map(taxonomy.categories.map(c=>[c.id,c.path]));
+  function classification(p) {
+    const path=id=>openPart(p,paths.get(id)||'Открыть категорию',null,'pm-path','classification');
+    const [first,...more]=p.category_ids;
+    return el('div',{class:'pm-classification'},
+      openPart(p,p.type_name||'Без типа',null,p.type_name?'pm-type':'pm-missing','classification'),
+      first?path(first):openPart(p,'Без категорий',null,'pm-missing','classification'),
+      more.length?el('details',{},el('summary',{},'Ещё категорий · ',more.length),more.map(path)):null);
   }
-  const progress = p => el('div', { class: 'pm-progress', id:'progress-'+p.id },
-    el('div',{class:'pm-states'},
-      p.vehicle_match?openPart(p,p.vehicle_match==='exact'?'Точно подходит':'Требует уточнения',null,
-        'pm-state '+(p.vehicle_match==='exact'?'ready':'review'),'fitment'):null,
-      p.failures.map(f=>openPart(p,['Ошибка · '+researchLabels[f.block],el('span',{},f.error)],null,'pm-state failed','errors')),
-      !['draft','stale','ready','failed'].includes(p.state) && !(p.state==='done' && Object.keys(p.text_states || {}).length)
-        ? el('span',{class:'pm-state '+p.state},sections[p.state]) : null,
-      languageLink(p,'ru','RU'),languageLink(p,'uk','UA'),
-      p.spec_review || p.spec_count ? openPart(p,
-        p.spec_stale?'Сверить характеристики':p.spec_review?'Характеристики · ИИ':p.spec_draft?'Черновик · Характеристики':'Характеристики · '+p.spec_count,
-        null,'pm-state '+(p.spec_stale || p.spec_review || p.spec_draft ? 'review':'ready'),'specifications') : null,
-      p.tax_review ? openPart(p,'Проверить · Рубрики',null,'pm-state review','classification') : null,
-      p.relation_count ? openPart(p,(p.relation_stale?'Сверить · ':p.relation_review?'Проверить · ':'')+'Связи деталей · '+p.relation_count,
-        null,'pm-state '+(p.relation_stale || p.relation_review?'review':'ready'),'relations') : null,
-      p.fitment_rechecks?openPart(p,'Перепроверить авто · '+p.fitment_rechecks,null,'pm-state review','fitment'):
-      p.fitment_count ? openPart(p,(p.fitment_stale?'Сверить · ':p.fitment_review?'Проверить · ':'')+'Автомобили · '+p.fitment_count,
-        null,'pm-state '+(p.fitment_stale || p.fitment_review?'review':'ready'),'fitment') : null,
-      p.media_count ? openPart(p,(p.media_stale?'Сверить · ':p.media_review?'Проверить · ':'')+'Фото и схемы · '+p.media_count,
-        null,'pm-state '+(p.media_stale || p.media_review?'review':'ready'),'media') : null),
-    el('div', { class:'help' }, 'Источников: ', p.source_count),
-    p.last_at ? el('div', { class:'help' }, date(p.last_at)) : null);
+  function progress(p) {
+    const link=(block,label,style='')=>openPart(p,label,null,style,block);
+    const metric=(block,label,value)=>link(block,[label,' ',el('strong',{},value)],value?'':'pm-missing');
+    const names={specifications:'Характеристики',media:'Фото и схемы',relations:'Связи',fitment:'Авто',ru:'Текст RU',uk:'Текст UA'};
+    const alerts=new Set(p.recheck_blocks);
+    if(p.fitment_rechecks) alerts.add('fitment');
+    const flags=el('div',{class:'pm-states'},
+      p.vehicle_match?link('fitment',p.vehicle_match==='exact'?'Точно подходит':'Требует уточнения',
+        'pm-state '+(p.vehicle_match==='exact'?'ready':'review')):null,
+      p.failures.map(f=>link('errors',['Ошибка · '+researchLabels[f.block],el('span',{},f.error)],'pm-state failed')),
+      p.state==='running'?el('span',{class:'pm-state running'},'Обработка ИИ'):null,
+      [...alerts].map(key=>{
+        const label='Перепроверить · '+names[key]+(key==='fitment' && p.fitment_rechecks?' · '+p.fitment_rechecks:'');
+        return partLanguages[key]?openPart(p,label,key,'pm-state stale'):link(key,label,'pm-state stale');
+      }));
+    const proposals=[];
+    function pending(block,label,n) {
+      proposals.push(link(block,label+(n?' '+n:'')));
+    }
+    if(p.text_review) pending('history','Описание');
+    if(p.tax_review) pending('classification','Рубрики');
+    if(p.media_review) pending('media','Фото и схемы',p.pending_images);
+    if(p.pending_vehicles || (p.fitment_review && !alerts.has('fitment'))) pending('fitment','Авто',p.pending_vehicles);
+    if(p.spec_review || p.spec_draft) pending('specifications','Характеристики');
+    if(p.relation_review) pending('relations','Связи',p.pending_relations);
+    const texts=['ru','uk'].flatMap(lang=>{
+      const state=p.text_states?.[lang];
+      if(!state || alerts.has(lang)) return [];
+      const label={draft:'Черновик',stale:'Сверить черновик',ready:'Готово'}[state];
+      return openPart(p,(lang==='ru'?'RU':'UA')+' · '+label,lang,state==='ready'?'pm-approved':'');
+    });
+    return el('div',{class:'pm-progress',id:'progress-'+p.id},flags,
+      el('div',{class:'pm-metrics'},
+        metric('media','Фото и схемы',p.image_count),metric('fitment','Авто',p.vehicle_count),
+        metric('specifications','Характеристики',p.verified_specs),metric('relations','Связи',p.verified_relations)),
+      proposals.length?el('div',{class:'pm-pending'},el('span',{},'На проверке'),proposals):null,
+      el('div',{class:'pm-texts'},texts,p.run_count?link('history','История ИИ'):null,
+        p.last_at?el('time',{dateTime:p.last_at,title:'Последняя активность · '+date(p.last_at)},
+          new Date(p.last_at).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'})):null));
+  }
   const rows = data.parts.map(p => [
-    ...(manage ? [el('input', { type:'checkbox',class:'pm-select',value:p.id,'aria-label':'Выбрать ' + p.name,
+    ...(manage ? [el('input', { type:'checkbox',class:'pm-select',value:p.id,'aria-label':'Выбрать ' + p.brand_name+' '+p.primary_number,
       onChange: e => { if (e.target.checked) chosen.add(p.id); else chosen.delete(p.id); sync(); } })] : []),
-    el('div', {}, openPart(p,p.name), el('div', { class: 'muted' }, p.type_name || 'Без типа', ' · Категорий: ', p.category_count),
+    el('div',{class:'pm-part'},openPart(p,p.name),el('div',{},p.brand_name,' ',el('span',{class:'catalog-number'},p.primary_number)),
       openPart(p,'Предпросмотр',null,'pm-preview-link','preview')),
-    el('div', {}, p.brand_name, el('div', { class:'catalog-number' }, p.primary_number)), progress(p),
-    ...(canReadLinks ? [el('div', {}, badge(p.link_count ? 'Есть связи' : 'Нет связей', Boolean(p.link_count)),
-      p.link_count ? el('div', { class:'muted' }, 'Строк: ',p.link_count,' · прайсов: ',p.linked_sources_count) : null)] : []),
+    classification(p),progress(p),
+    ...(canReadLinks ? [el('div',{class:'pm-prices'},p.link_count?['Прайсов · ',p.linked_sources_count,
+      el('div',{class:'muted'},'Строк · ',p.link_count)]:'Нет прайсов')] : []),
   ]);
-  list.append(table([...(manage ? [all] : []),'Запчасть','Бренд / артикул','Наполнение',...(canReadLinks ? ['Связи с прайсами'] : [])],rows));
+  list.className='pm-parts-list'+(manage?' pm-selectable':'');
+  list.append(rows.length?table([...(manage ? [all] : []),'Запчасть / артикул','Тип и категории','В карточке',...(canReadLinks ? ['Прайсы'] : [])],rows):
+    el('p',{class:'empty'},'По выбранным условиям запчастей нет.'));
   sync();
   const view = el('div', { class:'pm-catalog' },recent,
     el('details', { class:'pm-filters',open:filterKeys.some(k => k !== 'progress' && params.get(k)) },
@@ -280,19 +315,20 @@ async function catalogPartsPage(rawParams) {
     const row = document.getElementById('progress-'+back.id)?.closest('tr');
     if (row) row.classList.add('pm-returned');
   });
-  if (data.parts.some(p => p.state === 'running')) {
+  if (data.progress_counts.running) {
     const poll = async () => {
       if (!view.isConnected) return;
       try {
         const changed = await api('/api/catalog/parts?' + query);
         if (!view.isConnected) return;
+        updateCounts(changed.progress_counts);
         renderRecent(changed.recent_drafts);
         for (const p of changed.parts) document.getElementById('progress-'+p.id)?.replaceWith(progress(p));
-        if (changed.parts.length !== data.parts.length || changed.parts.some((p,i) => p.id!==data.parts[i]?.id)) {
+        if (changed.total!==data.total || changed.parts.length !== data.parts.length || changed.parts.some((p,i) => p.id!==data.parts[i]?.id)) {
           if (!chosen.size && !view.querySelector('.pm-filters').open) return renderPage();
           status.replaceChildren(el('button',{ type:'button',onClick:()=>renderPage() },'Обновить порядок и состав списка'));
         }
-        if (changed.parts.some(p => p.state === 'running')) setTimeout(poll,4000);
+        if (changed.progress_counts.running) setTimeout(poll,4000);
       } catch { status.textContent = 'Обновите страницу, чтобы увидеть ход работы.'; }
     };
     setTimeout(poll,4000);
@@ -406,6 +442,15 @@ async function catalogPartPage(id, language) {
   crumbs.append(preview.launch);
   if(block) requestAnimationFrame(()=>{
     if(!area.isConnected) return;
+    if(block==='history') {
+      const history=ai.querySelector('.pm-history');
+      if(history) {
+        history.open=true;
+        history.querySelector('summary').focus({preventScroll:true});
+        history.scrollIntoView({block:'start'});
+      }
+      return;
+    }
     if(block==='errors') {
       const summary=ai.querySelector('.pm-failures:not(:empty)')||ai;
       summary.focus({preventScroll:true});summary.scrollIntoView({block:'center'});return;

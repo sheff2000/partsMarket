@@ -39,7 +39,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
       inputField('Оригинальное название','original_name',s.original_name,{ maxLength:500,id:'orig-'+(s.id||'new') }),
       inputField('Что удалось установить','findings',s.findings,{ tag:'textarea',maxLength:4000,id:'facts-'+(s.id||'new') }),
       el('div',{ class:'actions' },el('button',{ type:'submit',class:'primary catalog-write' },'Сохранить источник'),
-        button('Отмена',()=>form.remove())));
+        button('Закрыть без сохранения',()=>form.remove())));
     return form;
   }
   function render(suggestion) {
@@ -66,11 +66,11 @@ async function partContentBlock(part, actions, requestedLanguage) {
           s.decision === 'accepted' ? 'Проверен' : s.decision === 'rejected' ? 'Отклонён' : 'На проверке'),
         el('details',{},el('summary',{},s.original_name || 'Сведения'),el('div',{class:'content-copy'},s.findings),
           el('p',{class:'help'},s.run_id ? 'ИИ · ' : '',s.author,' · ',date(s.recorded_at),s.review_note ? ' · '+s.review_note : ''),
-          manage ? el('div',{ class:'actions' },button('Изменить',()=> {
+          manage ? el('div',{ class:'actions' },button(s.decision==='rejected'?'Исправить и вернуть':'Изменить',()=> {
             if (!rail.querySelector('form')) entry.append(sourceForm(s));
           }), s.decision !== 'rejected' ? button('Отклонить',e => {
             if (dirty()) return notice('Сначала сохраните черновик.','error');
-            const reason = prompt('Почему источник не подходит?');
+            const reason = prompt('Отклонение затронет все блоки этой запчасти. Ссылку можно будет исправить и вернуть на проверку. Почему источник не подходит?');
             if (reason?.trim()) catalogSubmit(e.currentTarget,async()=>{
               data=await api(endpoint+'/sources/'+s.id+'/review',{method:'POST',body:{...basis,revision:s.revision,decision:'rejected',review_note:reason}});
               actions.refreshSpecifications?.(); actions.refreshMedia?.(); actions.refreshFitment?.(); actions.refreshRelations?.();

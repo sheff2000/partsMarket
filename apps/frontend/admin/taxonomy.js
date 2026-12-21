@@ -5,7 +5,8 @@ function taxonomyFilters(data, params) {
     catalogSelect('Тип запчасти', 'type_id', [['', 'Все типы'], ...data.types.map(t => [t.id, t.name])], params.get('type_id')),
     catalogSelect('Категория и её подкатегории', 'category_id', [['', 'Все категории'], ...data.categories.map(c => [c.id, c.path])], params.get('category_id')),
     catalogSelect('Заполнение', 'classification', [['', 'Все запчасти'], ['none', 'Без типа и категорий'],
-      ['no_type', 'Без типа'], ['no_categories', 'Без категорий']], params.get('classification')));
+      ['no_type', 'Без типа'], ['no_categories', 'Без категорий'],
+      ['no_images', 'Без фото и схем'], ['no_vehicles', 'Без привязанных авто']], params.get('classification')));
 }
 
 function taxonomyMatches(value, query) {
@@ -289,8 +290,9 @@ async function taxonomyPartBlock(part, actions) {
         ...available.map(c => el('option', { value: c.id }, c.path)));
       categorySelect.disabled = !available.length;
     }
+    actions.openReview=()=>quick.querySelector('.pm-tax-review')?.dataset.run;
     actions.classification = async (run,automatic=false) => {
-      if (quick.querySelector('.pm-tax-review')?.dataset.run===run.id) {
+      if (actions.openReview()===run.id) {
         actions.show('taxonomy');quick.scrollIntoView({block:'center'});return;
       }
       if (quick.childElementCount && !confirm('Заменить открытую форму?')) return;
@@ -328,6 +330,7 @@ async function taxonomyPartBlock(part, actions) {
       const apply=el('button',{type:'submit',class:'primary catalog-write'},'Применить и сохранить');
       const summary=el('p',{class:'help tax-total',role:'status'});
       const close=()=>{quick.replaceChildren();save.hidden=false;syncReview=null;save.focus();};
+      actions.closeReview=id=>{if(actions.openReview()===id) close();};
       const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
       function update() {
         for (const {id,check,hint,reason} of matches) {
@@ -443,7 +446,7 @@ async function taxonomyPartBlock(part, actions) {
       showChanges();
       if (!rows.length && !matches.length) form.append(el('p',{},'ИИ не предложил тип или рубрики. Используйте ручной выбор.'));
       update();
-      form.append(summary,el('div',{class:'actions'},apply,el('button',{type:'button',onClick:close},'Отмена')));
+      form.append(summary,el('div',{class:'actions'},apply,el('button',{type:'button',onClick:close},'Закрыть без сохранения')));
       form.onsubmit=e=>{
         e.preventDefault();
         const picked=rows.filter(r=>r.check.checked);

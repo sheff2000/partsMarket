@@ -908,6 +908,18 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await reader.request(path + '/' + job.id + '/dismiss', 'POST', {}), 403);
     ok(await owner.request(path + '/' + job.id + '/dismiss', 'POST', {}));
     assert.ok(ok(await owner.request(path)).runs.find((r: Json) => r.id === job.id).dismissed_at);
+    const restore=path+'/'+job.id+'/restore';
+    status(await reader.request(restore,'POST',{}),403);
+    status(await owner.request(restore,'POST',{},{csrf:false}),403);
+    ok(await owner.request(restore,'POST',{}));
+    status(await owner.request(restore,'POST',{}),409);
+    assert.equal(ok(await owner.request(path)).runs.find((r: Json) => r.id===job.id).dismissed_at,null);
+    assert.deepEqual(ok(await owner.request(contentPath(p))).texts,auto.texts);
+    const taxRun=path+'/'+tax.id;
+    ok(await owner.request(taxRun+'/dismiss','POST',{}));
+    assert.ok(!ok(await owner.request(path)).classification_draft);
+    ok(await owner.request(taxRun+'/restore','POST',{}));
+    assert.equal(ok(await owner.request(path)).classification_draft.id,tax.id);
     const untrusted = await finish(ok(await owner.request(path, 'POST', launch)).id);
     assert.equal(untrusted.status, 'failed');
     assert.equal(untrusted.result, null);
@@ -1232,7 +1244,10 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(first.items.length,2);
     assert.equal(first.groups.length,0);
     assert.equal(ok(await owner.request(contentPath(p))).sources.length,1);
-    assert.ok((await list()).recent_drafts.some((d:Json)=>d.block==='media' && d.id===p.id));
+    assert.equal((await list()).recent_drafts.filter((d:Json)=>d.id===p.id).length,1);
+    const summary=(await list({brand_id:p.brand_id,progress:'working',classification:'no_images'})).parts[0];
+    assert.equal(summary.pending_images,2);
+    assert.equal(summary.image_count,0);
     assert.equal((await list({brand_id:p.brand_id,progress:'mine'})).parts[0].media_review,true);
     const row=first.items.find((i:Json)=>i.callout==='03A');
     const body={...basis(p),kind:'diagram',caption:'Фильтр',url:row.url,group_name:row.group_name,title:row.title,
@@ -1519,7 +1534,10 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.ok(provisional.every((r:Json)=>r.derived && r.certainty==='check'));
     assert.equal((await list({vehicle_id:scoped.vehicle_id,model_year:2021,vehicle_certainty:'exact'})).total,0);
     assert.equal((await list({vehicle_id:scoped.vehicle_id,model_year:2022})).total,0);
-    assert.equal((await list({brand_id:a.brand_id,progress:'stale'})).parts[0].fitment_rechecks,3);
+    const projected=(await list({brand_id:a.brand_id,progress:'stale',counts:1})).parts[0];
+    assert.equal(projected.fitment_rechecks,3);
+    assert.equal(projected.vehicle_count,2); // two model years, no inferred matches
+    assert.equal((await list({brand_id:a.brand_id,classification:'no_vehicles'})).total,0);
     assert.equal(ok(await owner.request(path(a))).rechecks.length,3);
     await add(a,{market:'США',trim:'Sport',engine:'2.5L L4'});
     const exact=await list({vehicle_id:scoped.vehicle_id,model_year:2021,vehicle_certainty:'exact'});
@@ -2019,6 +2037,10 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(url,'PUT',body,{csrf:false}),403);
     const hidden=ok(await owner.request(url,'PUT',body)).items;
     assert.equal(hidden.filter((x:Json)=>x.decision==='rejected' && x.source_hidden).length,2);
+    const attached=(await list({brand_id:p.brand_id})).parts[0];
+    assert.equal(attached.image_count,1);
+    assert.equal(attached.pending_images,0);
+    assert.equal((await list({brand_id:p.brand_id,classification:'no_images'})).total,0);
     assert.equal((await preview(p)).card.media.length,1);
     assert.equal(ok(await owner.request(other)).items[0].source_hidden,false);
     assert.deepEqual(ok(await owner.request(contentPath(p))).sources,evidence);
@@ -2028,6 +2050,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(path+'/discover','POST',{...target,revision:saved.revision}),409);
     const restored=ok(await owner.request(url,'PUT',{...body,hidden:false,revision:saved.visibility_revision})).items;
     assert.equal(restored.filter((x:Json)=>x.decision==='pending' && !x.source_hidden).length,2);
+    const returned=(await list({brand_id:p.brand_id})).parts[0];
+    assert.equal(returned.image_count,1);
+    assert.equal(returned.pending_images,2);
     assert.equal((await preview(p)).card.media.length,1);
   });
 
@@ -2212,5 +2237,62 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ok(await classify(item,'1',null,[child.id]));
     status(await mergeCategories(a,b,sameCount.token),409);
     assert.equal((await db.query('SELECT FROM taxonomy.categories WHERE id=$1',[a.id])).rowCount,1);
+  });
+
+  it('counts distinct work stages across pages and separates pending evidence from confirmed data',async()=>{
+    const draft=await part(), brand_id=draft.brand_id;
+    const fresh=await part(brand_id,'CAT-2'),active=await part(brand_id,'CAT-3'),broken=await part(brand_id,'CAT-4');
+    const root=await category('Summary root'),leaf=await category('Summary leaf',root.id);
+    ok(await classify(draft,'0',null,[root.id,leaf.id],leaf.id));
+    for(const p of [draft,active,broken]) {
+      ok(await owner.request(contentPath(p)+'/texts/uk','PUT',translation(p)));
+      ok(await owner.request(contentPath(p)+'/texts/ru','PUT',translation(p)));
+    }
+    const photo=ok(await owner.request('/api/media/parts/'+draft.id,'PUT',{...basis(draft),revision:'0',
+      kind:'photo',caption:'Фото',url:'https://pictures.example/catalog',decision:'pending',rights:'unknown'})).items[0];
+    ok(await owner.request(contentPath(draft)+'/sources/'+photo.source_id,'PUT',
+      {...observation(draft,photo.url),revision:photo.current_revision}));
+    const research='/api/research/parts/'+draft.id;
+    const textId=(await db.query(`INSERT INTO enrichment.runs
+      (part_id,brand_id,brand,number,block,language,model,started_by,status,finished_at,result)
+      VALUES($1,$2,$3,$4,'text','ru','gpt-5.4-mini',$5,'completed',clock_timestamp(),'{}') RETURNING id`,
+      [draft.id,brand_id,draft.brand_name,draft.numbers[0].number,ownerId])).rows[0].id;
+    const record=(p:Json,block:string,state:string)=>db.query(`INSERT INTO enrichment.runs
+      (part_id,brand_id,brand,number,block,language,model,started_by,status,error,finished_at,dispatched_at)
+      VALUES($1,$2,$3,$4,$5,'ru','gpt-5.4-mini',$6,$7,CASE WHEN $7='failed' THEN 'Ошибка формата' END,
+        CASE WHEN $7='failed' THEN clock_timestamp() END,now())`,[p.id,brand_id,p.brand_name,p.numbers[0].number,block,ownerId,state]);
+    await record(broken,'relations','failed');
+    await record(active,'relations','failed');
+    await record(active,'text','running');
+    const q={brand_id,counts:1,page_size:1};
+    const counts={all:4,empty:1,running:1,working:1,stale:0,failed:1};
+    const second=await list({...q,page:2});
+    assert.equal(second.parts.length,1);
+    assert.deepEqual(second.progress_counts,counts);
+    for(const [progress,p] of Object.entries({empty:fresh,running:active,failed:broken,working:draft})) {
+      const result=await list({...q,progress});
+      assert.deepEqual(result.progress_counts,counts);
+      assert.equal(result.total,1);
+      const row=result.parts[0];
+      assert.equal(row.id,p.id);
+      if(progress==='working') {
+        assert.deepEqual(row.category_ids,[leaf.id,root.id]);
+        assert.equal(row.media_stale,true);
+        assert.equal(row.text_review,true);
+        assert.deepEqual(row.recheck_blocks,[]);
+        assert.equal(row.image_count,0);
+        assert.equal(row.pending_images,1);
+      }
+      if(progress==='running') assert.equal(row.failures.length,1);
+    }
+    assert.equal((await list({...q,progress:'stale'})).total,0);
+    const recent=(await list()).recent_drafts;
+    assert.equal(new Set(recent.map((r:Json)=>r.id)).size,3);
+    assert.deepEqual((await list({...q,number:'CAT-2',progress:'working'})).progress_counts,
+      {...counts,all:1,running:0,working:0,failed:0});
+    ok(await owner.request(research+'/'+textId+'/dismiss','POST',{}));
+    assert.equal((await list({...q,progress:'working'})).parts[0].text_review,false);
+    await save(draft,{number:'CAT-NEW'});
+    status(await owner.request(research+'/'+textId+'/restore','POST',{}),409);
   });
 });
