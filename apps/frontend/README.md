@@ -1,12 +1,25 @@
 # Frontend
 
-Мінімальна адмінпанель персоналу розміщується в `admin/` і працює на
-звичайних HTML, CSS та JavaScript без окремого збирача або frontend-сервера.
-HTTP-backend віддає її за адресою `/admin/`, а також обробляє JSON API.
+Локальна адмінпанель у `admin/` працює на HTML, CSS та JavaScript без
+окремої збірки. Backend віддає її за адресою `/admin/` та обробляє запити
+до `/api/`. [Попередній перегляд картки](../../docs/architecture/0011-card-preview.md)
+доступний працівникам у межах адмінпанелі.
 
-- `admin/index.html` — оболонка та зовнішні ресурси;
-- `admin/styles.css` — адаптивний інтерфейс;
-- `admin/app.js` — форми входу, користувачів, груп, сесій і журналу.
+## Модулі в `admin/`
+
+| Файли | Призначення |
+| --- | --- |
+| `index.html`, `styles.css`, `app.js` | Оболонка, спільні стилі, навігація, вхід, персонал і журнал |
+| `configuration.js`, `suppliers.js` | Курс USD, постачальники, склади, прайси та масові дії |
+| `catalog.js`, `taxonomy.js` | Список і редактор деталей, бренди, типи та дерево категорій |
+| `research.js`, `content.js`, `specifications.js` | Завдання ШІ, редакційні тексти, джерела й характеристики |
+| `media.js`, `gallery.js`, `images.js` | Фото, схеми, відбір та галерея |
+| `vehicles.js`, `fitment.js`, `relations.js` | Рубрикатор автомобілів, застосовність і зв’язки між деталями |
+| `preview.js`, `translations.js` | Двомовний перегляд, SEO і перевірка перекладів полів |
+
+[Робота з каталогом](../../docs/operations/catalog.md) · [Наповнення та перевірка картки](../../docs/operations/ai-research.md)
+
+## Вхід і доступ
 
 Сесія зберігається лише у HttpOnly cookie, яку видає backend. Браузер не
 зберігає її в localStorage. Кожен змінювальний запит передає CSRF-токен.
@@ -18,4 +31,10 @@ HTTP-backend віддає її за адресою `/admin/`, а також об
 лише після явного підтвердження POST-запитом. Сторінка не має сторонніх
 ресурсів, а політика Referer — `no-referrer`.
 
-Перевірка синтаксису: `node --check apps/frontend/admin/app.js`.
+## Перевірка синтаксису
+
+З кореня репозиторію виконайте
+
+```sh
+for file in apps/frontend/admin/*.js; do node --check "$file" || exit 1; done
+```
