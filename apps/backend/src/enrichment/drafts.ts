@@ -1,3 +1,4 @@
+import { pathResolver } from '../taxonomy/review.js';
 import type pg from 'pg';
 
 type Node = { id:string; revision:string; names:string[] };
@@ -19,7 +20,21 @@ export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
   return result.rows[0];
 }
 
-export function contextFor(dict:Dictionary,hint:string) {
+// Unreviewed paths guide spelling during a batch, never act as catalog entries.
+export async function recentPaths(db: pg.Pool, partId: string, dict: Dictionary) {
+  const result = await db.query(`WITH recent AS (
+    SELECT id,part_id,started_at,result->'category_paths' AS category_paths,result->'anchors' AS anchors
+    FROM enrichment.runs WHERE block='classification' AND status='completed'
+      AND dismissed_at IS NULL AND part_id<>$1
+    ORDER BY started_at DESC,id DESC LIMIT 60
+  ) SELECT r.category_paths,r.anchors FROM recent r JOIN taxonomy.pending p ON p.part_id=r.part_id AND p.run_id=r.id
+    ORDER BY r.started_at DESC,r.id DESC`, [partId]);
+  if (!result.rowCount) return [];
+  const resolve = await pathResolver(db,dict.nodes);
+  return result.rows.flatMap(row => resolve(row).map(path => path.names));
+}
+
+export function contextFor(dict:Dictionary,hint:string, recent:string[][]=[]) {
   const words=norm(hint).split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>=3);
   const score=(s:string)=>words.filter(w=>norm(s).includes(w)).length;
   let budget=7000;
@@ -35,7 +50,15 @@ export function contextFor(dict:Dictionary,hint:string) {
   const types=take(dict.types.map(t=>({name:t.name,paths:t.paths})));
   budget+=11000;
   const category_paths=take(dict.nodes.map(n=>n.names));
-  return {types,category_paths,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
+  const seen = new Set(dict.nodes.map(n=>pathKey(n.names)));
+  budget = 1800;
+  const draft_paths = take(recent.filter(path=>{
+    const key=pathKey(path);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }));
+  return {types,category_paths,draft_paths,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
 }
 
 export function matchDraft(dict:Dictionary,result:{part_type:string;category_paths:string[][];

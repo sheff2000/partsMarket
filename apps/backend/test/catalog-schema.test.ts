@@ -145,7 +145,7 @@ describe('isolated catalog identities and number variants on an isolated Postgre
         [name, createHash('sha256').update(sql).digest('hex')]);
     });
     assert.deepEqual(await supplySnapshot(), before);
-    assert.deepEqual(await applyMigrations(db), ['0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql', '0011_research_workflow.sql', '0012_resume_drafts.sql', '0013_supplier_stock_reset.sql', '0014_specification_research.sql', '0015_part_specifications.sql', '0016_part_media.sql', '0017_research_drafts.sql', '0018_vehicle_fitment.sql', '0019_part_relations.sql', '0020_card_preview.sql', '0021_media_files.sql', '0022_gallery_and_location.sql', '0023_media_review.sql', '0024_exchange_rate.sql', '0025_original_part.sql', '0026_identification_parameters.sql', '0027_vehicle_directory.sql', '0028_vehicle_vocabulary.sql', '0029_vehicle_model_years.sql', '0030_fitment_rechecks.sql']);
+    assert.deepEqual(await applyMigrations(db), ['0007_supplier_part_links.sql', '0008_taxonomy.sql', '0009_part_content.sql', '0010_ai_research.sql', '0011_research_workflow.sql', '0012_resume_drafts.sql', '0013_supplier_stock_reset.sql', '0014_specification_research.sql', '0015_part_specifications.sql', '0016_part_media.sql', '0017_research_drafts.sql', '0018_vehicle_fitment.sql', '0019_part_relations.sql', '0020_card_preview.sql', '0021_media_files.sql', '0022_gallery_and_location.sql', '0023_media_review.sql', '0024_exchange_rate.sql', '0025_original_part.sql', '0026_identification_parameters.sql', '0027_vehicle_directory.sql', '0028_vehicle_vocabulary.sql', '0029_vehicle_model_years.sql', '0030_fitment_rechecks.sql', '0031_category_merges.sql']);
     assert.deepEqual(await applyMigrations(db), []);
   });
 

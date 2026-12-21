@@ -642,3 +642,31 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .fit-rechecks .fit-scope span{overflow-wrap:anywhere}
 .fit-rechecks .fit-verify{flex-shrink:0;white-space:nowrap;padding:6px 10px;font-size:13px}
 .fit-rechecks :focus-visible{outline:2px solid #145e95}
+.tax-merge-link{color:#145e95;border:0;text-decoration:underline;background:none;padding:6px 0;font-size:14px}
+.tax-merge{width:min(94vw,650px);max-height:92dvh;overflow:auto;border:0;border-radius:11px;color:#1d2c3b;padding:22px;overflow-wrap:anywhere}
+.tax-merge::backdrop{background:#0b222bb3}
+.tax-merge .field,.tax-merge select{min-width:0;max-width:100%}
+.tax-merge .actions{justify-content:flex-end;margin-top:18px;gap:10px}
+.tax-plan:not(:empty){border-top:1px solid #dce2e7;padding-top:16px}
+.tax-plan p{margin:0 0 10px}
+.tax-plan details{margin-bottom:12px;font-size:14px}
+.tax-plan summary,.tax-path-edit summary{cursor:pointer;color:#145e95}
+.tax-plan details p{margin:8px 0}
+.tax-list :focus-visible,.tax-assignment :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+@media(max-width:550px){.tax-merge{padding:16px}.tax-merge .actions button{flex:auto}.tax-row .actions{row-gap:4px}}
+.pm-tax-review .help,.tax-merge .help{color:#506370;font-size:13px}
+.pm-tax-review .check{align-items:center;cursor:pointer;min-height:32px}
+.pm-tax-review .check input{margin:0;width:17px;height:17px;flex:none}
+.pm-tax-review .check .help{margin:0}
+.pm-tax-path[hidden]{display:none}
+.tax-matches{padding:8px 14px 4px;background:white;margin:16px 0}
+.tax-matches p{margin-bottom:8px}
+.tax-matches .check{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;min-height:44px;padding:9px 0;border-top:1px solid #dce2e7}
+.tax-matches .check:has(input:checked){color:#105941;font-weight:600}
+.tax-candidate-path:not(:empty){margin:0 0 6px 25px;font-size:14px}
+.tax-parent{font-size:14px;margin:8px 8px 0 0;max-width:100%;white-space:normal}
+.tax-path-edit,.tax-evidence{margin:12px 0;font-size:14px}
+.tax-evidence summary{cursor:pointer;color:#145e95}
+.tax-evidence[open] summary{margin-bottom:10px}
+.pm-tax-review .tax-total[role=status]{border-top:1px solid #dce2e7;padding-top:12px;margin:16px 0 10px}
+@media(max-width:650px){.tax-matches .check{grid-template-columns:auto minmax(0,1fr);row-gap:2px}.tax-matches .check .help{grid-column:2}.tax-matches{margin-inline:0;padding:6px 10px}.pm-tax-review{padding:12px}.pm-tax-review .actions button{flex:auto}.pm-tax-path input{flex-basis:100%}}

@@ -383,7 +383,7 @@ async function catalogPartPage(id, language) {
   if (has('suppliers.read')) panels.offers = el('div', {},linkOverview,await catalogSupplierRows(part.id,linkOverview));
   const tabs = el('div',{ class:'pm-views pm-tabs' });
   actions.show = name => {
-    const firstOpen=name==='taxonomy' && panels.taxonomy.hidden;
+    const firstOpen=name==='taxonomy' && (panels.taxonomy.hidden || !tabs.querySelector('.chosen'));
     for (const [key,panel] of Object.entries(panels)) panel.hidden = key !== name;
     for (const tab of tabs.children) {
       tab.classList.toggle('chosen',tab.value===name);

@@ -3,7 +3,7 @@ import { canonicalAttributes, searchVocabulary, vocabulary } from '../specificat
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
-import { contextFor, dictionary, draftValues, matchDraft, classificationHints } from './drafts.js';
+import { contextFor, recentPaths, dictionary, draftValues, matchDraft, classificationHints } from './drafts.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
@@ -41,7 +41,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const key = await secret(options,run.model)?.read();
   if (!key) throw new SearchError('Нет ключа провайдера.');
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
-  const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name) : undefined;
+  const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name,
+    await recentPaths(pool,run.part_id,dict)) : undefined;
   const hints=run.block==='specifications' || run.block==='fitment'?await classificationHints(pool,run.part_id):undefined;
   const parameters=run.block==='specifications'?await vocabulary(pool,run.part_id,hints):undefined;
   const vehicles=run.block==='fitment'?await vehicleVocabulary(pool,run.part_id,hints):undefined;

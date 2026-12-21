@@ -48,7 +48,9 @@ async function taxonomyDirectory({ kind, id, params }) {
       return el('div', { class: 'tax-row' }, label, el('div', { class: 'actions' },
         catalogLink('Запчасти', catalogPath('parts', '', filter)),
         manage && categories ? catalogLink('+ Подкатегория', catalogPath(kind, 'new', new URLSearchParams({ parent_id: item.id }))) : null,
-        manage ? catalogLink('Изменить', url) : null));
+        manage ? catalogLink('Изменить', url) : null,
+        manage && categories && data.categories.length>1 ? el('button',{type:'button',class:'tax-merge-link',
+          'aria-label':'Объединить ветку '+item.path,onClick:()=>taxonomyMerge(item,data.categories)},'Объединить') : null));
     }));
     if (!items.length) results.append(el('p', { class: 'muted' }, query ? 'Ничего не найдено.' : 'Справочник пока пуст.'));
   }
@@ -58,6 +60,95 @@ async function taxonomyDirectory({ kind, id, params }) {
     : 'Тип определяет характеристики детали. Рекомендованные категории сотрудник выбирает при заполнении карточки.'),
     taxonomySearch(categories ? 'Поиск по названию и пути' : 'Поиск по названию типа', render), results),
     manage ? catalogLink(add, catalogPath(kind, 'new'), { class: 'catalog-action-link primary' }) : null);
+}
+
+// The operator chooses which branch survives. Preview and commit use the
+// same endpoint, and the confirmation belongs to exactly one returned plan.
+function taxonomyMerge(source, categories) {
+  const byId = new Map(categories.map(c => [c.id,c]));
+  const excluded = new Set([source.id]);
+  for (const c of categories) if (excluded.has(c.parent_id)) excluded.add(c.id);
+  for (let id=source.parent_id; id; id=byId.get(id).parent_id) excluded.add(id);
+  const children = new Set(categories.filter(c=>c.parent_id===source.id).map(c=>c.name.toLowerCase()));
+  const common = new Set(categories.filter(c=>children.has(c.name.toLowerCase())).map(c=>c.parent_id));
+  const score = c => (c.parent_id===source.parent_id ? 1 : 0) + (common.has(c.id) ? 2 : 0) +
+    (c.name.toLowerCase()===source.name.toLowerCase() ? 2 : 0);
+  const targets = categories.filter(c=>!excluded.has(c.id)).sort((a,b)=>score(b)-score(a));
+  const endpoint = '/api/taxonomy/categories/'+source.id+'/merge';
+  const sourceLabel = el('strong',{},source.path);
+  const output = el('div',{class:'tax-plan',role:'status','aria-atomic':'true'});
+  const error = el('div',{class:'notice error',role:'alert'});
+  const dialog = el('dialog',{class:'tax-merge','aria-labelledby':'tax-merge-title'});
+  const cancel = el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
+  const confirm = el('button',{type:'button',class:'primary',disabled:true,onClick:commit},'Объединить ветки');
+  const target = el('select',{id:'tax-merge-target',onChange:preview});
+  const search = taxonomySearch('Найти ветку по пути',filter);
+  let sequence=0, plan, busy=false;
+  function filter(query) {
+    const items=targets.filter(c=>taxonomyMatches(c.path,query));
+    target.replaceChildren(el('option',{value:''},items.length?'Выберите ветку…':'Нет подходящих веток'),
+      ...items.map(c=>el('option',{value:c.id},c.path)));
+    target.disabled=!items.length;
+    preview();
+  }
+  async function preview() {
+    const request=++sequence, target_id=target.value;
+    confirm.disabled=true;
+    plan=null;
+    error.textContent='';
+    output.replaceChildren();
+    if (!target_id) return;
+    output.textContent='Проверяем связи…';
+    try {
+      const response=await api(endpoint,{method:'POST',body:{target_id}});
+      if (sequence!==request || !dialog.open) return;
+      plan=response.plan;
+      sourceLabel.textContent=plan.source;
+      const details=el('details',{},el('summary',{},'Все изменения путей'),
+        [...plan.merged,...plan.moves].map(item=>el('p',{},item.path,el('br'), '→ ',item.next)));
+      output.replaceChildren(el('h3',{},'После объединения'),
+        el('p',{},'Останется ',el('strong',{},plan.target),'. Название, описание и порядок сохранятся у целевых категорий.'),
+        el('p',{},'Запчастей в исходной ветке — ',plan.parts,' · Типов с рекомендациями — ',plan.types),
+        el('p',{},'Совпадающих подкатегорий — ',plan.merged.length-1,' · Веток для переноса — ',plan.moves.length),
+        plan.merged.length+plan.moves.length>1?details:null,
+        el('p',{class:'help'},'Повторные привязки объединятся. Основная категория сохранится. Отменить объединение нельзя.'));
+      confirm.disabled=false;
+    } catch (err) {
+      if (request===sequence) {output.replaceChildren();error.textContent=errorText(err);}
+    }
+  }
+  async function commit() {
+    if (!plan || busy) return;
+    busy=true;
+    const hash=location.hash;
+    target.disabled=search.disabled=cancel.disabled=confirm.disabled=true;
+    confirm.textContent='Объединяем…';
+    try {
+      const result=await api(endpoint,{method:'POST',body:{target_id:target.value,confirmation:plan.token}});
+      dialog.close();
+      if (location.hash===hash) await catalogNavigate(hash,'Ветки объединены. Сохранена «'+plan.target+'». Запчастей в исходной ветке — '+result.parts+'.');
+    } catch (err) {
+      busy=false;
+      target.disabled=search.disabled=cancel.disabled=false;
+      confirm.textContent='Объединить ветки';
+      plan=null;
+      output.replaceChildren();
+      error.textContent=errorText(err)+' Выберите ветку заново.';
+      target.value='';
+      target.focus();
+    }
+  }
+  filter('');
+  dialog.append(el('h2',{id:'tax-merge-title'},'Объединить ветки'),
+    el('span',{class:'help'},'Исходная ветка'),el('p',{},sourceLabel),
+    ...(targets.length?[el('div',{class:'field'},el('label',{htmlFor:target.id},'Какую ветку оставить'),
+      targets.length>10?search:null,target)]:[el('p',{},'Для объединения нужна отдельная ветка. Родительские и дочерние категории выбрать нельзя.')]),
+    error,output,el('div',{class:'actions'},cancel,targets.length?confirm:null));
+  dialog.addEventListener('cancel',event=>{if (busy) event.preventDefault();});
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.querySelector('.tax-list').append(dialog);
+  dialog.showModal();
+  if (targets.length && targets.length<=10) target.focus();
 }
 
 // The same form is used on directory pages and inside a part card.
@@ -131,7 +222,8 @@ async function taxonomyPartBlock(part, actions) {
     const path=data.categories.find(c=>c.id===id)?.path;
     return path && path+(id===saved.primary_id && saved.category_ids.length>1?' · Основная':'');
   }).filter(Boolean);
-  function render() {
+  function render(runToReview=null) {
+    let syncReview=null;
     const paths = new Map(data.categories.map(c => [c.id, c.path]));
     const type = data.types.find(t => t.id === typeId);
     if (!has('catalog.manage')) {
@@ -141,7 +233,7 @@ async function taxonomyPartBlock(part, actions) {
       return;
     }
     const choices = el('div'), recommendations = el('div'), quick = el('div');
-    const message = el('div', { class: 'help', role: 'status' });
+    const message = el('div', { class: 'help tax-review-message', role: 'status' });
     const save = el('button', { type: 'button', class: 'catalog-write primary', onClick: () => catalogSubmit(save, async hash => {
       const body = { type_id: typeId, category_ids: [...selected], primary_id: primary, revision: saved.revision, part_revision: part.revision };
       host.inert = true;
@@ -152,7 +244,7 @@ async function taxonomyPartBlock(part, actions) {
         if (location.hash === hash) message.textContent = 'Классификация сохранена.';
       } finally { host.inert = false; }
     }) }, 'Сохранить классификацию');
-    function changed() { host.dataset.dirty = 'true'; message.textContent = 'Изменения классификации ещё не сохранены.'; }
+    function changed() { host.dataset.dirty = 'true'; syncReview?.(); message.textContent = 'Изменения классификации ещё не сохранены.'; }
     function add(id) { selected.add(id); refresh(); changed(); }
     function refresh() {
       choices.replaceChildren(...[...selected].map(id => el('div', { class: 'tax-row' }, el('span', {}, paths.get(id)),
@@ -170,7 +262,7 @@ async function taxonomyPartBlock(part, actions) {
     }
     function create(kind) {
       if (quick.childElementCount && !confirm('Заменить открытую форму создания?')) return;
-      save.hidden=false;
+      save.hidden=false;syncReview=null;
       const cancel = el('button', { type: 'button', onClick: () => quick.replaceChildren() }, 'Отмена');
       const editor = taxonomyEditor(kind, data, null, null, async row => {
         data = await api('/api/taxonomy');
@@ -197,12 +289,30 @@ async function taxonomyPartBlock(part, actions) {
         ...available.map(c => el('option', { value: c.id }, c.path)));
       categorySelect.disabled = !available.length;
     }
-    actions.classification = (run,automatic=false) => {
+    actions.classification = async (run,automatic=false) => {
       if (quick.querySelector('.pm-tax-review')?.dataset.run===run.id) {
         actions.show('taxonomy');quick.scrollIntoView({block:'center'});return;
       }
-      if (quick.childElementCount && !confirm('Заменить открытую форму создания?')) return;
-      const result=run.result;
+      if (quick.childElementCount && !confirm('Заменить открытую форму?')) return;
+      const pending=el('p',{class:'tax-editor muted',role:'status'},'Сверяем предложение с рубрикатором…');
+      quick.replaceChildren(pending);
+      if (!automatic) actions.show('taxonomy');
+      try {
+        const fresh=await api('/api/taxonomy?run_id='+run.id);
+        if (!quick.contains(pending)) return;
+        if ([...selected].some(id=>!fresh.categories.some(c=>c.id===id))) {
+          throw Object.assign(new Error('Ветки объединены. Обновите карточку, чтобы увидеть актуальные привязки.'),{status:409});
+        }
+        data=fresh;
+        render(run);
+        if (!automatic) host.querySelector('.pm-tax-review')?.scrollIntoView({block:'center'});
+      } catch (error) {
+        quick.replaceChildren();
+        catalogError(error);
+      }
+    };
+    function showReview(run) {
+      const result=run.result, review=data.review;
       function currentPath(id) {
         const names=[];
         while(id) {
@@ -212,29 +322,41 @@ async function taxonomyPartBlock(part, actions) {
         }
         return names;
       }
-      const form=el('form',{class:'tax-editor pm-tax-review'},el('h3',{},'Проверка классификации'),
-        el('p',{class:'help'},'Исправьте названия и снимите лишние отметки. Новые уровни появятся в общем справочнике. К детали добавятся только конечные рубрики.'),
-        result.uncertainty?el('p',{class:'notice'},result.uncertainty):null,
-        el('details',{},el('summary',{},'Источники · ',result.sources.length),
-          result.sources.map(s=>el('p',{},sourceLink(s),' · ',s.findings))));
-      const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
+      const form=el('form',{class:'tax-editor pm-tax-review'},el('h3',{},'Проверка классификации'));
       form.dataset.run=run.id;
-      if (result.partial) form.append(el('p',{class:'help'},'ИИ получил часть справочника. Совпадения проверены по всему дереву.'));
-      const changes=el('div');
-      form.append(changes);
-      const rows=[];
+      const changes=el('div'), rows=[], matches=[];
       const apply=el('button',{type:'submit',class:'primary catalog-write'},'Применить и сохранить');
-      const close=()=>{quick.replaceChildren();save.hidden=false;};
-      function option(isType,names,anchor=null) {
-        const label=isType?'Тип':'Ветка';
-        const check=el('input',{type:'checkbox',checked:!isType || !typeId});
+      const summary=el('p',{class:'help tax-total',role:'status'});
+      const close=()=>{quick.replaceChildren();save.hidden=false;syncReview=null;save.focus();};
+      const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
+      function update() {
+        for (const {id,check,hint,reason} of matches) {
+          if (check.disabled!==selected.has(id)) check.checked=selected.has(id);
+          check.disabled=selected.has(id);
+          hint.textContent=check.disabled?'Уже выбрана':reason;
+        }
+        const checked=rows.filter(r=>r.check.checked);
+        const picked=matches.filter(m=>m.check.checked);
+        const count=new Set([...selected,...picked.map(m=>m.id)]).size;
+        const adding=checked.filter(r=>!r.isType).length;
+        apply.disabled=!checked.length && !picked.length && !host.dataset.dirty;
+        summary.textContent='Выбрано категорий из справочника — '+count+(adding?' · Путей из формы — '+adding:'');
+      }
+      syncReview=update;
+      function option(isType,names,enabled,parents=[],exact=null) {
+        const check=el('input',{type:'checkbox',checked:enabled});
         const hint=el('span',{class:'help'});
         const inputs=names.map((name,i)=>el('input',{value:name,required:true,maxLength:200,'aria-label':isType?'Тип':'Уровень '+(i+1)}));
         const values=()=>inputs.map(input=>input.value.trim());
-        function update() {
+        const fields=el('div',{class:'pm-tax-path'},inputs);
+        const caption=el('strong');
+        const example=el('div',{class:'tax-candidate-path'});
+        function change() {
+          fields.hidden=!check.checked && !isType;
           inputs.forEach(input=>{input.disabled=!check.checked;});
           if (isType) {
             const existing=data.types.find(t=>t.id===typeId);
+            caption.textContent='Тип';
             hint.textContent=(existing?'Сейчас — '+existing.name+'. ':'')+
               (data.types.some(t=>equal(t.name,inputs[0].value))?'Тип уже есть':'Новый тип');
           } else {
@@ -244,34 +366,54 @@ async function taxonomyPartBlock(part, actions) {
               if (!found) break;
               matched++;parent=found.id;
             }
-            hint.textContent=matched<names.length?'Новых уровней в пути — '+(names.length-matched):
-              selected.has(parent)?'Уже выбрано':'Ветка уже есть';
+            caption.textContent=matched<names.length?'Создать новую ветку':'Использовать путь';
+            hint.textContent=matched<names.length?'Новых уровней — '+(names.length-matched):'Ветка уже есть';
+            example.textContent=check.checked?'':values().join(' / ');
           }
-          apply.disabled=!rows.some(r=>r.check.checked);
-        }
-        function rebase() {
-          if (!anchor) return;
-          const now=currentPath(anchor.id);
-          if (!now || JSON.stringify(now)===JSON.stringify(anchor.names)) return;
-          const suffix=values().slice(anchor.names.length);
-          const fields=inputs[0].parentNode;
-          const next=[...now,...suffix].map((value,i)=>el('input',{value,required:true,maxLength:200,
-            'aria-label':'Уровень '+(i+1),disabled:!check.checked,onInput:update}));
-          inputs.splice(0,inputs.length,...next);
-          fields.replaceChildren(...next);
-          names=[...now,...suffix];
-          anchor={id:anchor.id,names:now};
           update();
         }
-        rows.push({isType,check,values,rebase,anchor:()=>anchor});
-        check.onchange=update;
-        inputs.forEach(input=>{input.oninput=update;});
-        form.append(el('div',{class:'pm-tax-option'},el('label',{class:'check'},check,label,hint),
-          el('div',{class:'pm-tax-path'},inputs)));
-        rebase();update();
+        rows.push({isType,check,values});
+        check.onchange=()=>{
+          if (exact && check.checked) {
+            const match=matches.find(m=>m.id===exact);
+            if (match && !match.check.disabled) match.check.checked=false;
+          }
+          change();
+        };
+        inputs.forEach(input=>{input.oninput=change;});
+        const row=el('div',{class:'pm-tax-option'},el('label',{class:'check'},check,caption,hint),example,fields);
+        for (const parent of parents) {
+          const next=[...currentPath(parent.id),...names.slice(parent.length)];
+          row.append(el('button',{type:'button',class:'tax-parent',onClick:()=>{
+            for (const [i,name] of next.entries()) inputs[i].value=name;
+            check.checked=true;change();inputs[parent.length].focus();
+          }},'Использовать ветку «',parent.path,'»'));
+        }
+        form.append(exact ? el('details',{class:'tax-path-edit'},el('summary',{},review.paths.length===1?'Изменить предложенный путь':'Изменить путь · '+names.join(' / ')),row) : row);
+        change();
       }
-      if (result.part_type.trim()) option(true,[data.types.find(t=>t.id===result.type_anchor?.id)?.name||result.part_type]);
-      result.category_paths.forEach((path,i)=>option(false,path,result.anchors?.[i]));
+      if (result.part_type.trim()) option(true,[data.types.find(t=>t.id===result.type_anchor?.id)?.name||result.part_type],!typeId);
+      if (review.matches.length) {
+        const list=el('fieldset',{class:'tax-matches'},el('legend',{},'Категории в рубрикаторе'),
+          el('p',{class:'help'},'Можно выбрать несколько путей. Похожие названия требуют проверки.'));
+        for (const match of review.matches) {
+          const check=el('input',{type:'checkbox',checked:match.exact,onChange:update});
+          const hint=el('span',{class:'help'});
+          matches.push({...match,check,hint});
+          list.append(el('label',{class:'check'},check,el('span',{},match.path),hint));
+        }
+        form.append(list);
+      }
+      for (const path of review.paths) {
+        const ambiguous=path.similar || path.parents.length || review.matches.some(m=>!m.exact);
+        option(false,path.names,!path.exact && !ambiguous,path.parents,path.exact);
+      }
+      if (result.partial) form.append(el('p',{class:'help'},'ИИ получил часть справочника. Совпадения проверены по всему дереву.'));
+      form.append(changes);
+      if (result.uncertainty || result.sources.length) form.append(el('details',{class:'tax-evidence'},
+        el('summary',{},result.sources.length?'Комментарий ИИ и источники · '+result.sources.length:'Комментарий ИИ'),
+        result.uncertainty?el('p',{class:'notice'},result.uncertainty):null,
+        result.sources.map(s=>el('p',{},sourceLink(s),' · ',s.findings))));
       function showChanges() {
         changes.replaceChildren();
         for (const change of result.changes||[]) {
@@ -282,18 +424,16 @@ async function taxonomyPartBlock(part, actions) {
             JSON.stringify(currentPath(parent?.id))!==JSON.stringify(parent?.names||[])) continue;
           const next=[...(parent?.names||[]),name].join(' / ');
           const button=el('button',{type:'button',onClick:()=>{
-            if (!confirm('Изменить общую ветку для всех запчастей?\n'+existing.path+' → '+next+'\nВсе привязки сохранятся.')) return;
+            if (!confirm('Изменить общую ветку для всех запчастей? Отметки предложения обновятся.\n'+existing.path+' → '+next+'\nВсе привязки сохранятся.')) return;
             catalogSubmit(button,async()=>{
               host.inert=true;
               try {
                 await api('/api/taxonomy/categories/'+node.id,{method:'PUT',body:{name,parent_id:parent?.id||null,
                   description:existing.description,sort_order:existing.sort_order,revision:node.revision,
                   expected_path:node.names,expected_parent:parent?.names||[]}});
-                data=await api('/api/taxonomy');
-                for (const c of data.categories) paths.set(c.id,c.path);
-                rows.forEach(r=>r.rebase());
-                showChanges();refresh();
-                message.textContent='Общая ветка изменена. Проверьте выбор для этой детали.';
+                data=await api('/api/taxonomy?run_id='+run.id);
+                render(run);
+                host.querySelector('.tax-review-message').textContent='Общая ветка изменена. Проверьте выбор для этой детали.';
               } finally {host.inert=false;}
             });
           }},'Изменить общую ветку');
@@ -301,16 +441,17 @@ async function taxonomyPartBlock(part, actions) {
         }
       }
       showChanges();
-      if (!rows.length) form.append(el('p',{},'ИИ не предложил тип или рубрики. Используйте ручной выбор.'));
-      apply.disabled=!rows.some(r=>r.check.checked);
-      form.append(el('div',{class:'actions'},apply,el('button',{type:'button',onClick:close},'Отмена')));
+      if (!rows.length && !matches.length) form.append(el('p',{},'ИИ не предложил тип или рубрики. Используйте ручной выбор.'));
+      update();
+      form.append(summary,el('div',{class:'actions'},apply,el('button',{type:'button',onClick:close},'Отмена')));
       form.onsubmit=e=>{
         e.preventDefault();
         const picked=rows.filter(r=>r.check.checked);
-        if (!picked.length) return;
-        const proposal={run_id:run.id,brand_revision:part.brand_revision,
-          anchors:picked.map(r=>r.anchor()).filter(Boolean),
-          type_name:picked.find(r=>r.isType)?.values()[0],paths:picked.filter(r=>!r.isType).map(r=>r.values())};
+        const existing_ids=matches.filter(m=>m.check.checked).map(m=>m.id);
+        if (apply.disabled) return;
+        const proposal=picked.length || existing_ids.length ? {run_id:run.id,brand_revision:part.brand_revision,
+          review_token:review.token,existing_ids,
+          type_name:picked.find(r=>r.isType)?.values()[0],paths:picked.filter(r=>!r.isType).map(r=>r.values())} : undefined;
         const body={type_id:typeId,category_ids:[...selected],primary_id:primary,
           revision:saved.revision,part_revision:part.revision,proposal};
         catalogSubmit(form,async()=>{
@@ -330,14 +471,14 @@ async function taxonomyPartBlock(part, actions) {
       };
       save.hidden=true;
       quick.replaceChildren(form);
-      if (!automatic) {actions.show('taxonomy');form.scrollIntoView({block:'center'});}
-    };
+    }
     host.replaceChildren(el('div', { class: 'tax-picker' }, typeField, el('button', { type: 'button', onClick: () => create('types') }, '+ Создать тип')),
       el('h3', {}, 'Категории'), choices, recommendations,
       el('div', { class: 'tax-picker' }, el('div', { class: 'field' }, search, categorySelect),
         el('button', { type: 'button', onClick: () => create('categories') }, '+ Создать категорию')),
       quick, el('div', { class: 'actions' }, save, message));
     refresh();
+    if (runToReview) showReview(runToReview);
   }
   render();
   return block;

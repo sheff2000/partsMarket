@@ -65,6 +65,8 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT USAGE ON SCHEMA taxonomy TO partsmarket_app;
     REVOKE ALL ON ALL TABLES IN SCHEMA taxonomy FROM partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON taxonomy.categories, taxonomy.part_types, taxonomy.part_type_assignments TO partsmarket_app;
+    GRANT DELETE ON taxonomy.categories TO partsmarket_app;
+    GRANT SELECT, INSERT, UPDATE (category_id) ON taxonomy.category_redirects TO partsmarket_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON taxonomy.part_categories TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON taxonomy.type_categories TO partsmarket_app;
     REVOKE ALL ON SCHEMA evidence, content FROM partsmarket_app;

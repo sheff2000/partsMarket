@@ -1,3 +1,4 @@
+import { contextFor, dictionary, recentPaths } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -2101,5 +2102,115 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ok(await owner.request(base,'PUT',{...edit,revision:'2',callout:'02B'}));
     assert.deepEqual((await preview(p)).card.media[0].regions,[]);
     status(await owner.request(base+'/crop','POST',crop),409);
+  });
+
+  async function classificationDraft(p:Json, paths:string[][], type='', anchors:Json[] = []) {
+    return (await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,status,finished_at,result)
+      SELECT p.id,b.id,b.name,n.number,'classification','ru','test',$2,'completed',clock_timestamp(),$3
+      FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+      WHERE p.id=$1 RETURNING id`,[p.id,ownerId,{part_type:type,category_paths:paths,anchors,sources:[]}])).rows[0].id;
+  }
+  const review = async (run:string) => ok(await owner.request(tax+'?run_id='+run)).review;
+  const mergeCategories = (source:Json,target:Json,confirmation?:string) =>
+    owner.request(tax+'/categories/'+source.id+'/merge','POST',{target_id:target.id,confirmation});
+
+  it('checks old drafts against all current paths and assigns several matches without creating the proposed synonym',async()=>{
+    const p=await part(), sameType=await part(), path=tax+'/parts/'+p.id;
+    const name='Облицовка бампера',leaf='Облицовки бамперов';
+    const run_id=await classificationDraft(p,[['Кузов','Бамперы и их компоненты',leaf]],name);
+    const empty=await review(run_id);
+    assert.equal(empty.matches.length,0);
+    const root=await category('Кузов'), a=await category('Бамперы и комплектующие',root.id), b=await category('Бамперы и компоненты',root.id);
+    const x=await category(leaf,a.id), y=await category(leaf,b.id), z=await category('Внешний пластик',root.id);
+    const type=ok(await owner.request(tax+'/types','POST',{name,category_ids:[]})).type;
+    ok(await classify(sameType,'0',type.id,[z.id]));
+    const body={part_revision:p.revision,revision:'0',type_id:null,primary_id:null,category_ids:[]};
+    const proposal={run_id,brand_revision:p.brand_revision,review_token:empty.token,paths:empty.paths.map((v:Json)=>v.names)};
+    status(await owner.request(path,'PUT',{...body,proposal}),409);
+    const fresh=await review(run_id);
+    assert.equal(fresh.paths[0].similar,true);
+    assert.deepEqual(new Set(fresh.matches.map((m:Json)=>m.id)),new Set([x.id,y.id,z.id]));
+    assert.ok(fresh.matches.every((m:Json)=>!m.exact));
+    const exact=await review(await classificationDraft(p,[['Кузов',a.name,leaf]]));
+    assert.deepEqual(exact.matches.map((m:Json)=>[m.id,m.exact]),[[x.id,true],[y.id,false]]);
+    const sub=await review(await classificationDraft(p,[['Кузов','Бамперы и их компоненты','Абсорберы']]));
+    assert.deepEqual(new Set(sub.paths[0].parents.map((m:Json)=>m.id)),new Set([a.id,b.id]));
+    const result=ok(await owner.request(path,'PUT',{...body,category_ids:[z.id],primary_id:z.id,
+      proposal:{...proposal,review_token:fresh.token,paths:[],existing_ids:[x.id,y.id]}}));
+    assert.deepEqual(new Set(result.category_ids),new Set([x.id,y.id,z.id]));
+    assert.equal(result.primary_id,z.id);
+    assert.equal(ok(await owner.request(tax)).categories.filter((c:Json)=>c.parent_id===root.id).length,3);
+  });
+
+  it('previews and recursively merges equal children, preserving primary links, type links, pending research and moved subtrees',async()=>{
+    const a=await category('Merge A'), b=await category('Merge B');
+    const x=await category('Common',a.id), y=await category('COMMON',b.id);
+    const left=await category('Leaf',x.id), right=await category('Leaf',y.id);
+    const moved=await category('Different',x.id), sub=await category('Keep me',moved.id);
+    const p=await part(), q=await part(), extra=await category('Other branch');
+    const t=ok(await owner.request(tax+'/types','POST',{name:'Merge Type',category_ids:[x.id,y.id,a.id]})).type;
+    const prior=ok(await classify(p,'0',t.id,[left.id,right.id,extra.id],left.id));
+    ok(await classify(q,'0',null,[x.id,sub.id],sub.id));
+    const run=await classificationDraft(p,[[a.name,x.name,left.name]],'',[{id:left.id,names:[a.name,x.name,left.name]}]);
+    const unanchored=await classificationDraft(q,[[a.name,x.name,'Future child']]);
+    const old=await review(run);
+    async function context() {
+      const dict=await dictionary(pool);
+      return contextFor(dict,'Future child',await recentPaths(pool,randomUUID(),dict));
+    }
+    assert.ok((await context()).draft_paths.some(names=>names.join('/')==='Merge A/Common/Future child'));
+    const plan=ok(await mergeCategories(a,b)).plan;
+    assert.equal(plan.parts,2);assert.equal(plan.types,1);
+    assert.equal(plan.merged.length,3);assert.equal(plan.moves.length,1);
+    assert.equal((await db.query('SELECT FROM taxonomy.categories WHERE id=$1',[a.id])).rowCount,1);
+    const result=ok(await mergeCategories(a,b,plan.token));
+    assert.equal(result.merged,3);
+    const tree=ok(await owner.request(tax));
+    assert.ok(!tree.categories.some((n:Json)=>[a.id,x.id,left.id].includes(n.id)));
+    assert.equal(tree.categories.find((n:Json)=>n.id===sub.id).path,'Merge B / COMMON / Different / Keep me');
+    const type=tree.types.find((n:Json)=>n.id===t.id);
+    assert.deepEqual(new Set(type.category_ids),new Set([b.id,y.id]));
+    assert.notEqual(type.revision,t.revision);
+    const assigned=ok(await owner.request(tax+'/parts/'+p.id));
+    assert.equal(assigned.primary_id,right.id);
+    assert.deepEqual(new Set(assigned.category_ids),new Set([right.id,extra.id]));
+    assert.notEqual(assigned.revision,prior.revision);
+    status(await classify(p,prior.revision,null,[]),409);
+    const kept=ok(await owner.request(tax+'/parts/'+q.id));
+    assert.equal(kept.primary_id,sub.id);
+    assert.deepEqual(new Set(kept.category_ids),new Set([y.id,sub.id]));
+    assert.equal(ok(await owner.request('/api/research/parts/'+p.id)).classification_draft.id,run);
+    const now=await review(run);
+    assert.notEqual(now.token,old.token);
+    assert.equal(now.paths[0].exact,right.id);
+    assert.deepEqual((await review(unanchored)).paths[0].names,[b.name,y.name,'Future child']);
+    const pending=(await context()).draft_paths;
+    assert.ok(pending.some(names=>names.join('/')==='Merge B/COMMON/Future child'));
+    assert.ok(pending.every(names=>names[0]!==a.name));
+    assert.ok(!JSON.stringify(pending).includes(q.id));
+    assert.equal((await db.query("SELECT FROM staff.audit_events WHERE event_code='taxonomy.category.merged' AND resource_id=$1",[b.id])).rowCount,1);
+    const next=await category('Merge C');
+    ok(await mergeCategories(b,next,ok(await mergeCategories(b,next)).plan.token));
+    assert.deepEqual((await review(run)).paths[0].names,[next.name,y.name,right.name]);
+  });
+
+  it('rejects inaccessible, overlapping and stale merges, leaving the source in place',async()=>{
+    const a=await category('Old branch'), b=await category('Preferred branch'), child=await category('Nested',a.id);
+    const url=tax+'/categories/'+a.id+'/merge',body={target_id:b.id};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(url,'POST',body),403);
+    status(await owner.request(url,'POST',body,{csrf:false}),403);
+    status(await mergeCategories(a,a),400);
+    status(await mergeCategories(a,child),400);
+    status(await mergeCategories(child,a),400);
+    const plan=ok(await mergeCategories(a,b)).plan;
+    await category('Added later',child.id);
+    status(await mergeCategories(a,b,plan.token),409);
+    const item=await part();
+    ok(await classify(item,'0',null,[a.id]));
+    const sameCount=ok(await mergeCategories(a,b)).plan;
+    ok(await classify(item,'1',null,[child.id]));
+    status(await mergeCategories(a,b,sameCount.token),409);
+    assert.equal((await db.query('SELECT FROM taxonomy.categories WHERE id=$1',[a.id])).rowCount,1);
   });
 });

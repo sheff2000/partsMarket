@@ -1,5 +1,8 @@
 import type pg from 'pg';
 import { z } from 'zod';
+import { categoryTree } from './tree.js';
+import { mergePlan, applyMerge } from './merge.js';
+import { reviewDraft } from './review.js';
 import { dictionary } from '../enrichment/drafts.js';
 import { lockEvidence } from '../content/routes.js';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -16,11 +19,13 @@ const category = z.strictObject({
 });
 const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional() });
 const proposedName = entry.name.refine(v=>!v.includes('\0'));
+const token = z.string().regex(/^[a-f0-9]{64}$/);
 const proposal = z.strictObject({
+  review_token:token.optional(), existing_ids:ids.optional(),
   run_id:uuid, brand_revision:revision, type_name:proposedName.optional(),
   anchors:z.array(z.object({id:uuid,names:z.array(proposedName).min(1)})).max(3).optional(),
   paths:z.array(z.array(proposedName).min(1).max(10)).max(3),
-}).refine(d=>d.type_name || d.paths.length);
+}).refine(d=>d.type_name || d.paths.length || d.existing_ids?.length);
 const assignment = z.strictObject({
   revision: z.union([z.literal('0'), revision]), part_revision: revision,
   type_id: uuid.nullable(), category_ids: ids, primary_id: uuid.nullable(), proposal:proposal.optional(),
@@ -52,19 +57,37 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     });
   }
 
-  route('get', '/api/taxonomy', 'catalog.read', async c => {
-    const categories = (await c.query(`WITH RECURSIVE tree AS (
-      SELECT c.*, c.name AS path, 0 AS depth FROM taxonomy.categories c WHERE parent_id IS NULL
-      UNION ALL
-      SELECT c.*, t.path || ' / ' || c.name, t.depth+1 FROM taxonomy.categories c JOIN tree t ON t.id=c.parent_id
-    ) SEARCH DEPTH FIRST BY sort_order, name, id SET ordering
-    SELECT id,parent_id,name,description,sort_order,path,depth,revision FROM tree ORDER BY ordering`)).rows;
+  route('get', '/api/taxonomy', 'catalog.read', async (c,req) => {
+    const runId = uuid.optional().parse(req.query.run_id);
+    if (runId) await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    const tree = await categoryTree(c);
+    const categories = tree.map(({names, name_key, ...node}) => node);
+    let review;
+    if (runId) {
+      const run = (await c.query(`SELECT result,part_id FROM enrichment.runs WHERE id=$1
+        AND block='classification' AND status='completed' AND dismissed_at IS NULL`, [runId])).rows[0];
+      if (!run) fail(409,'Предложение больше недоступно. Обновите карточку.');
+      review = await reviewDraft(c,tree,run.result,run.part_id);
+    }
     const types = (await c.query(`SELECT id,name,description,revision,
       ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids,
       ARRAY(SELECT parameter_id FROM specs.type_parameters WHERE type_id=t.id ORDER BY parameter_id) AS parameter_ids
       FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
     const parameters = (await c.query('SELECT id,name,unit FROM specs.parameters ORDER BY lower(name),id')).rows;
-    return { categories, types, parameters };
+    return { categories, types, parameters, review };
+  });
+
+  write('post', '/categories/:id/merge', async (c,req,_res,actor) => {
+    const id = uuid.parse(req.params.id).toLowerCase();
+    const {target_id,confirmation} = z.strictObject({target_id:uuid,confirmation:token.optional()}).parse(req.body);
+    const plan = await mergePlan(c,id,target_id.toLowerCase(),fail);
+    if (!confirmation) return {plan};
+    if (confirmation !== plan.token) fail(409,'Ветки или привязки изменились. Проверьте новый результат объединения.');
+    await applyMerge(c,plan);
+    await audit(c,actor,'taxonomy.category.merged','taxonomy.categories',target_id,'success',
+      {source_id:id,source:plan.source,target:plan.target,merged:JSON.stringify(plan.merged),
+        moved:JSON.stringify(plan.moves),parts:String(plan.parts),types:String(plan.types)});
+    return {merged:plan.merged.length, moved:plan.moves.length, parts:plan.parts};
   });
 
   for (const method of ['post', 'put'] as const) {
@@ -93,6 +116,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     });
 
     write(method, edit ? '/types/:id' : '/types', async (c, req, _res, actor) => {
+      await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
       const d = (edit ? partType.extend({ revision }) : partType).parse(req.body);
       const id = edit ? uuid.parse(req.params.id) : null;
       const before = id ? (await c.query(`SELECT * FROM taxonomy.part_types WHERE id=$1 FOR UPDATE`, [id])).rows[0] : null;
@@ -124,6 +148,8 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
 
   write('put', '/parts/:id', async (c, req, _res, actor) => {
     const id = uuid.parse(req.params.id), d = assignment.parse(req.body);
+    await c.query(d.proposal?.paths.length ? 'SELECT pg_advisory_xact_lock(742001,8)' :
+      'SELECT pg_advisory_xact_lock_shared(742001,8)');
     // Lock even on first save, when the classification has no row yet.
     if (d.proposal) await lockEvidence(fail,c,id,{part_revision:d.part_revision,brand_revision:d.proposal.brand_revision});
     else await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE', [id]);
@@ -133,12 +159,18 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     check(before.revision, d.revision);
     if (d.proposal) {
       const {run_id,type_name,paths}=d.proposal;
-      const run=await c.query(`SELECT r.id FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id
+      const run=await c.query(`SELECT r.id,r.result FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id
         JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
         WHERE r.id=$1 AND r.part_id=$2 AND r.block='classification' AND r.status='completed'
           AND r.dismissed_at IS NULL AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)
           AND catalog.strict_key(r.number)=n.strict_key FOR SHARE OF r`,[run_id,id]);
       if (!run.rowCount) fail(409,'Предложение недоступно или относится к другому артикулу.');
+      if (d.proposal.review_token) {
+        const latest = await reviewDraft(c,await categoryTree(c),run.rows[0].result,id);
+        if (latest.token !== d.proposal.review_token) fail(409,'Изменились подходящие категории. Обновите карточку и проверьте пути.');
+      }
+      for (const existing of d.proposal.existing_ids ?? [])
+        if (!d.category_ids.includes(existing)) d.category_ids.push(existing);
       if (type_name) {
         const created=(await c.query(`INSERT INTO taxonomy.part_types(name,created_by)
           VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *`,[type_name,actor.id])).rows[0];
@@ -148,7 +180,6 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
         if (!match) fail(409,'Тип изменился. Проверьте предложение заново.');
         d.type_id=match.id;
       }
-      if (paths.length) await c.query('SELECT pg_advisory_xact_lock(742001,8)');
       if (d.proposal.anchors?.length) {
         const {nodes}=await dictionary(c);
         for (const anchor of d.proposal.anchors)
