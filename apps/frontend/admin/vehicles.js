@@ -60,15 +60,45 @@ function carFields(rows,initial={}) {
 
 async function vehicleDirectory() {
   const manage=has('catalog.manage');
-  let {vehicles}=await api(carPath),page=0;
+  const params=catalogLocation().params;
+  let {vehicles}=await api(carPath),filtered=vehicles,page=Number(params.get('page'))-1;
   const status=el('p',{class:'help',role:'status'}),results=el('div',{class:'fit-tables vehicle-list'});
-  const query=el('input',{type:'search','aria-label':'Поиск автомобиля',placeholder:'Марка, модель, год или другое написание',onInput:()=>{page=0;render();}});
+  const filters=[
+    ['make','Марка','Все марки'],['model','Модель','Все модели'],['model_year','Модельный год','Все годы']
+  ].map(([key,label,all],i)=>{
+    const field=catalogSelect(label,'vehicle-'+key,[]),select=field.querySelector('select');
+    select.onchange=()=>{page=0;applyFilters(i+1);};
+    return {key,all,field,select};
+  });
+  const search=inputField('Поиск автомобиля','q',params.get('q'),{type:'search',placeholder:'Название, год или другое написание',
+    onInput:()=>{page=0;render();}});
+  const query=search.querySelector('input');
+  const reset=carButton('Сбросить',()=>{query.value='';page=0;applyFilters();});
   const host=el('section',{class:'panel vehicle-directory'},
-    el('div',{class:'actions'},el('h2',{},'Автомобили'),query,manage?carButton('Добавить автомобиль',add,'primary'):null),
+    el('div',{class:'toolbar'},el('h2',{},'Автомобили'),manage?carButton('Добавить автомобиль',add,'primary'):null),
+    el('div',{class:'fields vehicle-filters'},filters.map(f=>f.field),search,reset),
     status,results);
-  const success=async message=>{
-    vehicles=(await api(carPath)).vehicles;
+  // Only rebuild downstream choices on change. Text search narrows the resulting rows.
+  function applyFilters(start=0,values={}) {
+    filtered=vehicles;
+    filters.forEach(({key,all,select},i)=>{
+      if(i>=start) {
+        const options=[...new Set(filtered.map(v=>String(v[key])))];
+        options.sort((a,b)=>key==='model_year'?Number(b)-Number(a):a.localeCompare(b,'ru',{numeric:true}));
+        select.replaceChildren(el('option',{value:''},all),...options.map(value=>
+          el('option',{value,selected:value===String(values[key])},value)));
+        select.disabled=!options.length;
+      }
+      const value=select.value;
+      if(value) filtered=filtered.filter(v=>String(v[key])===value);
+    });
     render();
+  }
+  const selected=()=>Object.fromEntries(filters.map(({key,select})=>[key,select.value]));
+  const success=async (message,saved)=>{
+    vehicles=(await api(carPath)).vehicles;
+    if(saved) {query.value='';page=0;}
+    applyFilters(0,saved||selected());
     status.textContent=message+' '+status.textContent;
   };
   function add() {
@@ -76,8 +106,8 @@ async function vehicleDirectory() {
       el('p',{class:'help'},'Для каждого модельного года создаётся одна запись. Уже известный автомобиль будет использован повторно.')],
       el('button',{type:'submit',class:'primary'},'Сохранить'),async(d,_,dialog)=>{
         const saved=await api(carPath,{method:'POST',body:{...d,model_year:Number(d.model_year)}});
-        dialog.close();query.value=vehicleLabel(saved);page=0;
-        await success('В рубрикаторе есть '+vehicleLabel(saved)+'.');
+        dialog.close();
+        await success('В рубрикаторе есть '+vehicleLabel(saved)+'.',saved);
       });
   }
   function aliases(v) {
@@ -94,7 +124,16 @@ async function vehicleDirectory() {
   }
   function render() {
     const key=s=>s.toLowerCase().normalize('NFKC').replace(/[\s‐‑–—-]/g,'');
-    const found=vehicles.filter(v=>[vehicleLabel(v),...v.make_aliases,...v.model_aliases].some(s=>key(s).includes(key(query.value))));
+    const term=key(query.value);
+    const found=term?filtered.filter(v=>[vehicleLabel(v),...v.make_aliases,...v.model_aliases].some(s=>key(s).includes(term))):filtered;
+    if(!Number.isInteger(page)||page<0||page*50>=found.length) page=0;
+    if(host.isConnected) {
+      const next=new URLSearchParams();
+      for(const [name,value] of Object.entries(selected())) if(value) next.set(name,value);
+      if(query.value) next.set('q',query.value);
+      if(page) next.set('page',String(page+1));
+      history.replaceState(null,'',catalogPath('vehicles','',next));
+    }
     const {table,add}=carTable([['Год','fit-year'],['Марка и модель'],['Запчасти'],['Описание RU / UA'],['Действия']]);
     for(const v of found.slice(page*50,page*50+50)) {
       const names=[...v.make_aliases,...v.model_aliases];
@@ -110,11 +149,11 @@ async function vehicleDirectory() {
     status.textContent='Найдено · '+found.length+' из '+vehicles.length;
     const prev=carButton('Назад',()=>{page--;render();}),next=carButton('Далее',()=>{page++;render();});
     prev.disabled=!page;next.disabled=(page+1)*50>=found.length;
-    results.replaceChildren(found.length?table:el('p',{class:'help'},vehicles.length?'Проверьте написание или очистите поиск.':
+    results.replaceChildren(found.length?table:el('p',{class:'help'},vehicles.length?'Нет совпадений. Измените фильтры или очистите поиск.':
       'Здесь появятся автомобили, добавленные вручную или при подтверждении связей с запчастями.'));
     if(found.length>50) results.append(el('div',{class:'actions'},prev,'Страница '+(page+1),next));
   }
-  render();
+  applyFilters(0,Object.fromEntries(params));
   return host;
 }
 
