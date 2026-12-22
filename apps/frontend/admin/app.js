@@ -15,7 +15,7 @@ const routes = [
   ['groups', 'Группы и доступ', 'staff.groups.manage', 'Состав групп и разрешения системы.'],
   ['suppliers', 'Поставщики и прайсы', 'suppliers.read', 'Источники поставщиков, загрузки и черновой ассортимент.'],
   ['catalog', 'Каталог запчастей', 'catalog.read', 'Бренды, запчасти, основные артикулы и варианты записи.'],
-  ['configuration', 'Конфигурация', 'configuration.manage', 'Настройки магазина и пересчёт цен в гривны.'],
+  ['configuration', 'Конфигурация', ['configuration.manage','storefront.read','storefront.manage'], 'Настройки магазина и публичной витрины.'],
   ['sessions', 'Сессии и ссылки', 'staff.sessions.manage', 'Активность, отзыв доступа и одноразовые ссылки.'],
   ['audit', 'Журнал действий', 'staff.audit.read', 'История входов и административных изменений.'],
 ];
@@ -30,7 +30,9 @@ const permissionLabels = {
   'suppliers.import': 'Загрузка и сохранение позиций прайсов',
   'catalog.read': 'Просмотр каталога запчастей',
   'catalog.manage': 'Создание и редактирование каталога запчастей',
-  'configuration.manage': 'Управление конфигурацией',
+  'configuration.manage': 'Управление курсом и лимитом поиска с ИИ',
+  'storefront.read': 'Просмотр настроек фронта',
+  'storefront.manage': 'Просмотр и изменение настроек фронта',
 };
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -47,6 +49,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 const has = (permission) => identity?.permissions?.includes(permission);
+const canOpen = ([,,permission]) => !permission || (Array.isArray(permission) ? permission.some(has) : has(permission));
 const superAdmin = () => Boolean(identity?.superAdmin);
 const date = (value) => value ? new Date(value).toLocaleString('ru-RU') : '—';
 const shortId = (value) => value ? String(value).slice(0, 8) : '—';
@@ -109,7 +112,7 @@ function shell() {
       try { await api('/api/auth/logout', { method: 'POST', body: {} }); identity = null; location.hash = ''; await loadCsrf(); renderLogin(); }
       catch (error) { notice(errorText(error), 'error'); }
     } }, 'Выйти'))),
-    el('div', { class: 'layout' }, el('nav', { 'aria-label': 'Разделы админ-панели' }, routes.filter((route) => !route[2] || has(route[2])).map(([key, title]) =>
+    el('div', { class: 'layout' }, el('nav', { 'aria-label': 'Разделы админ-панели' }, routes.filter(canOpen).map(([key, title]) =>
       el('a', { href: `#${key}`, class: currentPage === key ? 'active' : '' }, title)), currentPage === 'suppliers' ? el('div', { id: 'supplier-sidebar', class: 'supplier-sidebar' }) : null),
     el('main', { id: 'main' }, el('div', { id: 'notice', class: 'notice', role: 'status', tabIndex: -1 }), el('div', { id: 'content' }))));
 }
@@ -148,7 +151,7 @@ async function renderPage(successMessage = '') {
   const version = ++pageVersion;
   shell();
   const content = document.getElementById('content');
-  if (!route || (route[2] && !has(route[2]))) {
+  if (!route || !canOpen(route)) {
     content.append(heading('Раздел недоступен', 'У вашей учётной записи нет разрешения для этого раздела.')); return;
   }
   if ((currentPage !== 'suppliers' || !supplierLocation().supplierId) && (currentPage !== 'catalog' || !catalogLocation().id)) content.append(heading(route[1], route[3]));
@@ -163,7 +166,7 @@ function homePage() {
   return el('div', {}, section('Добро пожаловать', el('div', {}, el('p', {}, `Вы вошли как ${personLabel(identity.user)}.`),
     el('p', { class: 'muted' }, 'Права проверяются сервером на каждом запросе. Назначения групп применяются к действующей сессии.'),
     superAdmin() ? badge('Суперадминистратор', true) : badge('Сотрудник'))),
-  el('div', { class: 'cards' }, routes.filter((route) => route[0] !== 'home' && has(route[2])).map(([key, title, , text]) =>
+  el('div', { class: 'cards' }, routes.filter((route) => route[0] !== 'home' && canOpen(route)).map(([key, title, , text]) =>
     el('a', { class: 'card', href: `#${key}` }, el('strong', {}, title), el('span', { class: 'muted' }, text)))),
   section('Ваши разрешения', el('ul', {}, (identity.permissions || []).map((permission) => el('li', {}, permissionLabels[permission] || permission)))),
   el('footer', {}, 'Последняя активность означает время запроса. Это не достоверный статус присутствия онлайн.'));

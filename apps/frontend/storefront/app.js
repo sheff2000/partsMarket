@@ -81,6 +81,11 @@ function product(p) {
 }
 function results(d) {
   const {cars,categories,brands,types,specs,items,page,pages,total}=d;
+  if(get('page') && Number(get('page'))!==page) {
+    if(page===1) params.delete('page');
+    else params.set('page',String(page));
+    history.replaceState(null,'',href({}));
+  }
   const current=cars.find(c=>c.id===get('car'));
   const active=categories.find(c=>c.id===get('cat'));
   const trail=[];

@@ -1,3 +1,4 @@
+import { storefrontSettings } from '../configuration/storefront.js';
 import { retailOffers } from '../suppliers/preview-price.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -117,12 +118,14 @@ export async function catalog(c:pg.PoolClient,q:Query) {
   const filtered=matched.filter(p=>(!q.cat || p.paths.some(a=>a.ids.includes(q.cat))) &&
     (!q.brand || p.brand===q.brand) && (!q.type || p.type===q.type) &&
     (!q.spec || p.specifications.some(s=>specKey(s)===q.spec)));
-  const size=4;
-  const page=filtered.slice((q.page-1)*size,q.page*size);
+  const {page_size:size}=await storefrontSettings(c);
+  const pages=Math.ceil(filtered.length/size);
+  const current=Math.min(q.page,Math.max(1,pages));
+  const page=filtered.slice((current-1)*size,current*size);
   const offers=await retailOffers(c,page.map(p=>p.id));
   return {cars,categories:[...categories.values()],brands:[...new Set(matched.map(p=>p.brand))],
     types:[...new Set(matched.map(p=>p.type).filter(Boolean))],specs:[...specs],
-    total:filtered.length,page:q.page,pages:Math.ceil(filtered.length/size),
+    total:filtered.length,page:current,pages,page_size:size,
     items:page.map(p=>({
       offer:offers.get(p.id),
       id:p.id,brand:p.brand,number:p.number,name:p.copy.name,ruBlocks:p.ruBlocks,

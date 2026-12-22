@@ -2173,6 +2173,50 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     } finally { c.release(); }
   });
 
+  it('applies storefront settings across sessions and restricts writes independently of exchange rates',async()=>{
+    const path='/api/configuration/storefront';
+    const denied=await employee(['admin.access']);
+    const viewer=await employee(['admin.access','storefront.read']);
+    const editor=await employee(['admin.access','storefront.manage']);
+    status(await denied.browser.request(path),403);
+    status(await editor.browser.request('/api/configuration/usd-rate'),403);
+    const initial=ok(await viewer.browser.request(path));
+    assert.equal(initial.defaults.page_size,24);
+    const body={revision:initial.revision,page_size:1};
+    status(await viewer.browser.request(path,'PUT',body),403);
+    status(await editor.browser.request(path,'PUT',body,{csrf:false}),403);
+    for(const page_size of [0,-1,101,2.5,'5'])
+      status(await editor.browser.request(path,'PUT',{...body,page_size}),400);
+    const honda=await brand('HONDA');
+    for(const number of ['04711TRTA90ZZ','04711TG7A50ZZ']){
+      const p=await part(honda.id,number);
+      const source=await confirmed(p);
+      ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...translation(p,[source]),finish:true}));
+    }
+    const list=async(page:number)=>{
+      const c=await pool.connect();
+      try {
+        await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        return (await storefront(c,storeQuery.parse({page,brand:'HONDA'})))!;
+      } finally { await c.query('ROLLBACK'); c.release(); }
+    };
+    assert.equal((await list(1)).items?.length,2);
+    const updated=ok(await editor.browser.request(path,'PUT',body));
+    status(await owner.request(path,'PUT',body),409);
+    assert.equal(ok(await viewer.browser.request(path)).page_size,1);
+    const first=await list(1),second=await list(2);
+    assert.equal(first.pages,2);
+    assert.equal(first.items?.length,1);
+    assert.notEqual(first.items?.[0]?.id,second.items?.[0]?.id);
+    assert.doesNotMatch(JSON.stringify(first),/updated_by|author|revision|defaults/);
+    ok(await owner.request(path,'PUT',{revision:updated.revision,page_size:null}));
+    const reset=await list(2);
+    assert.equal(reset.page_size,24);
+    assert.equal(reset.page,1);
+    assert.equal(reset.items?.length,2);
+    assert.equal((await db.query("SELECT count(*) FROM staff.audit_events WHERE event_code='configuration.storefront.updated'")).rows[0].count,'2');
+  });
+
   it('keeps a stable gallery order independent of evidence and falls back to an eligible image',async()=>{
     const p=await part(),base='/api/media/parts/'+p.id,ids:string[]=[];
     for(const color of ['blue','yellow','green']){

@@ -1,6 +1,20 @@
 'use strict';
 
 async function configurationPage() {
+  const general=has('configuration.manage');
+  const front=has('storefront.read')||has('storefront.manage');
+  const selected=front && (!general || location.hash==='#configuration/storefront');
+  const tab=(href,title,active)=>el('a',{href,...(active?{class:'active','aria-current':'page'}:{})},title);
+  const tabs=el('nav',{class:'catalog-tabs','aria-label':'Настройки магазина'},
+    general && tab('#configuration','Общие',!selected),
+    front && tab('#configuration/storefront','Настройка фронта',selected));
+  const panel=el('div');
+  try { panel.append(await (selected?storefrontSettingsPanel():generalConfiguration())); }
+  catch(e) { panel.append(el('p',{class:'notice error',role:'alert'},errorText(e))); }
+  return el('div',{},tabs,panel);
+}
+
+async function generalConfiguration() {
   const path='/api/configuration/usd-rate';
   let current=await api(path);
   const format=rate=>rate.replace('.',',');
