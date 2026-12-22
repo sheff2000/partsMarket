@@ -58,5 +58,16 @@ async function configurationPage() {
   form.onsubmit=e=>{e.preventDefault();update(false);};
   reload.onclick=()=>update(true);
   display(current);
-  return section('Актуальный курс',el('div',{class:'rate-settings'},amount,meta,form));
+  const limit=el('div');
+  try {
+    const config=await api(researchLimitPath);
+    limit.append(el('form',{onSubmit:event=>{
+      event.preventDefault();
+      saveResearchLimit(event.currentTarget,config);
+    }},researchLimitFields(config,true),el('button',{type:'submit',class:'primary catalog-write'},'Сохранить лимит')));
+  } catch(e) {
+    limit.append(el('p',{class:'notice error'},errorText(e)));
+  }
+  return el('div',{},section('Актуальный курс',el('div',{class:'rate-settings'},amount,meta,form)),
+    section('Поиск с ИИ',limit));
 }

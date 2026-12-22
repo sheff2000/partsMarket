@@ -10,9 +10,9 @@ import { drainResearch, secret, type ResearchOptions } from './queue.js';
 export type { ResearchOptions } from './queue.js';
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const modelId = z.string().refine(v => Boolean(providerOf(v)));
+const limitChange = z.strictObject({ revision, daily_limit: z.int().positive() });
 const settings = z.strictObject({
-  revision, model: modelId,
-  enabled: z.boolean(), daily_limit: z.int().min(1).max(1000),
+  ...limitChange.shape, model: modelId, enabled: z.boolean(),
   key: z.string().trim().regex(/^sk-[a-zA-Z0-9_-]{12,500}$/).optional(),
 });
 const item = z.strictObject({ id: z.uuid(), part_revision: revision, brand_revision: revision });
@@ -33,13 +33,28 @@ const authorize = (permissions: string[]) => permissions.includes('catalog.read'
 export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: pg.Pool, options: ResearchOptions) {
 
   const base = '/api/research';
+  // Administrators can change the quota without access to credentials or provider settings.
+  const limitPath = '/api/configuration/research-limit';
+  route('get', limitPath, 'configuration.manage', async c => {
+    const row = (await c.query('SELECT daily_limit,revision FROM enrichment.settings')).rows[0];
+    return { daily_limit:Number(row.daily_limit), revision:row.revision, used:(await c.query(today)).rows[0].used };
+  });
+  route('put', limitPath, 'configuration.manage', async (c,req,_res,actor) => {
+    const d = limitChange.parse(req.body);
+    const row = (await c.query('SELECT daily_limit,revision FROM enrichment.settings FOR UPDATE')).rows[0];
+    if (row.revision !== d.revision) fail(409,'Настройки ИИ изменились. Обновите страницу.');
+    await c.query('UPDATE enrichment.settings SET daily_limit=$1,revision=revision+1',[d.daily_limit]);
+    await audit(c,actor,'enrichment.limit.updated','enrichment.settings','default','success',
+      { before:String(row.daily_limit), after:String(d.daily_limit) });
+    return { ok:true };
+  });
   route('get', base + '/settings', 'catalog.read', async (c,_req,_res,actor) => {
     const row = (await c.query('SELECT * FROM enrichment.settings')).rows[0];
     const providers = {
       openai: { configured: Boolean(await options.credentials.read()), editable: Boolean(options.credentials.save) },
       anthropic: { configured: Boolean(await options.anthropic?.read()), editable: Boolean(options.anthropic?.save) },
     };
-    return { models,providers,model: row.model, daily_limit: row.daily_limit, enabled: row.enabled, revision: row.revision,
+    return { models,providers,model: row.model, daily_limit: Number(row.daily_limit), enabled: row.enabled, revision: row.revision,
       configured: Boolean(providers[providerOf(row.model) ?? 'openai'].configured),
       used: (await c.query(today)).rows[0].used, admin: actor.superAdmin && authorize(actor.permissions) };
   });
@@ -76,7 +91,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const {config,model}=await order(c,z.strictObject(selection).parse(req.body));
     const car=(await c.query('SELECT * FROM vehicles.directory WHERE id=$1',[id])).rows[0];
     if(!car) fail(404,'Автомобиль не найден.');
-    if((await c.query(today)).rows[0].used>=config.daily_limit) fail(429,'Дневной лимит исчерпан.');
+    if((await c.query(today)).rows[0].used>=Number(config.daily_limit)) fail(429,'Дневной лимит исчерпан.');
     const run=(await c.query(`INSERT INTO enrichment.runs(car_id,brand,number,block,language,model,started_by,prompt_version)
       VALUES($1,$2,$3,'vehicle_copy','ru',$4,$5,6) ON CONFLICT DO NOTHING RETURNING id`,
       [id,car.make,car.model,model,actor.id])).rows[0];
@@ -117,7 +132,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const ids: string[] = [];
     const blocks=single ? [single.block] : ('blocks' in d && d.blocks ? d.blocks : [d.block!]);
     const skipped: { id:string; block:string; reason:string }[] = [];
-    const remaining = config.daily_limit - (await c.query(today)).rows[0].used;
+    const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {
       const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number
         FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id

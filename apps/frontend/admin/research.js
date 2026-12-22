@@ -96,8 +96,25 @@ async function researchOrder({title,detail,batchSize,translation=false,localizat
   });
 }
 
+const researchLimitPath='/api/configuration/research-limit';
+function researchLimitFields(config,editable) {
+  const field=inputField('Лимит запусков на день','daily_limit',config.daily_limit,
+    {type:'number',min:1,step:1,required:true,disabled:!editable});
+  const input=field.querySelector('input');
+  input.oninput=()=>input.setCustomValidity(input.value && !Number.isSafeInteger(input.valueAsNumber)
+    ?'Введите целое число, которое браузер может сохранить без округления.':'');
+  return el('div',{class:'fields'},field,el('div',{},el('strong',{},'Сегодня · ',config.used,' из ',config.daily_limit),
+    el('p',{class:'help'},'Общий лимит платных запусков по киевскому времени. Изменение действует сразу. Уже запущенные задания продолжат работу.')));
+}
+function saveResearchLimit(form,config) {
+  return catalogSubmit(form,async hash=>{
+    await api(researchLimitPath,{method:'PUT',body:{daily_limit:form.elements.daily_limit.valueAsNumber,revision:config.revision}});
+    if (location.hash===hash) await renderPage('Дневной лимит ИИ сохранён.');
+  });
+}
 async function researchSettings() {
   const config=await api('/api/research/settings');
+  const canLimit=config.admin||has('configuration.manage');
   const credentials=el('div');
   let lastProvider;
   const picker=researchPicker(config,true,key=>{
@@ -112,6 +129,10 @@ async function researchSettings() {
   });
   const form=el('form',{class:'research-settings',onSubmit:event=>{
     event.preventDefault();
+    if(!config.admin) {
+      if(canLimit) saveResearchLimit(form,config);
+      return;
+    }
     catalogSubmit(form,async hash=>{
       const values=formValues(form);
       await api('/api/research/settings',{method:'PUT',body:{enabled:!!values.enabled,model:values.model,
@@ -119,11 +140,10 @@ async function researchSettings() {
       if (location.hash===hash) await renderPage('Настройки сохранены. Платный запрос не выполнялся.');
     });
   }},picker,credentials,
-    el('div',{class:'fields'},inputField('Лимит запусков на день','daily_limit',config.daily_limit,{type:'number',min:1,max:1000,required:true,disabled:!config.admin}),
-      el('div',{},el('strong',{},'Сегодня · ',config.used,' из ',config.daily_limit),el('p',{class:'help'},'Часовой пояс Киева. Каждый перевод и каждый поиск учитываются отдельно.'))),
+    researchLimitFields(config,canLimit),
     el('label',{class:'check'},el('input',{type:'checkbox',name:'enabled',checked:config.enabled,disabled:!config.admin}),'Включить поиск и перевод'),
     el('p',{class:'help'},'Для поиска отправляются бренд и номер. Для характеристик также передаются названия полей, единицы и варианты написания из каталога. Для перевода — сохранённые русские тексты. До 8 обращений к веб-поиску на запуск. Перед каждым запуском можно выбрать другого провайдера и модель. Изменение настроек по умолчанию не меняет задания в очереди.'),
-    config.admin ? el('button',{type:'submit',class:'primary catalog-write'},'Сохранить настройки') : null);
+    canLimit ? el('button',{type:'submit',class:'primary catalog-write'},config.admin?'Сохранить настройки':'Сохранить лимит') : null);
   return section('Настройки ИИ',form);
 }
 

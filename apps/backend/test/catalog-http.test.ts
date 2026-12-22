@@ -844,6 +844,38 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(ok(await owner.request(path)).values.find((v:Json)=>v.parameter_id===primer.id).stale,true);
   });
 
+  it('allows administrators to set a positive daily limit above 1000 without granting provider access',async()=>{
+    const path='/api/configuration/research-limit', settings='/api/research/settings';
+    const staff=await employee(['admin.access']);
+    const initial=ok(await owner.request(path));
+    const body={revision:initial.revision,daily_limit:5000};
+    const provider={...body,model:'gpt-5.4-mini',enabled:false};
+    status(await staff.browser.request(path),403);
+    status(await staff.browser.request(path,'PUT',body),403);
+    await db.query("INSERT INTO staff.user_groups(user_id,group_id) SELECT $1,id FROM staff.groups WHERE code='administrators'",[staff.userId]);
+    assert.deepEqual(ok(await staff.browser.request(path)),initial);
+    status(await staff.browser.request(settings,'PUT',provider),403);
+    status(await staff.browser.request(path,'PUT',provider),400);
+    status(await staff.browser.request(path,'PUT',body,{csrf:false}),403);
+    for(const daily_limit of [0,-1,2.5,Number.MAX_SAFE_INTEGER+1]) {
+      status(await owner.request(settings,'PUT',{...provider,daily_limit}),400);
+      status(await staff.browser.request(path,'PUT',{...body,daily_limit}),400);
+    }
+    ok(await staff.browser.request(path,'PUT',body));
+    status(await owner.request(settings,'PUT',provider),409);
+    status(await owner.request(path,'PUT',body),409);
+    const saved=ok(await owner.request(settings));
+    assert.equal(saved.daily_limit,5000);
+    assert.equal(saved.used,initial.used);
+    assert.equal(saved.enabled,false);
+    const log=await db.query("SELECT details FROM staff.audit_events WHERE event_code='enrichment.limit.updated' AND actor_user_id=$1",[staff.userId]);
+    assert.deepEqual(log.rows[0].details,{before:String(initial.daily_limit),after:'5000'});
+    ok(await owner.request(settings,'PUT',{...provider,revision:saved.revision,daily_limit:3000000000}));
+    const changed=ok(await staff.browser.request(path));
+    assert.equal(changed.daily_limit,3000000000);
+    ok(await owner.request(path,'PUT',{revision:changed.revision,daily_limit:initial.daily_limit}));
+  });
+
   it('runs web research per block without changing identity, redacts secrets and enforces quotas', async () => {
     const p = await part(), path = '/api/research/parts/' + p.id, adminPath = '/api/research/settings';
     const operator = (await employee(['admin.access','catalog.read','catalog.manage'])).browser;
