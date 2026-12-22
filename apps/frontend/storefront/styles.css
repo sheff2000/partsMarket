@@ -108,3 +108,9 @@ summary{font-size:18px;font-weight:700;padding:10px 0}
   .pages a{min-width:36px;padding-inline:4px}
   .pages small{font-size:12px}
 }
+.vehicle-links{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px}
+.vehicle-links b{margin-right:6px}
+.vehicle-links a{display:inline-flex;align-items:center;min-height:44px;padding:8px 14px;text-decoration:none;border:1px solid #bacace;border-radius:7px;font-weight:600}
+.vehicle-links a:hover{background:#edf5f3}
+.vehicle-links a[aria-current]{background:var(--green);border-color:var(--green);color:white}
+@media(max-width:560px){.vehicle-links{gap:6px}.vehicle-links b{flex-basis:100%}.vehicle-links a{padding:8px;font-size:15px}}

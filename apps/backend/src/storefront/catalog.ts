@@ -1,3 +1,4 @@
+import { vehicleDirectory, vehicleMatches } from './vehicles.js';
 import { storefrontSettings } from '../configuration/storefront.js';
 import { retailOffers } from '../suppliers/preview-price.js';
 import type pg from 'pg';
@@ -10,8 +11,8 @@ export const query=z.strictObject({
   lang:z.enum(['uk','ru']).default('uk'), q:z.string().trim().max(120).default(''),
   page:z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1),
   cat:z.uuid().optional(), brand:filter, type:filter, spec:z.string().max(2000).optional(),
-  car:z.uuid().optional(), part:z.uuid().optional(),
-});
+  make:z.uuid().optional(),model:z.uuid().optional(),car:z.uuid().optional(),part:z.uuid().optional(),
+}).refine(q=>[q.make,q.model,q.car].filter(Boolean).length<=1);
 type Query=z.infer<typeof query>;
 type Row=pg.QueryResultRow;
 const fields=(rows:Row[])=>rows.map(({name,value,unit,state})=>({name,value,unit,state}));
@@ -56,10 +57,11 @@ export async function image(c:pg.PoolClient,id:string,item:string,thumb:boolean)
 }
 
 // The list never loads full previews, supplier records, editorial notes or image bytes.
-const selection=`WITH RECURSIVE names AS (
+const selection=`WITH RECURSIVE names AS MATERIALIZED (
     SELECT t.part_id,max(t.name) FILTER (WHERE t.language='uk') uk,max(t.name) FILTER (WHERE t.language='ru') ru
-    FROM content.part_texts t JOIN enrichment.progress s ON s.part_id=t.part_id
-    WHERE t.reviewed_by IS NOT NULL AND s.text_states->>t.language='ready'
+    FROM content.part_texts t
+    JOIN LATERAL (SELECT text_states FROM enrichment.progress WHERE part_id=t.part_id LIMIT 1) s ON true
+    WHERE ($3::uuid[] IS NULL OR t.part_id=ANY($3)) AND t.reviewed_by IS NOT NULL AND s.text_states->>t.language='ready'
       AND EXISTS(SELECT FROM content.text_sources x WHERE x.part_id=t.part_id AND x.language=t.language)
     GROUP BY t.part_id
   ), numbers AS (
@@ -72,20 +74,28 @@ const selection=`WITH RECURSIVE names AS (
     FROM taxonomy.part_types t LEFT JOIN content.card_translations tr ON $2='uk'
       AND tr.part_id IS NULL AND tr.context='Тип детали' AND tr.source=t.name
   ), matched AS MATERIALIZED (
-    SELECT p.id,b.name brand,n.number,x.uk,x.ru,k.type,k.original,m.score,a.certainty
+    SELECT p.id,b.name brand,n.number,x.uk,x.ru,k.type,k.original,m.score
     FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
     JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     LEFT JOIN names x ON x.part_id=p.id LEFT JOIN numbers m ON m.part_id=p.id
     LEFT JOIN taxonomy.part_type_assignments t ON t.part_id=p.id LEFT JOIN kinds k ON k.id=t.type_id
-    LEFT JOIN fitment.active_links a ON a.part_id=p.id AND a.vehicle_id=$3::uuid
-    WHERE ($3 IS NULL OR a.part_id IS NOT NULL)
+    WHERE ($3 IS NULL OR p.id=ANY($3))
       AND ($1='' OR m.score IS NOT NULL OR NOT EXISTS (
         SELECT FROM unnest($4::text[]) word WHERE strpos(lower(concat_ws(' ',b.name,n.number,k.type,k.original,x.uk,x.ru)),word)=0))
   )`;
 
-async function specifications(c:pg.PoolClient,args:unknown[],lang:string) {
+type SelectionArgs=[search:string,lang:string,partIds:string[]|null,words:string[]];
+
+async function specifications(c:pg.PoolClient,args:SelectionArgs) {
   const groups=new Map<string,Row[]>();
-  const {rows}=await c.query(`${selection}, reviewed AS (
+  // Without a text search the facets need only the selected vehicle's part IDs.
+  const [search,lang,partIds]=args;
+  const source=search?selection:`WITH matched AS (
+    SELECT p.id,b.name AS brand,n.number FROM catalog.parts p
+    JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+    WHERE ($1::uuid[] IS NULL OR p.id=ANY($1))
+  )`;
+  const {rows}=await c.query<Row>(`${source}, reviewed AS (
       SELECT v.part_id,json_agg(json_build_object('name',p.name,'unit',p.unit,'state',v.state,
         'value',v.value,'identification',p.identification) ORDER BY p.name) AS fields
       FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
@@ -100,7 +110,7 @@ async function specifications(c:pg.PoolClient,args:unknown[],lang:string) {
       FROM enrichment.runs WHERE part_id=m.id AND block='specifications' AND status='completed' AND brand_id=p.brand_id
         AND catalog.strict_key(brand)=catalog.strict_key(m.brand) AND catalog.strict_key(number)=catalog.strict_key(m.number)
       ORDER BY started_at DESC,id DESC LIMIT 1
-    ) proposal ON true`,args);
+    ) proposal ON true`,search?args:[partIds]);
   for(const row of rows) {
     const conflicts=specConflicts(row.fields,row.items);
     groups.set(row.part_id,fields(row.fields.filter((s:Row)=>!s.identification &&
@@ -126,8 +136,9 @@ export async function catalog(c:pg.PoolClient,q:Query) {
     return {card:{...card,offer:offers.get(card.id)}};
   }
   const {page_size:size}=await storefrontSettings(c);
-  const args=[q.q,q.lang,q.car??null,q.q.toLowerCase().split(/\s+/)];
-  const {groups,untranslated,options}=await specifications(c,args,q.lang);
+  const matches=await vehicleMatches(c,q);
+  const args:SelectionArgs=[q.q,q.lang,matches?[...matches.keys()]:null,q.q.toLowerCase().split(/\s+/)];
+  const {groups,untranslated,options}=await specifications(c,args);
   const ids=q.spec?[...groups].filter(([,rows])=>rows.some(s=>specKey(s)===q.spec)).map(([id])=>id):null;
   const {rows:[data]}=await c.query(`${selection}, paths AS (
       SELECT pc.part_id,pc.category_id FROM taxonomy.part_categories pc JOIN matched m ON m.id=pc.part_id
@@ -162,9 +173,7 @@ export async function catalog(c:pg.PoolClient,q:Query) {
     FROM media.gallery_items WHERE part_id=ANY($1::uuid[]) AND NOT stale AND file_digest IS NOT NULL AND ${eligibleMedia}
     ORDER BY part_id,is_main DESC,display_index`,[partIds]);
   const images=new Map(media.rows.map(r=>[r.part_id,{image_url:'/api/images/'+r.part_id+'/'+r.id,reference:r.reference}]));
-  const cars=(await c.query(`SELECT d.id,d.make,d.model,d.model_year AS year FROM vehicles.directory d
-    WHERE EXISTS(SELECT FROM fitment.active_links a WHERE a.vehicle_id=d.id)
-    ORDER BY d.make,d.model,d.model_year DESC`)).rows;
+  const cars=await vehicleDirectory(c);
   return {cars,categories:data.categories??[],brands:data.brands,types:data.types,specs:[...options],
     total:data.total,page:Math.min(q.page,Math.max(1,data.pages)),pages:data.pages,page_size:size,
     items:page.map(p=>{
@@ -177,6 +186,6 @@ export async function catalog(c:pg.PoolClient,q:Query) {
       const nameLanguage=p[q.lang]?q.lang:p.uk?'uk':p.ru||p.type===p.original?'ru':q.lang;
       return {id:p.id,brand:p.brand,number:p.number,name,nameLanguage,ruBlocks,offer:offers.get(p.id),
         specs:(groups.get(p.id)??[]).filter(s=>s.value).slice(0,2),
-        image:images.get(p.id),candidate:p.score===1,certainty:p.certainty};
+        image:images.get(p.id),candidate:p.score===1,certainty:matches?.get(p.id)};
     })};
 }

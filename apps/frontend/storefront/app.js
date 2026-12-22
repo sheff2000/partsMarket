@@ -42,28 +42,53 @@ function options(list,selected,label) {
     return `<option value="${esc(key)}" ${selected===key?'selected':''}>${esc(name)}</option>`;
   }).join('');
 }
-function vehicle(cars) {
-  const current=cars.find(c=>c.id===get('car'));
+const vehicleKey=['car','model','make'].find(get);
+const vehicleHref=changes=>href({make:null,model:null,car:null,page:null,...changes});
+const distinct=rows=>[...new Map(rows)];
+function vehicle(cars,current) {
   const [make,model,year]=document.querySelectorAll('#vehicle select');
-  const unique=items=>[...new Set(items)];
-  make.innerHTML=options(unique(cars.map(c=>c.make)),current?.make,'Марка');
+  // Static assets can update before an already running API process restarts.
+  const annualOnly=cars.length>0 && !cars[0].make_id;
+  if(annualOnly) {
+    model.required=year.required=true;
+    for(const car of cars) {
+      car.make_id=car.make;
+      car.model_id=JSON.stringify([car.make,car.model]);
+    }
+  }
+  make.innerHTML=options(distinct(cars.map(c=>[c.make_id,c.make])),current?.make_id,'Марка');
   function years(selected) {
     year.disabled=!model.value;
-    year.innerHTML=options(cars.filter(c=>c.make===make.value && c.model===model.value)
-      .map(c=>[c.id,c.year]),selected,t('Модельний рік','Модельный год'));
+    year.innerHTML=options(cars.filter(c=>c.model_id===model.value)
+      .map(c=>[c.id,c.year]),selected,annualOnly?t('Модельний рік','Модельный год'):t('Усі роки','Все годы'));
   }
   function models(selected) {
     model.disabled=!make.value;
-    model.innerHTML=options(unique(cars.filter(c=>c.make===make.value).map(c=>c.model)),selected,'Модель');
-    years(current?.id);
+    model.innerHTML=options(distinct(cars.filter(c=>c.make_id===make.value).map(c=>[c.model_id,c.model])),
+      selected,annualOnly?'Модель':t('Усі моделі','Все модели'));
   }
-  models(current?.model);
-  make.onchange=()=>models();
+  models(vehicleKey==='make'?null:current?.model_id);
+  years(get('car'));
+  make.onchange=()=>{models();years();};
   model.onchange=()=>years();
   document.querySelector('#vehicle').onsubmit=e=>{
     e.preventDefault();
-    if(year.value) location.search=href({car:year.value,page:null});
+    location.search=vehicleHref(year.value?{car:year.value}:model.value?{model:model.value}:{make:make.value});
   };
+}
+function vehicleLinks(cars,current) {
+  if(!current || !current.make_id) return '';
+  const byMake=vehicleKey==='make';
+  const label=byMake?t('Моделі','Модели'):t('Модельний рік','Модельный год');
+  const entries=byMake?distinct(cars.filter(c=>c.make_id===current.make_id).map(c=>[c.model_id,c.model])):
+    cars.filter(c=>c.model_id===current.model_id).map(c=>[c.id,c.year]);
+  const link=(changes,text,active=false)=>`<a href="${vehicleHref(changes)}"${active?' aria-current="page"':''}>${esc(text)}</a>`;
+  return `<nav class="vehicle-links" aria-label="${label}">
+    ${byMake?'':link({make:current.make_id},'← '+t('Усі моделі','Все модели')+' '+current.make)}
+    <b>${label}</b>
+    ${byMake?'':link({model:current.model_id},t('Усі роки','Все годы'),vehicleKey==='model')}
+    ${entries.map(([id,text])=>link(byMake?{model:id}:{car:id},text,get('car')===id)).join('')}
+  </nav>`;
 }
 function product(p) {
   const image=p.image;
@@ -97,7 +122,8 @@ function results(d) {
     else params.set('page',String(page));
     history.replaceState(null,'',href({}));
   }
-  const current=cars.find(c=>c.id===get('car'));
+  const current=vehicleKey&&cars.find(c=>c[{make:'make_id',model:'model_id',car:'id'}[vehicleKey]]===get(vehicleKey));
+  const vehicleLabel=current?[current.make,vehicleKey!=='make'&&current.model,vehicleKey==='car'&&current.year].filter(Boolean).join(' '):'';
   const active=categories.find(c=>c.id===get('cat'));
   const trail=[];
   for(let node=active;node;node=categories.find(c=>c.id===node.parent)) trail.unshift(node);
@@ -108,22 +134,25 @@ function results(d) {
   const filter=(key,label,list)=>list.length||get(key)?`<label>${label}
     <select name="${key}">${options(get(key)&&!list.some(v=>(Array.isArray(v)?v[0]:v)===get(key))?
       [[get(key),t('Недоступне значення','Недоступное значение')],...list]:list,get(key),t('Усі','Все'))}</select></label>`:'';
-  const chips=['q','car','cat','brand','type','spec'].filter(get).map(k=>{
-    const label=({car:current&&[current.make,current.model,current.year].join(' '),cat:active?.name,
-      spec:specs.find(([id])=>id===get(k))?.[1]})[k]||(['cat','car','spec'].includes(k)?t('Фільтр','Фильтр'):get(k));
+  const chips=['q','make','model','car','cat','brand','type','spec'].filter(get).map(k=>{
+    const label=({[vehicleKey]:vehicleLabel,cat:active?.name,
+      spec:specs.find(([id])=>id===get(k))?.[1]})[k]||(['cat','make','model','car','spec'].includes(k)?t('Фільтр','Фильтр'):get(k));
     return `<a href="${href({[k]:null,page:null})}" aria-label="${t('Прибрати','Удалить')} ${esc(label)}">${esc(label)} ×</a>`;
   }).join('');
   main.innerHTML=`
     <form id="vehicle">
       <b>${icon('M3 10l2-6h14l2 6M3 10h18l1 3v5H2v-5l1-3M5 14h2m10 0h2M4 18v2m16-2v2')}${t('Підбір за авто','Подбор по авто')}</b>
-      <select aria-label="Марка" required></select><select aria-label="Модель" required></select>
-      <select aria-label="${t('Модельний рік','Модельный год')}" required></select>
+      <select aria-label="Марка" required></select><select aria-label="Модель"></select>
+      <select aria-label="${t('Модельний рік','Модельный год')}"></select>
       <button>${t('Підібрати','Подобрать')}</button>
     </form>
-    <div class="heading"><h1>${title}</h1><span>${t('Знайдено','Найдено')} · ${total}</span></div>
+    ${vehicleLinks(cars,current)}
+    <div class="heading"><h1>${current?t('Запчастини для ','Запчасти для ')+esc(vehicleLabel):title}</h1><span>${t('Знайдено','Найдено')} · ${total}</span></div>
     ${trail.length?`<div class="trail"><a href="${href({cat:null,page:null})}">Каталог</a>${trail.map(c=>` › <a href="${href({cat:c.id,page:null})}">${esc(c.name)}</a>`).join('')}</div>`:''}
     ${chips?`<div class="chips">${chips}<a href="${home}">${reset}</a></div>`:''}
-    ${current?`<p>${t('Звірте комплектацію та обмеження в картці деталі.','Сверьте комплектацию и ограничения в карточке детали.')}</p>`:''}
+    ${current?`<p class="hint">${vehicleKey==='car'?t('Звірте комплектацію та обмеження в картці деталі.','Сверьте комплектацию и ограничения в карточке детали.'):
+      t('Деталь може підходити лише для окремих років і комплектацій. Перевірте умови в картці.',
+        'Деталь может подходить только для отдельных годов и комплектаций. Проверьте условия в карточке.')}</p>`:''}
     ${uk&&items.some(p=>p.ruBlocks.length)?'<p class="hint">Частина даних каталогу доступна лише російською.</p>':''}
     <div class="layout">
       <details open id="filters"><summary>${t('Категорії та фільтри','Категории и фильтры')}</summary>
@@ -145,7 +174,7 @@ function results(d) {
     e.preventDefault();
     location.search=href({...Object.fromEntries(new FormData(e.target)),page:null});
   };
-  vehicle(cars);
+  vehicle(cars,current);
 }
 try {
   const endpoint=get('part')?'/api/catalog/parts/'+encodeURIComponent(get('part'))+'?lang='+t('uk','ru'):'/api/catalog'+location.search;

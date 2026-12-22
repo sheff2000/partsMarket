@@ -2197,6 +2197,51 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     } finally { c.release(); }
   });
 
+  it('unions active years and models without duplicates or blanket compatibility',async()=>{
+    const a=await part(),b=await part(),other=await part();
+    const root=await category('Vehicle filter'),child=await category('Filter leaf',root.id);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Filter part',category_ids:[child.id]})).type;
+    ok(await classify(a,'0',type.id,[child.id],child.id));
+    const add=async(p:Json,make:string,model:string,year:string,verdict='fits')=>{
+      const claim={...vehicleClaim,make,model,year_from:year,year_to:year,verdict,
+        generation:'',modification:'',market:'',note:'',engine:'',production_from:'',production_to:''};
+      ok(await owner.request('/api/fitment/parts/'+p.id,'PUT',{...basis(p),revision:'0',decision:verdict==='fits'?'confirmed':'pending',
+        url:'https://example.org/'+randomUUID(),whole_year:verdict==='fits',claim}));
+    };
+    await add(a,'Auto A','Pilot','2019');
+    await add(a,'Auto A','Pilot','2020');
+    await add(a,'Auto A','Second','2021');
+    await add(b,'Auto A','Second','2021');
+    await add(other,'Auto B','Pilot','2020');
+    const list=async(params:Json)=>{
+      const c=await pool.connect();
+      try {
+        await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        return (await storefront(c,storeQuery.parse(params)))!;
+      } finally { await c.query('ROLLBACK'); c.release(); }
+    };
+    const cars=(await list({})).cars!;
+    const pilot=cars.find(c=>c.make==='Auto A'&&c.year===2019)!;
+    const make=pilot.make_id,model=pilot.model_id,car=pilot.id;
+    assert.equal(cars.filter(c=>c.model_id===model).length,2);
+    assert.equal(storeQuery.safeParse({make,model}).success,false);
+    assert.equal((await list({make:randomUUID()})).total,0);
+    const all=await list({make});
+    assert.equal(all.total,2);
+    assert.deepEqual(new Set(all.items!.map(p=>p.id)),new Set([a.id,b.id]));
+    assert.ok(all.items!.every(p=>p.certainty==='check'));
+    assert.equal(all.categories.find((r:Json)=>r.id===root.id).count,1);
+    assert.equal((await list({make,cat:root.id,type:type.name,brand:a.brand_name})).total,1);
+    assert.equal((await list({model})).total,1);
+    assert.equal((await list({model,q:a.brand_name})).items![0]?.certainty,'check');
+    assert.equal((await list({car})).items![0]?.certainty,'exact');
+    await add(a,'Auto A','Pilot','2019','excluded');
+    const blocked=await list({car});
+    assert.equal(blocked.total,0);
+    assert.ok(!blocked.cars!.some(c=>c.id===car));
+    assert.equal((await list({model})).total,1);
+  });
+
   it('applies storefront settings across sessions and restricts writes independently of exchange rates',async()=>{
     const path='/api/configuration/storefront';
     const denied=await employee(['admin.access']);
