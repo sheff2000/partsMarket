@@ -2131,7 +2131,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.ok(Buffer.isBuffer(await publicImage(c,p.id,id,true)));
       const data=await read({part:p.id});
       assert.equal(data?.card?.media.length,1);
-      assert.doesNotMatch(JSON.stringify(data),/PRIVATE|price_uah|sources|revision|reviewed_by|rights_note|draft|file_digest/);
+      assert.deepEqual(data?.card?.offer,{price_uah:null,availability:'unknown'});
+      assert.deepEqual((await read())?.items?.[0]?.offer,data?.card?.offer);
+      assert.doesNotMatch(JSON.stringify(data),/PRIVATE|purchase_price|rrp|stock_semantics|sources|revision|reviewed_by|rights_note|draft|file_digest/);
       ok(await owner.request(base,'PUT',{...edit,revision:'2',rights:'denied'}));
       assert.equal(await publicImage(c,p.id,id,false),undefined);
       await save(p,{number:'changed'});

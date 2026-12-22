@@ -1,3 +1,4 @@
+import { retailOffers } from '../src/suppliers/preview-price.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -137,6 +138,34 @@ describe('persistent supplier/catalog links and filtered background jobs', { con
     const log=await db.query("SELECT details FROM staff.audit_events WHERE event_code='configuration.rate.updated' AND actor_user_id=$1",[staff.id]);
     assert.deepEqual(log.rows[0].details,{before:'48.21',after:'49.125',revision:saved.revision});
     ok(await owner.request(path,'PUT',{rate:'48.21',revision:saved.revision}));
+  });
+
+  it('keeps the public price independent of stock and exposes only availability bands',async()=>{
+    const b=await brand(),p=await part(b),first=await source(),second=await source();
+    const a=await row(first,b,'00123'),v=await row(second,b,'00123');
+    await link(a,p);await link(v,p);
+    const c=await pool.connect();
+    try {
+      const check=async(stock:number|null,availability:string)=>{
+        await db.query("UPDATE supply.draft_rows SET rrp=100,currency='UAH',stock=$2 WHERE id=$1",[a.id,stock]);
+        assert.deepEqual((await retailOffers(c,[p.id])).get(p.id),{price_uah:'100.00',availability});
+      };
+      await check(0,'unknown');
+      await db.query('UPDATE supply.draft_rows SET stock=0 WHERE id=$1',[v.id]);
+      await check(null,'unknown');
+      await check(0,'out_of_stock');
+      await check(1,'low');
+      await check(2,'low');
+      await check(3,'in_stock');
+      await db.query('UPDATE supply.draft_rows SET stock=2 WHERE id=$1',[v.id]);
+      await check(2,'low');
+      await check(10,'in_stock');
+      await db.query("UPDATE supply.sources SET stock_semantics='upper_bound' WHERE id=$1",[first.id]);
+      await check(10,'low');
+      await db.query('UPDATE supply.draft_rows SET active=false WHERE id=$1',[v.id]);
+      await check(10,'unknown');
+      await check(0,'out_of_stock');
+    } finally { c.release(); }
   });
 
   it('shows only the lowest eligible RRP in UAH and applies the current rate on every preview',async()=>{

@@ -39,7 +39,9 @@ app.use(((err,_req,res,_next)=>{
   console.error('Storefront read failed',err.code);
   res.sendStatus(503);
 }) as express.ErrorRequestHandler);
-const server=app.listen(3012,'127.0.0.1',()=>console.log('http://127.0.0.1:3012/'));
+const port=Number(process.env.STOREFRONT_PORT??3012);
+if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid STOREFRONT_PORT');
+const server=app.listen(port,'127.0.0.1',()=>console.log('http://127.0.0.1:'+port+'/'));
 const stop=()=>server.close(()=>void pool.end());
 process.once('SIGTERM',stop);
 process.once('SIGINT',stop);

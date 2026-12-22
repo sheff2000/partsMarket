@@ -1,3 +1,4 @@
+import {offer} from './offer.js';
 // The public API has already selected the permitted assets and reviewed fields.
 export function detail(card, { t, esc, href }) {
   const { copy, brand, number, paths, media, fitment, relations } = card;
@@ -90,6 +91,7 @@ export function detail(card, { t, esc, href }) {
         <div class="pd-key">${esc(brand)} <span>Артикул ${esc(number)}</span></div>
         <h1${lang('copy')}>${copy?.name ? esc(copy.name) : key}${marker('copy')}</h1>
         ${card.type ? `<span${lang('type')}>${esc(card.type)}${marker('type')}</span>` : ''}
+        ${offer(card.offer,t)}
         ${copy?.summary ? `<p${lang('copy')}>${esc(copy.summary)}</p>` : ''}
         ${fitment.length ? `<a class="pd-jump" href="#fitment">${t('Перевірити сумісність','Проверить совместимость')} ↓</a>` : ''}
       </div>

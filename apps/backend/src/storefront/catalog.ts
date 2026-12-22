@@ -1,3 +1,4 @@
+import { retailOffers } from '../suppliers/preview-price.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import { preview } from '../preview/routes.js';
@@ -88,7 +89,8 @@ export async function catalog(c:pg.PoolClient,q:Query) {
     if(!found) return;
     const {names,score,...card}=found;
     for(const r of card.relations) if(!cards.some(p=>p.id===r.part_id)) delete r.part_id;
-    return {card};
+    const offers=await retailOffers(c,[card.id]);
+    return {card:{...card,offer:offers.get(card.id)}};
   }
   const links=(await c.query(`SELECT a.part_id,d.id,d.make,d.model,d.model_year AS year,a.certainty
     FROM fitment.active_links a JOIN vehicles.directory d ON d.id=a.vehicle_id
@@ -116,10 +118,13 @@ export async function catalog(c:pg.PoolClient,q:Query) {
     (!q.brand || p.brand===q.brand) && (!q.type || p.type===q.type) &&
     (!q.spec || p.specifications.some(s=>specKey(s)===q.spec)));
   const size=4;
+  const page=filtered.slice((q.page-1)*size,q.page*size);
+  const offers=await retailOffers(c,page.map(p=>p.id));
   return {cars,categories:[...categories.values()],brands:[...new Set(matched.map(p=>p.brand))],
     types:[...new Set(matched.map(p=>p.type).filter(Boolean))],specs:[...specs],
     total:filtered.length,page:q.page,pages:Math.ceil(filtered.length/size),
-    items:filtered.slice((q.page-1)*size,q.page*size).map(p=>({
+    items:page.map(p=>({
+      offer:offers.get(p.id),
       id:p.id,brand:p.brand,number:p.number,name:p.copy.name,ruBlocks:p.ruBlocks,
       specs:p.specifications.filter(s=>s.value).slice(0,2),
       image:p.media.find(m=>m.main)??p.media[0],candidate:p.score===1,certainty:certainty(p.id),

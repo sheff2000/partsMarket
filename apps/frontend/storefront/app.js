@@ -1,3 +1,4 @@
+import {offer} from './offer.js';
 import {detail} from './detail.js';
 
 const params=new URLSearchParams(location.search);
@@ -74,6 +75,7 @@ function product(p) {
     ${p.specs.length?`<div class="specs">${p.specs.map(s=>esc([s.name,s.value,s.unit].filter(Boolean).join(' · '))).join('<br>')}</div>`:''}
     ${p.candidate?`<strong>${t('Схожий номер · звірте артикул','Похожий номер · сверьте артикул')}</strong>`:''}
     ${p.certainty?`<strong>${p.certainty==='exact'?t('Точно підходить','Точно подходит'):check}</strong>`:''}
+    ${offer(p.offer,t)}
     <span>${t('Детальніше','Подробнее')} →</span>
   </a>`;
 }

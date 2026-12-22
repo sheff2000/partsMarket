@@ -58,7 +58,7 @@ summary{font-size:18px;font-weight:700;padding:10px 0}
 .key b{color:var(--green);letter-spacing:.05em;font-size:13px}
 .product h2{font-size:19px;line-height:1.35;letter-spacing:-.015em}
 .product strong{color:#8b4b00;font-size:14px}
-.product span{margin-top:auto;padding-top:8px;color:var(--green);font-weight:650}
+.product span{padding-top:4px;color:var(--green);font-weight:650}
 .product:hover{border-color:var(--green);text-decoration:none}
 .product:hover h2{text-decoration:underline}
 .pages{gap:8px;justify-content:center;margin:24px 0}
@@ -90,3 +90,11 @@ summary{font-size:18px;font-weight:700;padding:10px 0}
   .grid{gap:14px}
 }
 @media(max-width:560px){.grid{grid-template-columns:1fr}.visual,.visual img{height:154px}#search button svg{display:none}}
+.offer{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;color:#162533;font-variant-numeric:tabular-nums}
+.offer b{font-size:22px;letter-spacing:-.025em}
+.availability{font-size:15px;font-weight:600;color:#536575}
+.in_stock{color:#087257}
+.low{color:#884700}
+.product .offer{margin-top:auto;padding-top:6px}
+.pd .offer{margin:20px 0;padding-block:14px;border-block:var(--line)}
+.pd .offer b{font-size:28px}
