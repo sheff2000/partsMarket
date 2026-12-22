@@ -73,6 +73,29 @@ function project<T extends Card>(card:T,ukNames:string[],translate:(block:string
   return copy;
 }
 
+// Batch the same reviewed dictionary lookups for catalog facets and summaries.
+export async function localizeSpecs(c:pg.PoolClient,groups:Map<string,Row[]>) {
+  const keys=new Set<string>();
+  const translate=(id:string,specifications:Row[],values?:Map<string,string>)=>{
+    const card={brand:'',number:'',type:null,paths:[],identification:[],specifications,media:[],fitment:[],relations:[]};
+    return project(card,[],(_block,context,source,shared)=>{
+      const key=digest([shared?null:id,context,source]);
+      keys.add(key);
+      return values?values.get(key)??'':source;
+    }).specifications;
+  };
+  for(const [id,rows] of groups) translate(id,rows);
+  const saved=keys.size?(await c.query('SELECT phrase_key,value FROM content.card_translations WHERE phrase_key=ANY($1::text[])',[[...keys]])).rows:[];
+  const values=new Map(saved.map(r=>[r.phrase_key,r.value]));
+  const untranslated=new Set<string>();
+  for(const [id,rows] of groups) {
+    const translated=translate(id,rows,values);
+    if(translated.length===rows.length) groups.set(id,translated);
+    else untranslated.add(id);
+  }
+  return untranslated;
+}
+
 export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,ukNames:string[]) {
   const fields=new Map<string,Phrase>();
   function phrase(block:string,context:string,source:string,shared:boolean) {

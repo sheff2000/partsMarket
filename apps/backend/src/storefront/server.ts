@@ -7,18 +7,18 @@ import { catalog, image, query } from './catalog.js';
 const pool=createRuntimePool();
 const app=express();
 app.disable('x-powered-by');
-app.disable('etag');
+
 app.use((req,res,next)=>{
-  res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+  res.set({'Cache-Control':req.path.startsWith('/api/')?'no-store':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
     'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"});
   if(req.hostname!=='127.0.0.1' || req.originalUrl.length>8192) return res.sendStatus(400);
   next();
 });
-app.get(['/api/catalog','/api/images/:id/:item'],async(req,res)=>{
+app.get(['/api/catalog','/api/catalog/parts/:part','/api/images/:id/:item'],async(req,res)=>{
   const file=req.params.item!==undefined;
   const args=file?z.strictObject({id:z.uuid(),item:z.uuid(),size:z.literal('thumb').optional()})
     .parse({...req.query,...req.params}):null;
-  const input=args?null:query.parse(req.query);
+  const input=args?null:query.parse({...req.query,...req.params});
   const c=await pool.connect();
   try {
     await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='3s'");

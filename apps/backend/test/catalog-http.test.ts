@@ -2148,7 +2148,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await preview(p)).card.media.length,1);
   });
 
-  it('rechecks pilot identity, editorial approval and file rights for storefront reads',async()=>{
+  it('lists all identities but rechecks editorial approval and file rights for storefront reads',async()=>{
     const p=await part((await brand('MAZDA')).id,'KB7W52111','PRIVATE',['ABC-003']);
     const source=await confirmed(p),base='/api/media/parts/'+p.id;
     const draft={...translation(p,[source]),name:'Крыло'};
@@ -2160,7 +2160,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     };
     try {
       ok(await owner.request(contentPath(p)+'/texts/ru','PUT',draft));
-      assert.equal(await read({part:p.id}),undefined);
+      const basic=(await read({part:p.id}))?.card;
+      assert.equal(basic?.number,'KB7W52111');
+      assert.equal(basic?.copy,null);
+      assert.doesNotMatch(JSON.stringify(basic),/PRIVATE|Крыло/);
+      assert.equal((await read({q:'ABC-003'}))?.items?.[0]?.id,p.id);
+      assert.equal(await read({part:randomUUID()}),undefined);
       ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...draft,revision:'1',finish:true}));
       assert.equal((await read({q:'abc003'}))?.items?.[0]?.candidate,true);
       assert.equal((await read({q:'abc-003'}))?.items?.[0]?.candidate,false);
@@ -2173,12 +2178,22 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const data=await read({part:p.id});
       assert.equal(data?.card?.media.length,1);
       assert.deepEqual(data?.card?.offer,{price_uah:null,availability:'unknown'});
-      assert.deepEqual((await read())?.items?.[0]?.offer,data?.card?.offer);
+      assert.deepEqual((await read({q:'KB7W52111'}))?.items?.[0]?.offer,data?.card?.offer);
+      const unlisted=await part(undefined,'OUTSIDE-PILOT','Hidden working title');
+      const result=await read({q:'outside-pilot'});
+      assert.equal(result?.items?.[0]?.id,unlisted.id);
+      assert.doesNotMatch(JSON.stringify(result),/Hidden working title/);
+      const all=await read();
+      assert.equal(all?.total,Number((await db.query('SELECT count(*) FROM catalog.parts')).rows[0].count));
+      assert.equal(all?.items?.length,24);
       assert.doesNotMatch(JSON.stringify(data),/PRIVATE|purchase_price|rrp|stock_semantics|sources|revision|reviewed_by|rights_note|draft|file_digest/);
       ok(await owner.request(base,'PUT',{...edit,revision:'2',rights:'denied'}));
       assert.equal(await publicImage(c,p.id,id,false),undefined);
       await save(p,{number:'changed'});
-      assert.equal(await read({part:p.id}),undefined);
+      const renamed=(await read({part:p.id}))?.card;
+      assert.equal(renamed?.number,'changed');
+      assert.equal(renamed?.copy,null);
+      assert.equal((await read({q:'changed',brand:'MAZDA'}))?.items?.[0]?.id,p.id);
     } finally { c.release(); }
   });
 

@@ -52,6 +52,23 @@ async function editions(c:pg.PoolClient,id:string,key:Identity) {
   });
 }
 
+export const eligibleMedia=`decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'')`;
+
+export function specConflicts(specs:pg.QueryResultRow[],items?:pg.QueryResultRow[]) {
+  const values=new Map<string,Set<string>>();
+  for(const a of items??[]) {
+    const name=clean(a.parameter).toLowerCase();
+    if(!values.has(name)) values.set(name,new Set());
+    values.get(name)!.add(clean(a.value+' '+a.unit).toLowerCase());
+  }
+  for(const spec of specs) {
+    if(spec.pending || spec.stale || spec.state==='na') continue;
+    const set=values.get(clean(spec.name).toLowerCase());
+    if(set) set.add(spec.state==='absent'?'':clean(spec.value+' '+spec.unit).toLowerCase());
+  }
+  return [...values].filter(([,set])=>set.size>1).map(([name])=>name);
+}
+
 export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false) {
   await c.query('SET LOCAL jit=off');
   const languages=await editions(c,id,key);
@@ -72,21 +89,10 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
     ORDER BY started_at DESC,id DESC LIMIT 1`,
     [id,key.brand_id,key.brand_name,key.number])).rows[0];
-  const values=new Map<string,Set<string>>();
-  for(const a of proposal?.items??[]) {
-    const name=clean(a.parameter).toLowerCase();
-    if(!values.has(name)) values.set(name,new Set());
-    values.get(name)!.add(clean(a.value+' '+a.unit).toLowerCase());
-  }
-  for(const spec of specs) {
-    if(spec.pending || spec.stale || spec.state==='na') continue;
-    const set=values.get(clean(spec.name).toLowerCase());
-    if(set) set.add(spec.state==='absent'?'':clean(spec.value+' '+spec.unit).toLowerCase());
-  }
-  const conflicts=[...values].filter(([,set])=>set.size>1).map(([name])=>name);
+  const conflicts=specConflicts(specs,proposal?.items);
   const media=(await c.query(`SELECT id,kind,caption,image_url,file_digest,callout,view,stale,is_main,width,height,
     derived_from,parent_callout,region,decision='pending' AS pending,
-    decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'') AS eligible,
+    ${eligibleMedia} AS eligible,
     decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
   const cars=(await c.query(`SELECT f.display_make AS make,f.display_model AS model,

@@ -98,3 +98,13 @@ summary{font-size:18px;font-weight:700;padding:10px 0}
 .product .offer{margin-top:auto;padding-top:6px}
 .pd .offer{margin:20px 0;padding-block:14px;border-block:var(--line)}
 .pd .offer b{font-size:28px}
+.visual.no-photo{height:auto;min-height:44px;background:#f4f7f7;border-radius:6px;margin:0}
+.product:not(:has(h2)) .key{font-size:20px}
+.pages{flex-wrap:wrap;gap:4px}
+.pages a{padding-inline:7px}
+.pages small{color:#536575}
+@media(max-width:480px){
+  .pages{gap:2px}
+  .pages a{min-width:36px;padding-inline:4px}
+  .pages small{font-size:12px}
+}

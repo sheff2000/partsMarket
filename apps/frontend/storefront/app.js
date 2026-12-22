@@ -68,16 +68,27 @@ function vehicle(cars) {
 function product(p) {
   const image=p.image;
   return `<a class="product" href="${href({part:p.id})}">
-    <div class="visual">${image?`<img src="${esc(image.image_url)}?size=thumb" alt="">`:t('Без фото','Нет фото')}
+    <div class="visual${image?'':' no-photo'}">${image?`<img loading="lazy" src="${esc(image.image_url)}?size=thumb" alt="">`:t('Без фото','Нет фото')}
       ${image?.reference?`<small>${t('Для орієнтиру','Для ориентира')}</small>`:''}</div>
     <div class="key"><b>${esc(p.brand)}</b> ${esc(p.number)}</div>
-    <h2${p.ruBlocks.includes('copy')?' lang="ru"':''}>${esc(p.name)}</h2>
+    ${p.name?`<h2 lang="${p.nameLanguage}">${esc(p.name)}</h2>`:''}
     ${p.specs.length?`<div class="specs">${p.specs.map(s=>esc([s.name,s.value,s.unit].filter(Boolean).join(' · '))).join('<br>')}</div>`:''}
     ${p.candidate?`<strong>${t('Схожий номер · звірте артикул','Похожий номер · сверьте артикул')}</strong>`:''}
     ${p.certainty?`<strong>${p.certainty==='exact'?t('Точно підходить','Точно подходит'):check}</strong>`:''}
     ${offer(p.offer,t)}
     <span>${t('Детальніше','Подробнее')} →</span>
   </a>`;
+}
+function pagination(page,pages) {
+  if(pages<2) return '';
+  const link=(n,label,aria)=>`<a href="${href({page:n})}" aria-label="${aria}"${n===page?' aria-current="page"':''}>${label}</a>`;
+  const numbers=[...new Set([1,page-1,page,page+1,pages])].filter(n=>n>=1&&n<=pages).sort((a,b)=>a-b);
+  return `<nav class="pages" aria-label="${t('Сторінки каталогу','Страницы каталога')}">
+    ${page>1?link(page-1,'←',t('Попередня сторінка','Предыдущая страница')):''}
+    ${numbers.map((n,i)=>(n-numbers[i-1]>1?'<small aria-hidden="true">…</small>':'')+
+      link(n,n,t('Сторінка ','Страница ')+n)).join('')}
+    ${page<pages?link(page+1,'→',t('Наступна сторінка','Следующая страница')):''}
+  </nav>`;
 }
 function results(d) {
   const {cars,categories,brands,types,specs,items,page,pages,total}=d;
@@ -126,7 +137,7 @@ function results(d) {
       <div><div class="grid">${items.map(product).join('')}</div>
         ${!items.length?`<section><h2>${t('Нічого не знайдено','Ничего не найдено')}</h2>
           <p>${t('Перевірте артикул або зніміть частину фільтрів.','Проверьте артикул или снимите часть фильтров.')}</p><a href="${home}">${reset}</a></section>`:''}
-        ${pages>1?`<nav class="pages">${Array.from({length:pages},(_,i)=>`<a href="${href({page:i+1})}" ${i+1===page?'aria-current="page"':''}>${i+1}</a>`).join('')}</nav>`:''}
+        ${pagination(page,pages)}
       </div>
     </div>`;
   if(matchMedia('(max-width:760px)').matches) document.querySelector('#filters').open=false;
@@ -137,11 +148,12 @@ function results(d) {
   vehicle(cars);
 }
 try {
-  const response=await fetch('/api/catalog'+location.search,{credentials:'omit'});
+  const endpoint=get('part')?'/api/catalog/parts/'+encodeURIComponent(get('part'))+'?lang='+t('uk','ru'):'/api/catalog'+location.search;
+  const response=await fetch(endpoint,{credentials:'omit'});
   if(!response.ok) throw response.status;
   const data=await response.json();
   if(data.card) {
-    document.title=data.card.copy.name+' · partsMarket';
+    document.title=(data.card.copy?.name||data.card.brand+' '+data.card.number)+' · partsMarket';
     main.innerHTML=detail(data.card,{t,esc,href,params});
   } else results(data);
   for(const img of main.querySelectorAll('img')) img.onerror=()=>{img.alt=t('Зображення недоступне','Изображение недоступно')};

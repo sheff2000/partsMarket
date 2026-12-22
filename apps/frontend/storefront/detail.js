@@ -5,7 +5,8 @@ export function detail(card, { t, esc, href }) {
   const key = esc(brand + ' ' + number);
   const join = values => values.filter(Boolean).map(esc).join(' · ');
   const marker = block => card.ruBlocks.includes(block) ? ' <small lang="uk">російською</small>' : '';
-  const lang = block => card.ruBlocks.includes(block) ? ' lang="ru"' : '';
+  const lang = block => block==='copy' && card.copyLanguage ? ` lang="${card.copyLanguage}"` :
+    card.ruBlocks.includes(block) ? ' lang="ru"' : '';
   const category = ({ path, ids }) => path.map((name, i) =>
     `<a href="${href({ part:null, cat:ids[i], page:null })}">${esc(name)}</a>`).join(' › ');
 
@@ -88,7 +89,7 @@ export function detail(card, { t, esc, href }) {
     <div class="pd-top">
       ${gallery()}
       <div>
-        <div class="pd-key">${esc(brand)} <span>Артикул ${esc(number)}</span></div>
+        ${copy?`<div class="pd-key">${esc(brand)} <span>Артикул ${esc(number)}</span></div>`:''}
         <h1${lang('copy')}>${copy?.name ? esc(copy.name) : key}${marker('copy')}</h1>
         ${card.type ? `<span${lang('type')}>${esc(card.type)}${marker('type')}</span>` : ''}
         ${offer(card.offer,t)}
