@@ -35,8 +35,8 @@ function fitmentBlock(part,actions) {
   const basis={part_revision:part.revision,brand_revision:part.brand_revision};
   const count=el('span'),launch=el('span'),list=el('div');
   const status=el('div',{class:'pm-feedback',role:'status',tabIndex:-1});
-  const panel=el('details',{class:'pm-spec-panel pm-fitment',open:catalogLocation().params.get('block')==='fitment'},
-    el('summary',{},'Подходящие автомобили',count),
+  const panel=el('section',{class:'panel pm-spec-panel pm-fitment'},
+    el('h2',{},'Подходящие автомобили',count),
     el('div',{class:'actions'},launch,manage?carButton('Добавить вручную',()=>edit()):null),status,list);
   let data,version=0;
   const selected=new Set();
@@ -51,7 +51,7 @@ function fitmentBlock(part,actions) {
     try {
       const result=await api(path);
       if(n===version) {data=result;render();}
-    } catch(e) {if(n===version) message(errorText(e),true);}
+    } catch(e) {if(n===version){actions.report('fitment',{error:true});message(errorText(e),true);}}
   }
   actions.refreshFitment=refresh;
   function evidence(r) {
@@ -76,6 +76,8 @@ function fitmentBlock(part,actions) {
     const uncertain=claims.filter(r=>r.reference_reason==='unconfirmed');
     const linked=groups.filter(g=>g.certainty).length;
     const waiting=groups.filter(g=>g.pending || g.stale || g.conflict).length;
+    actions.report('fitment',{value:'Связано · '+linked,filled:linked>0,
+      review:groups.some(g=>g.conflict)?'Расхождения':waiting?'Проверить · '+waiting:null});
     count.textContent=' · Связано '+linked+(waiting?' · На проверке '+waiting:'');
     list.replaceChildren();
     if(latest) list.append(el('details',{class:'fit-summary'},

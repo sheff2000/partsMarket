@@ -29,6 +29,8 @@ function mediaBlock(part,actions) {
       groups.get(id).push(row);
     }
     const pending=visible.filter(i=>i.stale || i.decision==='pending' || (i.location?.region && !i.location_saved)).length;
+    const images=visible.filter(i=>i.file_digest).length;
+    actions.report('media',{value:'В галерее · '+images,filled:images>0,review:pending?'Проверить · '+pending:null});
     count.textContent=pending?'На проверке · '+pending:'';
     files.reset(removed);
     const gallery=galleryOrder(part,data,refresh,files.removeButton);
@@ -100,7 +102,7 @@ function mediaBlock(part,actions) {
       const next=await api(path);
       if(n!==version)return;
       data=next;render(typeof anchor==='string'?anchor:null);
-    } catch(error) {status.textContent=errorText(error);}
+    } catch(error) {if(n===version){actions.report('media',{error:true});status.textContent=errorText(error);}}
   }
   actions.refreshMedia=refresh;
 

@@ -36,7 +36,10 @@ async function catalogSubmit(host, action) {
   buttons.forEach(button => { button.disabled = true; });
   const hash = location.hash;
   try { await action(hash); }
-  catch (error) { if (location.hash === hash) catalogError(error); }
+  catch (error) {
+    // Switching editor tabs changes the hash while the form stays mounted.
+    if (location.hash === hash || (host.isConnected && host.closest('[role=tabpanel]'))) catalogError(error);
+  }
   finally {
     catalogMutationPending = false;
     buttons.forEach((button, index) => { button.disabled = disabled[index]; });
@@ -281,7 +284,7 @@ async function catalogPartsPage(rawParams) {
     function pending(block,label,n) {
       proposals.push(link(block,label+(n?' '+n:'')));
     }
-    if(p.text_review) pending('history','Описание');
+    if(p.text_review) pending('text','Описание');
     if(p.tax_review) pending('classification','Рубрики');
     const metrics=[
       ['media','Фото и схемы',p.image_count,p.media_review,p.pending_images],
@@ -408,6 +411,106 @@ async function catalogPartEditor(part = null) {
       catalogLink('К списку запчастей', '#catalog')));
   return section(part ? 'Данные запчасти' : 'Создать запчасть', form);
 }
+// Viewing a tab is local to this visit. Only saved data and review decisions come from the API.
+function partEditorTabs(part) {
+  const labels={content:'Описание',taxonomy:'Классификация',specifications:'Характеристики',
+    media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей',base:'Данные запчасти'};
+  if(has('suppliers.read')) labels.offers='Предложения';
+  labels.history='История ИИ';
+  const names=Object.keys(labels);
+  const alias={text:'content',translation:'content',classification:'taxonomy',locate:'media',localization:'history',errors:'history'};
+  const visited=new Set(),tabs=new Map(),reports=new Map();
+  const list=el('div',{class:'pm-tabs',role:'tablist','aria-label':'Блоки карточки'});
+  const pending=el('span',{role:'status'}),unread=el('span');
+  const next=el('button',{type:'button',class:'pm-next-review',onClick:()=>{
+    const index=names.indexOf(active);
+    const queue=[...names.slice(index+1),...names.slice(0,index)].filter(key=>needsReview(key));
+    const key=queue.find(name=>!visited.has(name))||queue[0];
+    if(key) show(key,true);
+  }},'К следующей проверке →');
+  const nav=el('div',{class:'pm-editor-nav'},
+    el('div',{class:'pm-editor-summary'},pending,next,unread),list);
+  let active,panels;
+  const jobs=new Map();
+  const actions={nav,show,report,research,attach};
+  const needsReview=key=>!!(reports.get(key)?.review || jobs.get(key)?.error || reports.get(key)?.error);
+  function report(key,info) {
+    reports.set(key,info);
+    update();
+  }
+  function research(running,failures) {
+    jobs.clear();
+    for(const run of running) jobs.set(alias[run.block]||run.block,{busy:true});
+    for(const failure of failures) jobs.set(alias[failure.block]||failure.block,{error:true});
+    update();
+  }
+  function update() {
+    if(!panels)return;
+    for(const [key,tab] of tabs) {
+      const info=reports.get(key),job=jobs.get(key);
+      const error=info?.error||job?.error;
+      const note=info?.error?'Ошибка загрузки':job?.error?'Ошибка ИИ':job?.busy?'ИИ в работе':info?.review;
+      const state=error?'failed':job?.busy?'running':note?'review':'';
+      const mark=info?.filled?'filled':note?'waiting':'missing';
+      const summary=info?.error?'Нет ответа':info?.value || (info?'Пусто':'Загрузка…');
+      tab.classList.toggle('unread',!visited.has(key));
+      tab.setAttribute('aria-label',[labels[key],summary,note,!visited.has(key)&&'Не открывали'].filter(Boolean).join('. '));
+      tab.querySelector('.pm-tab-info').replaceChildren(
+        el('span',{class:'pm-tab-value'},el('span',{class:'pm-mark '+mark}),summary),
+        ...(note?[el('span',{class:'pm-tab-note '+state},note)]:[]));
+    }
+    const queue=names.filter(needsReview);
+    const message='Блоков на проверке · '+queue.length;
+    if(pending.textContent!==message) pending.textContent=message;
+    next.hidden=!queue.some(key=>key!==active);
+    unread.hidden=visited.size===names.length;
+    unread.textContent='Не открывали в этот раз · '+(names.length-visited.size);
+  }
+  function show(block,focus=false) {
+    const name=alias[block]||block;
+    if(!tabs.has(name))return;
+    const entering=active!==name;
+    active=name;
+    visited.add(name);
+    for(const [key,tab] of tabs) {
+      panels[key].hidden=key!==name;
+      tab.tabIndex=key===name?0:-1;
+      tab.setAttribute('aria-selected',String(key===name));
+    }
+    if(nav.isConnected && catalogLocation().id===part.id) {
+      const params=catalogLocation().params;
+      params.set('block',name==='taxonomy'?'classification':name==='content'?'text':name);
+      history.replaceState(null,'',catalogPath('parts',part.id,params));
+    }
+    update();
+    if(focus)tabs.get(name).focus();
+    if(entering && name==='taxonomy' && actions.taxDraft && !panels.taxonomy.querySelector('.tax-editor'))
+      actions.classification?.(actions.taxDraft,true);
+  }
+  function attach(blocks,block) {
+    panels=blocks;
+    for(const key of names) {
+      const tab=el('button',{type:'button',role:'tab',id:'part-tab-'+key,'aria-controls':'part-panel-'+key,
+        onClick:()=>show(key),onKeydown:event=>{
+          const i=names.indexOf(key);
+          const move={Home:0,End:names.length-1,ArrowRight:(i+1)%names.length,ArrowLeft:(i+names.length-1)%names.length};
+          if(!Object.hasOwn(move,event.key))return;
+          event.preventDefault();
+          show(names[move[event.key]],true);
+        }},el('span',{class:'pm-tab-title'},labels[key]),el('span',{class:'pm-tab-info','aria-hidden':'true'}));
+      tabs.set(key,tab);
+      list.append(tab);
+      const panel=panels[key];
+      panel.id='part-panel-'+key;
+      panel.setAttribute('role','tabpanel');
+      panel.setAttribute('aria-labelledby',tab.id);
+      panel.tabIndex=0;
+    }
+    show(tabs.has(alias[block]||block)?block:'content');
+  }
+  return actions;
+}
+
 async function catalogPartPage(id, language) {
   const block=catalogLocation().params.get('block');
   const backLink=catalogLink('← К запчастям',catalogReturn()?.id===id?catalogReturn().hash:'#catalog');
@@ -423,63 +526,40 @@ async function catalogPartPage(id, language) {
     heading(part.name, `${part.brand_name} · ${primary?.number || ''}`),
     el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
       el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
-  const linkOverview = el('div'), actions = {};
+  const linkOverview=el('div'),actions=partEditorTabs(part);
+  actions.report('base',{value:'Номеров · '+part.numbers.length,filled:true});
   const [content, taxonomy, base] = await Promise.all([partContentBlock(part, actions, language), taxonomyPartBlock(part, actions),
     has('catalog.manage') ? catalogPartEditor(part) : section('Номера запчасти', table(['Номер', 'Роль'], part.numbers.map(n =>
       [n.number, n.is_primary ? 'Основной' : 'Вариант записи'])))]);
   const media=mediaBlock(part,actions);
-  const panels = { content, taxonomy, media:media.panel, base };
-  const labels = { content: 'Описание и источники', taxonomy:'Классификация',media:'Фото и схемы',base:'Данные запчасти',offers:'Предложения' };
-  if (has('suppliers.read')) panels.offers = el('div', {},linkOverview,await catalogSupplierRows(part.id,linkOverview));
-  const tabs = el('div',{ class:'pm-views pm-tabs' });
-  actions.show = name => {
-    const firstOpen=name==='taxonomy' && (panels.taxonomy.hidden || !tabs.querySelector('.chosen'));
-    for (const [key,panel] of Object.entries(panels)) panel.hidden = key !== name;
-    for (const tab of tabs.children) {
-      tab.classList.toggle('chosen',tab.value===name);
-      tab.setAttribute('aria-pressed',String(tab.value===name));
-    }
-    if (firstOpen && actions.taxDraft && !taxonomy.querySelector('.tax-editor') && actions.classification)
-      actions.classification(actions.taxDraft,true);
-  };
-  for (const key of Object.keys(panels)) tabs.append(el('button',{ type:'button',value:key,onClick:()=>actions.show(key) },labels[key]));
+  const ai=await researchPanel(part,actions,media,content,taxonomy);
+  const panels={content,taxonomy,...ai.panels,media:media.panel,base};
+  if(has('suppliers.read')) panels.offers=el('div',{},linkOverview,await catalogSupplierRows(part.id,linkOverview,actions));
   actions.openField=(tab,name)=>{
     actions.show(tab);
     const input=panels[tab].querySelector(name?'[name="'+name+'"]':'.tax-picker select');
     input?.focus({preventScroll:true});
     (input||panels[tab]).scrollIntoView({block:'center'});
   };
-  const ai = await researchPanel(part,actions,media);
-  area.append(ai,tabs,...Object.values(panels));
-  actions.show(block==='classification'?'taxonomy':block==='media'?'media':'content');
-  const preview=partPreview(id,area,actions,panels);
+  actions.attach(panels,block);
+  area.append(ai.host,actions.nav,...Object.values(panels));
+  const preview=partPreview(id,area,actions);
   crumbs.append(preview.launch);
   if(block) requestAnimationFrame(()=>{
     if(!area.isConnected) return;
-    if(block==='history') {
-      const history=ai.querySelector('.pm-history');
-      if(history) {
-        history.open=true;
-        history.querySelector('summary').focus({preventScroll:true});
-        history.scrollIntoView({block:'start'});
-      }
-      return;
-    }
-    if(block==='errors') {
-      const summary=ai.querySelector('.pm-failures:not(:empty)')||ai;
-      summary.focus({preventScroll:true});summary.scrollIntoView({block:'center'});return;
-    }
-    const target=block==='media'?tabs:block==='classification'?taxonomy:block==='text'?content:area.querySelector('.pm-spec-panel[open]');
-    target?.scrollIntoView({block:'start'});
+    const target=block==='errors'?ai.host.querySelector('.pm-failures:not(:empty)'):null;
+    target?.focus({preventScroll:true});
+    (target||actions.nav).scrollIntoView({block:'nearest'});
   });
   return el('div',{},crumbs,area,preview.host);
 }
 
-async function catalogSupplierRows(partId, overview) {
+async function catalogSupplierRows(partId, overview, actions) {
   const host = el('div');
   async function load(page = 1) {
     const data = await api(`/api/catalog/parts/${encodeURIComponent(partId)}/supplier-rows?${new URLSearchParams({ page: String(page), page_size: '50' })}`);
     const summary = data.summary;
+    actions.report('offers',{value:'Строк · '+summary.link_count,filled:summary.link_count>0});
     overview.replaceChildren(section('Связи с прайсами', el('div', {},
       badge(summary.link_count ? 'Есть связи' : 'Нет связей', Boolean(summary.link_count)),
       el('p', {}, summary.link_count

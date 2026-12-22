@@ -42,7 +42,20 @@ async function partContentBlock(part, actions, requestedLanguage) {
         button('Закрыть без сохранения',()=>form.remove())));
     return form;
   }
+  actions.reportContent=()=>{
+    const texts=data.texts.filter(t=>partLanguages[t.language]);
+    const ready=texts.filter(t=>t.status==='reviewed');
+    const drafts=texts.filter(t=>t.status==='draft');
+    const result=actions.textResult;
+    const newer=result && !(Date.parse(byLanguage(result.language)?.updated_at)>=Date.parse(result.finished_at));
+    const language=t=>t.language==='ru'?'RU':'UA';
+    const value=ready.length===2?'Готово RU и UA':ready.length?'Готово '+language(ready[0]):'Текстов · '+texts.length;
+    const draft=drafts.length===2?'Черновики · 2':drafts.length?'Черновик '+language(drafts[0]):null;
+    actions.report('content',{value,filled:ready.length>0,
+      review:texts.some(t=>t.stale)?'Сверить заново':draft||(newer?'Новый вариант':null)});
+  };
   function render(suggestion) {
+    actions.reportContent();
     actions.refreshIdentity?.();
     if (host.isConnected && catalogLocation().id === part.id) {
       const params = catalogLocation().params;
@@ -165,7 +178,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
       return;
     }
     data=next;
-    if (block==='translation') {lang='uk';status.textContent='Перевод готов к проверке.';actions.show('content');}
+    if (block==='translation') {lang='uk';status.textContent='Перевод готов к проверке.';}
     if (block==='text') {lang='ru';status.textContent='Источники добавлены. Первое описание сохранено черновиком. Другие варианты доступны в истории.';}
     render();
   };

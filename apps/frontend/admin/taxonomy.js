@@ -223,7 +223,13 @@ async function taxonomyPartBlock(part, actions) {
     const path=data.categories.find(c=>c.id===id)?.path;
     return path && path+(id===saved.primary_id && saved.category_ids.length>1?' · Основная':'');
   }).filter(Boolean);
+  actions.reportTaxonomy=()=>{
+    const count=saved.category_ids.length;
+    actions.report('taxonomy',{value:!saved.type_id&&!count?'Пусто':(saved.type_id?'Тип':'Без типа')+' · рубрик '+count,filled:!!saved.type_id&&count>0,
+      review:actions.taxDraft?'Проверить ИИ':saved.type_id&&!count?'Нет рубрики':count&&!saved.type_id?'Нет типа':null});
+  };
   function render(runToReview=null) {
+    actions.reportTaxonomy();
     let syncReview=null;
     const paths = new Map(data.categories.map(c => [c.id, c.path]));
     const type = data.types.find(t => t.id === typeId);
@@ -241,6 +247,7 @@ async function taxonomyPartBlock(part, actions) {
       try {
         saved = await api(endpoint, { method: 'PUT', body });
         delete host.dataset.dirty;
+        actions.reportTaxonomy();
         actions.refreshSpecifications?.();
         if (location.hash === hash) message.textContent = 'Классификация сохранена.';
       } finally { host.inert = false; }

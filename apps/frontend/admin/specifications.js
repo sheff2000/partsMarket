@@ -11,8 +11,8 @@ function specificationBlock(part,actions) {
   const normalize=v=>v.trim().replace(/\s+/g,' ').toLowerCase();
   const label=p=>p.name+(p.unit?' · '+p.unit:'');
   const display=(row,p)=>row.state==='absent'?'Отсутствует':row.state==='na'?'Не применимо':[row.value,p.unit].filter(Boolean).join(' ');
-  const panel=el('details',{class:'pm-spec-panel pm-specifications',open:catalogLocation().params.get('block')==='specifications'},
-    el('summary',{},'Идентификация и характеристики',count,researchState),
+  const panel=el('section',{class:'panel pm-spec-panel pm-specifications'},
+    el('h2',{},'Идентификация и характеристики',count,researchState),
     el('div',{class:'actions'},launch,manage?button('+ Параметр',()=>edit()):null),status,editor,saved,proposals);
   let data, version=0, search, deferred=false, showMissing=false;
   const current=id=>data.values.find(v=>v.parameter_id===id);
@@ -100,6 +100,11 @@ function specificationBlock(part,actions) {
       if(option.proposal) option.proposal.source_urls=[...new Set([...option.proposal.source_urls,...a.source_urls])];
       else option.extra=[...new Set([...(option.extra||[]),...a.source_urls])];
     }
+    const verified=values.filter(row=>row.reviewed_by&&!row.stale).length;
+    const pending=actions.specReview?[...groups.values()].filter(g=>g.options.size && (!g.row?.reviewed_by || g.row.stale || g.options.size>1)).length
+      :values.length-verified;
+    actions.report('specifications',{value:'Проверено · '+verified,filled:verified>0,
+      review:pending?'Проверить · '+pending:actions.specReview?'Сверить выдачу':null});
     function draw({name,p,options,row:stored}) {
       const conflict=options.size>1;
       if(!options.size) line(name,'—',p.identification?'Поиск по артикулу':'Набор типа','Нет данных','Указать',()=>edit(p.id),p.id);
@@ -179,7 +184,7 @@ function specificationBlock(part,actions) {
       }
       data=next;
       render();
-    } catch (error) { status.textContent=errorText(error); }
+    } catch (error) { if(n===version){actions.report('specifications',{error:true});status.textContent=errorText(error);} }
   }
   actions.refreshSpecifications=refresh;
   async function edit(id,proposal) {

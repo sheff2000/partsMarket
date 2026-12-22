@@ -173,12 +173,14 @@ function specificationTable(result) {
       ]))));
 }
 
-async function researchPanel(part,actions,media) {
+async function researchPanel(part,actions,media,content,taxonomy) {
   const path='/api/research/parts/'+part.id;
   const specs=specificationBlock(part,actions), fitment=fitmentBlock(part,actions);
   const relations=relationBlock(part,actions);
-  const host=el('div'), historyHost=el('div');
-  const panel=el('div',{class:'research-panel'},host,specs.panel,fitment.panel,relations.panel,historyHost);
+  const host=el('div',{class:'pm-research-status'}),historyHost=el('section',{class:'panel pm-history'});
+  const textTools=el('div',{class:'actions'}),taxTools=el('div',{class:'actions'});
+  content.querySelector('.toolbar').append(textTools);
+  taxonomy.querySelector('.toolbar').append(taxTools);
   const manage=has('catalog.manage');
   const labels=researchLabels;
   const modelName=id=>config.models.find(m=>m.id===id)?.name||id;
@@ -258,9 +260,12 @@ async function researchPanel(part,actions,media) {
   async function load() {
     clearTimeout(timer);
     const n=++version;
-    const [settings,data]=await Promise.all([api('/api/research/settings'),api(path+'?page='+page)]);
+    // Older history pages must not replace the live status or actions on the other tabs.
+    const [settings,data,older]=await Promise.all([api('/api/research/settings'),api(path+'?page=1'),
+      page>1?api(path+'?page='+page):null]);
     if(n!==version) return;
     config=settings;
+    const historyPage=older||data;
     const runs=data.extra_spec ? [...data.runs,data.extra_spec] : data.runs;
     const spec=runs.find(r=>r.id===data.latest_spec_id);
     const running=runs.filter(r=>r.status==='running'&&!r.expired);
@@ -293,8 +298,7 @@ async function researchPanel(part,actions,media) {
         const translate=block==='translation';
         return button(translate?'К русскому тексту':'К схемам',()=>{
           if(translate && !actions.editLanguage('ru')) return;
-          actions.show(translate?'content':'media');
-          panel.parentElement.querySelector('.pm-tabs .chosen')?.focus();
+          actions.show(translate?'content':'media',true);
         });
       }
       return launch(block,true);
@@ -302,7 +306,7 @@ async function researchPanel(part,actions,media) {
     const failures=data.failures.map(f=>el('div',{class:'pm-failure'},
       el('div',{},el('strong',{},'Ошибка · ',labels[f.block]),el('div',{},f.error),
         el('small',{},modelName(f.model),' · ',date(f.occurred_at))),recovery(f.block)));
-    const latest=data.runs[0];
+    actions.research(running,data.failures);
     const showSpecs = spec?.status==='completed' && !spec.dismissed_at && !spec.stale;
     specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
     if (manage) relations.launch.replaceChildren(launch('relations'));
@@ -312,7 +316,8 @@ async function researchPanel(part,actions,media) {
       data.failures.find(f=>f.block==='media')?.error||'';
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
-    specs.showSearch(showSpecs && !spec.seen_at?spec.result:null);
+    actions.specReview=showSpecs && !spec.seen_at;
+    specs.showSearch(actions.specReview?spec.result:null);
     if (showSpecs) {
       const output=el('div');
       if(spec.seen_at) {
@@ -335,29 +340,44 @@ async function researchPanel(part,actions,media) {
       })));
       specs.proposals.append(output);
     }
-    const history=el('details',{class:'pm-history',open:page>1 || !!historyHost.querySelector('.pm-history[open]')},
-      el('summary',{},'История и варианты'),...data.runs.map(renderRun),
-      el('div',{class:'actions'},page>1?button('Новее',()=>update(page-1)):null,data.more?button('Старее',()=>update(page+1)):null));
-    const show=run=>{
-      history.open=true;
-      const item=history.querySelectorAll('.research-run')[data.runs.indexOf(run)];
-      if (!item) return actions.show('taxonomy');
-      item.open=true;item.scrollIntoView({block:'nearest'});
-    };
-    actions.taxDraft=data.classification_draft;
     const lastTax=data.classification_draft || data.runs.find(r=>r.block==='classification'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
-    const lastText=data.runs.find(r=>r.block==='text'&&r.status==='completed'&&!r.stale&&!r.dismissed_at);
+    const lastText=data.latest_text || data.runs.find(r=>r.block==='text'&&!r.stale);
+    actions.taxDraft=data.classification_draft;
+    actions.reportTaxonomy();
+    actions.textResult=lastText?.status==='completed'&&!lastText.dismissed_at?lastText:null;
+    actions.reportContent();
+    const openRuns=new Set([...historyHost.querySelectorAll('.research-run[open]')].map(item=>item.dataset.run));
+    const show=async run=>{
+      actions.show('history',true);
+      const target=run.page||1;
+      if(page!==target){page=target;await load();}
+      const item=historyHost.querySelector('[data-run="'+run.id+'"]');
+      if(item) {item.open=true;item.querySelector('summary').focus();}
+    };
+    textTools.replaceChildren();
+    taxTools.replaceChildren();
+    if(manage) {textTools.append(launch('text'));taxTools.append(launch('classification'));}
+    if(actions.textResult) textTools.append(button('Результат поиска',()=>show(lastText).catch(catalogError)));
+    if(lastTax) taxTools.append(button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(lastTax).catch(catalogError)));
     const feedback=el('div',{class:'pm-feedback',role:'status'});
     if(running.length) feedback.textContent='В работе · '+running.map(r=>labels[r.block]).join(', ')+'. Можно перейти к другой детали.';
-    else if(!latest?.dismissed_at && !['specifications','media','fitment','relations'].includes(latest?.block) && latest?.result?.uncertainty) feedback.textContent=latest.result.uncertainty;
-    host.replaceChildren(el('div',{class:'pm-ai-tools'},el('div',{},el('strong',{},'Поиск с ИИ'),el('div',{class:'help'},
-      !config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков')),
-      manage?el('div',{class:'actions'},launch('text'),launch('classification')):null,catalogLink('Настройки','#catalog/research')),
-      el('div',{class:'pm-failures',role:'status',tabIndex:-1},failures),feedback,el('div',{class:'actions pm-results'},lastText?button('Результат поиска',()=>show(lastText)):null,
-        lastTax?button('Предложение по категориям',()=>manage?actions.classification(lastTax):show(data.runs.find(r=>r.id===lastTax.id)||lastTax)):null));
-    historyHost.replaceChildren(...(data.runs.length?[history]:[]));
+    host.replaceChildren(el('div',{class:'pm-failures',role:'status',tabIndex:-1},failures),feedback);
+    const count=data.total??data.runs.length;
+    actions.report('history',{value:'Запусков · '+count+(data.total==null && data.more?'+':''),filled:!!count});
+    historyHost.replaceChildren(el('div',{class:'toolbar'},el('h2',{},'История и варианты'),catalogLink('Настройки ИИ','#catalog/research')),
+      el('p',{class:'help'},!config.enabled?'ИИ выключен в настройках':'По умолчанию — '+config.model+' · '+config.used+' из '+config.daily_limit+' запусков'),
+      ...historyPage.runs.map(run=>{
+        const item=renderRun(run);
+        item.open=openRuns.has(run.id);
+        return item;
+      }),
+      count?el('div',{class:'actions'},page>1?button('Новее',()=>update(page-1)):null,
+        historyPage.more?button('Старее',()=>update(page+1)):null):el('p',{class:'muted'},'По этой детали запусков пока нет.'));
     if (running.length) timer=setTimeout(()=>{if(host.isConnected)update();},3000);
   }
-  try {await load();} catch {host.append('Поиск временно недоступен. ',button('Повторить',()=>update()));}
-  return panel;
+  try {await load();} catch {
+    actions.report('history',{error:true});
+    host.append('Поиск временно недоступен. ',button('Повторить',()=>update()));
+  }
+  return {host,panels:{specifications:specs.panel,fitment:fitment.panel,relations:relations.panel,history:historyHost}};
 }

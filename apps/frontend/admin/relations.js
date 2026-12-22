@@ -21,8 +21,8 @@ function relationBlock(part,actions) {
   const count=el('span'),launch=el('span'),list=el('div'),editor=el('div',{class:'pm-spec-editor'});
   const status=el('div',{class:'pm-feedback',role:'status'});
   const button=(label,onClick,cls='')=>el('button',{type:'button',class:cls,onClick},label);
-  const panel=el('details',{class:'pm-spec-panel pm-relations',open:catalogLocation().params.get('block')==='relations'},
-    el('summary',{},'Замены, аналоги и связанные детали',count),
+  const panel=el('section',{class:'panel pm-spec-panel pm-relations'},
+    el('h2',{},'Замены, аналоги и связанные детали',count),
     el('div',{class:'actions'},launch,manage?button('+ Связь',()=>edit()):null),status,editor,list);
   const current=part.brand_name+' '+part.numbers.find(n=>n.is_primary).number;
   const link=(id,text)=>id && id!==part.id ? catalogLink(text,catalogPath('parts',id,new URLSearchParams({block:'relations'}))) : el('strong',{},text);
@@ -52,6 +52,8 @@ function relationBlock(part,actions) {
   function render() {
     const visible=data.claims.filter(r=>r.decision!=='rejected'),rejected=data.claims.filter(r=>r.decision==='rejected');
     const pending=visible.filter(r=>r.stale||r.decision==='pending').length;
+    const verified=visible.length-pending;
+    actions.report('relations',{value:'Связей · '+verified,filled:verified>0,review:pending?'Проверить · '+pending:null});
     count.textContent=visible.length?' · '+visible.length+(pending?' · Проверить '+pending:''):'';
     list.replaceChildren();
     if(data.latest?.uncertainty) list.append(el('details',{open:pending>0},el('summary',{},'Примечание последнего поиска'),
@@ -91,7 +93,7 @@ function relationBlock(part,actions) {
       if(n!==version) return;
       data=next;render();
       if(editor.childElementCount) status.textContent='Сведения обновились. Проверьте открытую запись перед сохранением.';
-    } catch(error) {status.textContent=errorText(error);}
+    } catch(error) {if(n===version){actions.report('relations',{error:true});status.textContent=errorText(error);}}
   }
   actions.refreshRelations=refresh;
   function edit(row={}) {

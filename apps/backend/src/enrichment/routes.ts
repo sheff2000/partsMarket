@@ -115,12 +115,29 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const order = ' ORDER BY r.started_at DESC,r.id DESC';
     const rows = (await c.query(history + order + ' LIMIT 11 OFFSET $2', [id,(page-1)*10])).rows;
     const runs = rows.slice(0,10);
+    // Keep the editor's text shortcut on the newest matching attempt even on long histories.
+    // Only fetch its position and timestamps. The full result is loaded when its page opens.
+    const summary = page !== 1 ? {} : rows.length <= 10 ? { total: runs.length } : (await c.query(`
+      WITH ranked AS (
+        SELECT r.id,r.language,r.finished_at,r.status,r.dismissed_at,
+          row_number() OVER (ORDER BY r.started_at DESC,r.id DESC) AS pos,
+          (r.block='text' AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)
+            AND catalog.strict_key(r.number)=n.strict_key) AS matching_text
+        FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id
+        JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+        WHERE r.part_id=$1
+      )
+      SELECT count(*)::int AS total, (
+        SELECT json_build_object('id',id,'language',language,'finished_at',finished_at,'status',status,
+          'dismissed_at',dismissed_at,'page',1+(pos-1)/10)
+        FROM ranked WHERE matching_text ORDER BY pos LIMIT 1
+      ) AS latest_text FROM ranked`, [id])).rows[0];
     // Keep the most recent matching specification search accessible even after many unrelated jobs.
     const latest = (await c.query(history + ` AND r.block='specifications' AND r.brand_id=p.brand_id
       AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
       order + ' LIMIT 1', [id])).rows[0];
     const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id])).rows[0];
-    return { runs, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
+    return { ...summary, runs, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
       extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {

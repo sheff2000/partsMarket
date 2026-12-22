@@ -61,7 +61,7 @@ function buyerCard(card,edition) {
   return box;
 }
 
-function partPreview(id,editor,actions,panels) {
+function partPreview(id,editor,actions) {
   const host=el('div',{class:'pm-preview',hidden:true});
   const button=(text,fn,cls='')=>el('button',{type:'button',class:cls,onClick:fn},text);
   const launch=button('Предпросмотр',()=>open(catalogLocation().params.get('lang')),'pv-launch');
@@ -78,16 +78,8 @@ function partPreview(id,editor,actions,panels) {
     }
     if(block==='text' && !actions.editLanguage(lang)) return;
     dirty=false;host.hidden=true;editor.hidden=false;launch.hidden=false;
-    let anchor=launch;
-    if(block==='media') {
-      actions.show('media');anchor=editor.querySelector('.pm-tabs');
-    } else if(block==='text' || block==='classification') {
-      const name=block==='text'?'content':'taxonomy';
-      actions.show(name); anchor=panels[name];
-    } else if(block) {
-      anchor=editor.querySelector('.pm-'+block);anchor.open=true;
-    }
-    anchor.scrollIntoView({block:'start'});
+    if(block) actions.show(block,true);
+    (block?actions.nav:launch).scrollIntoView({block:'start'});
   }
   async function open(preferred) {
     launch.disabled=true;

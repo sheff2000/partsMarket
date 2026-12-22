@@ -991,6 +991,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
         now()-interval '2 days'-$8*interval '1 minute',now()-interval '2 days',
         CASE WHEN $7<>'running' THEN now()-interval '2 days' END, CASE WHEN $7='completed' THEN '{}'::jsonb END)`,
       [p.id,p.brand_id,p.brand_name,p.numbers[0].number,block,ownerId,state,minutes]);
+    await record('text','completed',31);
     await record('specifications','failed',30);
     await record('relations','failed',28);
     await record('relations','completed',27);
@@ -998,6 +999,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const filtered=async()=>list({brand_id:p.brand_id,progress:'failed'});
     const history=ok(await owner.request(url));
     assert.ok(history.runs.every((r:Json)=>r.status==='completed'));
+    assert.equal(history.total,15);
+    assert.equal(history.latest_text.page,2);
+    assert.equal(history.latest_text.result,undefined);
+    const second=ok(await owner.request(url+'?page=2'));
+    assert.equal(history.latest_text.id,second.runs.find((r:Json)=>r.block==='text').id);
     assert.equal(history.failures.length,1);
     assert.equal(history.failures[0].block,'specifications');
     assert.equal(history.failures[0].error,'Ошибка формата');
@@ -1006,7 +1012,10 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await filtered()).total,0);
     await record('classification','running',25);
     assert.match((await filtered()).parts[0].failures[0].error,/истекло/);
+    await record('text','failed',0);
+    assert.equal(ok(await owner.request(url)).latest_text.status,'failed');
     await save(p,{number:'NEW-ID'});
+    assert.equal(ok(await owner.request(url)).latest_text,null);
     assert.deepEqual(ok(await owner.request(url)).failures,[]);
     assert.equal((await filtered()).total,0);
   });
