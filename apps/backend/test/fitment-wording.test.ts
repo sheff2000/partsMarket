@@ -97,3 +97,13 @@ it('keeps version names, engine power and check templates when a code cannot be 
   assert.match(warning.uk,/МКПП виключена/);
   assert.equal(warning.needs_review,true);
 });
+
+it('renders a legacy Hybrid label as a modification and preserves power units and engine variants',()=>{
+  const details={generation:'Hybrid',engine:'2.0'};
+  const copy=fitmentWording(details)!;
+  assert.match(copy.uk,/Модифікація — гібрид/);
+  assert.doesNotMatch(copy.ru,/Поколение/);
+  assert.equal(details.generation,'Hybrid');
+  for(const engine of ['2.5 PHEV, 3.3 MHEV','2.5 4x4 165 PS','2.5 dCi 174 cv','2.7 FLEXFUEL · 185 hp / 136 kW'])
+    assert.ok(fitmentWording({engine})?.ru.includes(engine.split(' ').at(-1)!));
+});

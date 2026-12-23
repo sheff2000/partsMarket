@@ -78,6 +78,44 @@ it('keeps the v8 vehicle contract and requires per-row guidance for v9',async()=
   assert.ok('fitment_incomplete' in result && result.fitment_incomplete);
 });
 
+it('requires model-year provenance in v10 and keeps gaps between explicitly listed years',async()=>{
+  const row={...vehicle,...guidance,basis:'Таблица 2022–2023.'};
+  assert.ok(!(await research(9,[row])).required.includes('year_basis'));
+  await assert.rejects(research(10,[row]),SearchError);
+  await assert.rejects(research(10,[{...row,year_basis:'estimated'}]),SearchError);
+  const listed=(year:string)=>({...row,year_from:year,year_to:year,year_basis:'listed',basis:'Таблица '+year});
+  const valid=[listed('2014'),listed('2015'),listed('2017'),{...row,year_basis:'range'}];
+  const {required,result}=await research(10,valid);
+  assert.ok(required.includes('year_basis'));
+  assert.deepEqual(result.vehicles,valid);
+  const invalid=await research(10,[...valid,{...row,year_basis:'listed',verdict:'excluded',restriction:''},
+    {...row,year_basis:'range',year_from:''},{...listed('2016'),year_basis:'range'}]);
+  assert.deepEqual(invalid.result.vehicles,valid);
+  assert.ok('fitment_incomplete' in invalid.result && invalid.result.fitment_incomplete);
+});
+
+it('preserves separate reference periods and exclusions without generating model years',async()=>{
+  const {source_url,...data}=vehicle;
+  const reference={...data,basis:'Открытый период',year_basis:'open',year_to:''};
+  const rows=[reference,{...reference,year_from:'2019'},
+    {...data,year_basis:'indirect',verdict:'excluded',basis:'Явное исключение по поколению'},
+    {...data,year_basis:'production',production_from:'2022-11',production_to:'2023-08'},
+    {...data,year_basis:'range',basis:'Таблица 2022–2023'}]
+    .map(item=>({...researchClaim.parse(item),source_url}));
+  const calls:{sql:string;params:unknown[]}[]=[];
+  const client={query:async(sql:string,params:unknown[])=>{
+    calls.push({sql,params});
+    return {rows:[{drafted:1,prior:[]}]};
+  }} as unknown as pg.PoolClient;
+  await saveLeads(client,{id:'run',part_id:'part',brand_id:'brand',brand:'Example',number:'01',started_by:'actor'},rows);
+  for(const {sql} of calls.slice(0,4)) assert.match(sql,/LEFT JOIN LATERAL generate_series\(.*\) yr ON false/);
+  assert.match(calls[4]!.sql,/generate_series\(.*\) yr ON true/);
+  assert.notEqual(calls[0]!.params[10],calls[1]!.params[10]);
+  assert.deepEqual(calls[2]!.params.slice(4,7),['2022','2023','excluded']);
+  assert.deepEqual(calls[3]!.params[8],{engine:'2.0',production_from:'2022-11',production_to:'2023-08'});
+  assert.deepEqual(calls[4]!.params[15],{basis:'Таблица 2022–2023',checks:[],year_basis:'range'});
+});
+
 it('accepts old and new MCP vehicles and keeps guidance outside conditions and proposal identity',async()=>{
   const draft={part_id:'00000000-0000-4000-8000-000000000001',brand:'Example',number:'01',
     part_revision:'1',brand_revision:'1',snapshot:'a'.repeat(64),block:'fitment',unknown:[],
@@ -85,7 +123,9 @@ it('accepts old and new MCP vehicles and keeps guidance outside conditions and p
   const parse=(extra:object)=>inputs.save_research_draft.parse({...draft,vehicles:[{...vehicle,...extra}]});
   assert.throws(()=>parse({checks:['other']}));
   assert.throws(()=>parse({basis:'x'.repeat(601)}));
-  const rows=[{},guidance,{checks:['body']},{basis:'Подтверждена АКПП, по МКПП нет данных.',restriction:'auto_only_evidence'}]
+  assert.throws(()=>parse({year_basis:'guessed'}));
+  const rows=[{},guidance,{checks:['body']},{basis:'Подтверждена АКПП, по МКПП нет данных.',restriction:'auto_only_evidence'},
+    {year_basis:'range',basis:'Таблица 2022–2023'}]
     .map(extra=>{
       const {source_url,...fields}=parse(extra).vehicles![0]!;
       const row=researchClaim.parse(fields);
@@ -106,6 +146,7 @@ it('accepts old and new MCP vehicles and keeps guidance outside conditions and p
   assert.deepEqual(calls[1]!.params[15],guidance);
   assert.deepEqual(calls[2]!.params[15],{basis:'',checks:['body']});
   assert.deepEqual(calls[3]!.params[15],{basis:rows[3]!.basis,checks:[],restriction:'auto_only_evidence'});
+  assert.deepEqual(calls[4]!.params[15],{basis:rows[4]!.basis,checks:[],year_basis:'range'});
 });
 
 it('does not silently discard changed guidance on overlapping years of one source',async()=>{

@@ -44,7 +44,7 @@ const dictionary={
 // words are not identifiers. Never assume that a bare number means litres.
 const code=/^(?=[A-Z0-9-]{2,12}$)(?=.*[0-9])(?=.*[A-Z])[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
 const reserved=/^(?:VIN|API|URL|WWW|ID|OEM|EPC|MCP|HTTP|HTTPS|WEB|SKU|OE|PDF|DOC|REF|NOTE|SRC|DB|BATCH|RUN|ALL|ANY|NOT|NO|OR|AND|FOR|BY|TO|BUT|EXC|SEE|TBD|UNK|NIL|YES|IF|FIT|USE|NON|WO|NA)$/i;
-const engineCode=/^(?:[A-Z]{2,3}|[A-Z]{1,2}-[A-Z]|DOHC|SOHC|CTDi|PHEV|VTEC|CRDi|T-GDI|TFSI|VVT-i|VVT-iE|i-VTEC|D-4D|4x4)$/;
+const engineCode=/^(?:[A-Z]{2,3}|[A-Z]{1,2}-[A-Z]|DOHC|SOHC|CTDi|PHEV|MHEV|dCi|FLEXFUEL|VTEC|CRDi|T-GDI|TFSI|VVT-i|VVT-iE|i-VTEC|D-4D|4x4)$/;
 const trim=/^(?:[A-Z]{1,3}(?:-[A-Z]{1,3})?|A-SPEC|TECH|Hybrid|Pure|Luxe|Sensory|Titanium|High|Sport|Base|Limited|Touring|Premium|Platinum|Luxury|Advance|Technology|Special|Edition|Plus|Custom|Select|Signature|Standard|Executive|Elite|Black|Grand|Off-Road|Trail|Performance|Comfort|Style)$/;
 function token(field:Field,s:string):Text|null {
   const mapped=field==='trim'||field==='generation'?undefined:dictionary[field].get(s.toLowerCase());
@@ -90,8 +90,8 @@ function token(field:Field,s:string):Text|null {
 
 function translate(field:Field,value:string):Text|null {
   if(field==='engine') {
-    const kw=/^(.+?) ([1-9]\d{0,3} kW)$/.exec(value);
-    if(kw && !kw[1]!.includes('·') && !kw[1]!.includes('kW')) {
+    const kw=/^(.+?) ([1-9]\d{0,3} (?:kW|PS|cv|hp|hk))$/.exec(value);
+    if(kw && !kw[1]!.includes('·') && !/(?:kW|PS|cv|hp|hk)$/.test(kw[1]!)) {
       const engine=translate(field,kw[1]!);
       return engine && join([engine,pair(kw[2]!)],', ');
     }
@@ -122,6 +122,11 @@ function translate(field:Field,value:string):Text|null {
 export function fitmentWording(details:Record<string,string>):Text|null {
   for(const key of Object.keys(details)) {
     if(!Object.hasOwn(labels,key) && key!=='production_from' && key!=='production_to') return null;
+  }
+  // Earlier observations sometimes filed the powertrain as a generation.
+  if(details.generation==='Hybrid' && !details.modification) {
+    details={...details,modification:details.generation};
+    delete details.generation;
   }
   const result:Text[]=[];
   for(const field of fields) {

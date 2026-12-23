@@ -1,3 +1,4 @@
+import { baseVehicle } from './model.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -92,14 +93,17 @@ export function registerFitment(route:Route,fail:Fail,audit:Audit) {
   });
   route('put',path,'catalog.manage',async(c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);
-    const id=z.uuid().parse(req.params.id),d=change.parse(req.body),v=d.claim;
+    const id=z.uuid().parse(req.params.id),d=change.parse(req.body);
+    const normalized=baseVehicle(d.claim,conditions(d.claim));
+    if(!normalized) return fail(400,'Сверьте индекс модели, поколение и исполнение.');
+    const v={...d.claim,model:normalized.model};
     const key=await lockEvidence(fail,c,id,d);
     const old=d.id ? (await c.query('SELECT * FROM fitment.review_claims WHERE part_id=$1 AND id=$2',[id,d.id])).rows[0] : null;
     if (d.id && !old) fail(404,'Запись не найдена.');
     if ((old?.revision??'0')!==d.revision) fail(409,'Запись изменилась. Сверьте данные заново.');
     if(old?.reference_reason && d.decision==='confirmed' && v.verdict==='uncertain')
       fail(400,'Сверьте модель и применяемость по источнику или оставьте запись справочной.');
-    const details=conditions(v);
+    const {details}=normalized;
     if(d.whole_year && (v.verdict!=='fits' || Object.keys(details).length || v.note || d.decision!=='confirmed'))
       fail(400,'Для точной связи подтвердите все исполнения без ограничений.');
     if(d.decision==='confirmed' && (!v.year_from || v.year_from!==v.year_to))

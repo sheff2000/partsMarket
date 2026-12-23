@@ -1,3 +1,4 @@
+import { consolidateModels } from '../src/fitment/consolidate.js';
 import { batchHints } from '../src/specifications/hints.js';
 import { vocabulary, searchVocabulary } from '../src/specifications/vocabulary.js';
 import { specificationReport } from '../src/specifications/report.js';
@@ -139,6 +140,14 @@ const mockResearch = {
           {path:['Двигатель'],parent:[],name:'Двигатель и системы',reason:'Объединить узлы'},
           {path:['Двигатель'],parent:['Двигатель'],name:'Цикл',reason:'Недопустимо'}] }),
     };
+    if(result.vehicles && body.text.format.schema.properties.vehicles.items.required.includes('year_basis')) {
+      for(const row of result.vehicles) {
+        const {year_from:from,year_to:to}=row;
+        const year_basis=!from&&!to?'production':!from||!to?'open':from===to?'listed':'range';
+        const period=year_basis==='range'?from+'–'+to:from||to;
+        Object.assign(row,{year_basis,basis:'Таблица по полному номеру '+period});
+      }
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
       { type: 'web_search_call', status: 'completed', action: { sources: (specs || body.text.format.name==='part_fitment'?pages:pages.slice(0,1)).map(url=>({url})) } },
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] },
@@ -1492,7 +1501,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       run=ok(await owner.request(history)).runs[0];
     }
     assert.equal(run.status,'completed');
-    assert.equal(run.prompt_version,9);
+    assert.equal(run.prompt_version,10);
     const job=async()=> (await db.query('SELECT * FROM fitment.jobs WHERE run_id=$1',[run.id])).rows[0];
     assert.equal((await job()).attempts,0);
     await db.query("UPDATE fitment.jobs SET retry_at=now()+interval '1 day' WHERE run_id<>$1",[run.id]);
@@ -2898,8 +2907,14 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await saveBlock('fitment',{vehicles:[{...car,model:'Summit'},
         {...car,model:'Summit',year_from:'2024',year_to:'2024'},
         {...car,model:'Summit',engine:'XYZ'},
-        {...car,model:'Rapids',basis:'Каталог. МКПП исключена.',restriction:'no_manual',
-          checks:['position'],note:'Сведения каталога о применяемости. Проверить год и исполнение по VIN.'}]},7);
+        ...['open','production','indirect'].map(year_basis=>({...car,model:'Reference',year_basis})),
+        {...car,model:'Reference',year_basis:'open',year_to:'2023'},
+        {...car,model:'Rapids',year_basis:'range',basis:'Каталог 2021–2022. МКПП исключена.',restriction:'no_manual',
+          checks:['position'],note:'Сведения каталога о применяемости. Проверить год и исполнение по VIN.'}]},11);
+      const references=(await read()).fitment.filter((r:Json)=>r.model==='Reference');
+      assert.equal(references.length,4);
+      assert.ok(references.every((r:Json)=>r.model_year===null && r.reference_reason==='missing_year'));
+      assert.deepEqual(references.map((r:Json)=>r.guidance.year_basis).sort(),['indirect','open','open','production']);
       const guided={...car,model:'Highland',note:'',basis:'Таблица. МКПП исключена.',
         checks:['market'],restriction:'no_manual'};
       await submit(await input('fitment',{vehicles:[guided,{...guided,restriction:'no_automatic',basis:'АКПП исключена.'}]}),true);
@@ -3442,5 +3457,37 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await current()).released,0);
     assert.deepEqual(await publicSpecs(p),[]);
     assert.equal((await planSpecs(stage)).summary.changed,1);
+  });
+
+  it('keeps hybrid conditions on the base model and consolidates only redundant annual links',async()=>{
+    const p=await part(),path='/api/fitment/parts/'+p.id;
+    const claim={...vehicleClaim,make:'Honda',model:'Accord Hybrid',generation:'',modification:'',engine:'',trim:'EX'};
+    const base={...basis(p),revision:'0',decision:'confirmed',url:'https://example.org/example-hybrid',claim};
+    const result=ok(await owner.request(path,'PUT',base));
+    const first=result.claims[0];
+    assert.equal(first.model,'Accord');
+    assert.equal(first.details.engine,'Hybrid');
+    assert.equal(ok(await owner.request('/api/fitment/vehicles','POST',
+      {make:'Honda',model:'Accord Hybrid',model_year:2023})).id,first.vehicle_id);
+    status(await owner.request(path,'PUT',{...base,whole_year:true,url:'https://example.org/all',
+      claim:{...claim,trim:'',note:'',market:'',production_from:'',production_to:''}}),400);
+    const q=ok(await owner.request(path,'PUT',{...base,url:'https://example.org/q7',
+      claim:{...claim,make:'Audi',model:'Q7 4M'}}));
+    assert.ok(q.claims.some((r:Json)=>r.model==='Q7' && r.details.generation==='4M'));
+    await db.query('BEGIN');
+    try {
+      const legacy=(await db.query("SELECT vehicles.register('Honda','Accord Hybrid',2023,$1) AS id",[ownerId])).rows[0].id;
+      await db.query('INSERT INTO fitment.part_links VALUES ($1,$2)',[p.id,legacy]);
+      await db.query(`UPDATE fitment.claims SET model='Accord Hybrid',vehicle_id=$1,details=details-'engine',
+        proposal_key='["honda","accordhybrid",2023,"old"]',revision=2 WHERE id=$2`,[legacy,first.id]);
+      assert.deepEqual(await consolidateModels(db),{claims:1,cars:1,links:1});
+      assert.deepEqual(await consolidateModels(db),{claims:0,cars:0,links:0});
+      const moved=(await db.query('SELECT * FROM fitment.claims WHERE id=$1',[first.id])).rows[0];
+      assert.equal(moved.vehicle_id,first.vehicle_id);
+      assert.equal(moved.decision,'confirmed');
+      assert.equal(moved.details.engine,'Hybrid');
+      assert.equal(moved.details.trim,'EX');
+      assert.equal(moved.revision,'3');
+    } finally {await db.query('ROLLBACK');}
   });
 });

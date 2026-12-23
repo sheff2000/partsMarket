@@ -1,10 +1,11 @@
+import { modelRule } from './model.js';
 import { checkedGuidance, conflictingGuidance, type ReviewedNote } from './guidance.js';
 import { noteKind, reminder } from './notes.js';
 import { fitmentWording } from './wording.js';
 
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v4';
+export const fitmentRule='annual-fitment-v5';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
@@ -14,6 +15,7 @@ export type Evidence={
   run_id?:string|null; findings?:string|null; incomplete?:boolean;
   original_make?:string;original_model?:string;original_year?:number|null;
   make?:string;model?:string;guidance?:unknown;
+  source_year_from?:number|null;source_year_to?:number|null;linked?:boolean;
 };
 export type Spelling={scope:string;key:string};
 
@@ -81,7 +83,7 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean,revi
     const bundles=new Map<string,Evidence[]>();
     const hints=[];
     for(const row of group) {
-      if(row.protected || row.decision!=='pending') reasons.add('protected');
+      if(row.linked || row.protected || row.decision!=='pending') reasons.add('protected');
       if(row.stale) reasons.add('stale');
       if(row.conflict) reasons.add('conflict');
       if(row.decision!=='pending') continue;
@@ -92,7 +94,7 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean,revi
       const hint=checkedGuidance(row);
       if(!hint || (hint.restriction && row.page!=='exact')) reasons.add('findings');
       else hints.push({details:row.details,hint:reviewedNote??hint});
-      if(suspect(row)) reasons.add('name');
+      if(suspect(row) || modelRule(row.display_make,row.display_model)) reasons.add('name');
       if(Object.values(row.details).some(value=>typeof value!=='string' || /https?:|www\.|[<>@]/i.test(value))) reasons.add('unsafe_details');
       if(row.page==='mismatch') reasons.add('mismatch');
       if(row.verdict!=='fits') continue;

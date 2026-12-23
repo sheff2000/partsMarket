@@ -3,7 +3,7 @@ import {locate,locateInstructions} from './location.js';
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
 import { relation, proposal as relationProposal } from '../relations/claims.js';
-import { guidedProposal, proposed, researchClaim, restrictionInstructions } from '../fitment/claims.js';
+import { guidedProposal, proposed, researchClaim, restrictionInstructions, yearBasis, yearInstructions } from '../fitment/claims.js';
 import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
 
@@ -33,6 +33,7 @@ const documentedFitment=fitment.extend({sources:z.array(source.extend({
   brand:z.string(),number:z.string(),origin:z.enum(['manufacturer','catalog','dealer','other']),
 }))});
 const guidedFitment=documentedFitment.extend({vehicles:z.array(guidedProposal)});
+const datedFitment=guidedFitment.extend({vehicles:z.array(guidedProposal.extend({year_basis:yearBasis}))});
 const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
@@ -91,10 +92,11 @@ const relationInstructions=[
   'Не определяй оригинал по одному бренду, марке автомобиля, внешнему сходству или упоминанию номера в списке без роли. Если статус оригинала не установлен, укажи сомнения в uncertainty. alternative — другая деталь как возможный аналог исходной. pair — парная сторона, hardware — крепёж, required_with — обязательна для установки, optional_with — дополнительная, same_assembly — тот же узел, service_kit — сервисный комплект, repair_related — для сопутствующего ремонта. Не считай рекомендацию продавца доказательством обязательности, комплекта или взаимозаменяемости.',
   'В reason укажи конкретное основание связи. В conditions передай ограничения исполнения, рынка, сроков, направления и дополнительные необходимые детали. quantity — строка с целым количеством для установки, если указано явно. Неизвестные поля оставь пустыми. Не выдумывай бренд или номер. Если связи не найдены, верни пустой relations. Противоречия объясни в uncertainty.',
 ].join('\n');
-const fitmentInstructions=[
-  'Собери до 64 утверждений о применяемости полного артикула. Проверь несколько независимых источников, включая каталог изготовителя, дилерские таблицы и исключения. Ищи все подтверждённые модели и модельные годы. Перечисли пробелы охвата в uncertainty. source_url строго из sources.',
+const fitmentInstructions=(dated:boolean)=>[
+  dated?'Дай достаточно надёжных сведений для подбора по точному артикулу. Используй прямые таблицы применяемости. При достаточном подтверждении не продолжай поиск ради дополнительных версий, лет или количества строк. Дополнительный источник нужен при существенном сомнении. Не пропускай известные ограничения и исключения. До 64 строк, source_url строго из sources.':'Собери до 64 утверждений о применяемости полного артикула. Проверь несколько независимых источников, включая каталог изготовителя, дилерские таблицы и исключения. Ищи все подтверждённые модели и модельные годы. Перечисли пробелы охвата в uncertainty. source_url строго из sources.',
   'Только после поиска сверь написание с vehicle_vocabulary.models и их вариантами имён. Словарь неполный, сам по себе не доказывает применяемость. Не переноси из него годы и условия. При сомнении в названии верни исходное с verdict uncertain.',
-  'В make и model только марка и модель, без года, рынка, поколения, кузова, мотора и комплектации. Одно сочетание условий и источника на строку. Соседние подтверждённые годы с одинаковыми условиями объедини в диапазон. Не заполняй промежутки.',
+  'В make и model только марка и модель, без года, рынка, поколения, кузова, мотора и комплектации. Одно сочетание условий и источника на строку. Не заполняй промежутки.',
+  dated?yearInstructions:'Соседние подтверждённые годы с одинаковыми условиями объедини в диапазон.',
   'make и model — марка и модель автомобиля. generation — поколение или код кузова, modification — модификация. engine — двигатель с кодом, trim — комплектация, body — кузов, transmission, drive, equipment — коробка, привод, оборудование и коды опций. market — рынок автомобиля, не страна магазина.',
   'Комплектации с одинаковыми условиями перечисли в trim. Не комбинируй сведения разных источников. Отсутствие комплектации не означает применимость ко всем версиям. Если условия отличаются, верни отдельные строки. Каждый подтверждённый рынок укажи отдельно. Не выводи рынок из адреса сайта, языка или местонахождения продавца. При отсутствии данных оставь market пустым. Различай Европу и ЕС.',
   'Сохраняй отличающие модели индексы, если они входят в название модели в каталоге производителя. Не переноси применяемость с модели с индексом на модель без него и обратно. При неоднозначном сокращении используй uncertain. Одного отсутствия сведений недостаточно даже для отдельной строки.',
@@ -107,7 +109,7 @@ const fitmentInstructions=[
 const fitmentGuidance=[
   'Для каждой строки заполни basis и checks. В basis кратко укажи, что именно на этой странице подтверждает вывод для данного артикула, автомобиля и модельных лет. Это обязательное внутреннее обоснование до 600 символов. Не прячь в нём ограничения.',
   'В checks укажи только уместные коды того, что покупателю стоит дополнительно сверить. Если таких уточнений нет, верни []. Не добавляй общий список на всякий случай. Коды не подтверждают фактов и не заменяют поля условий.',
-  'Коды engine, transmission, body, trim, market, drive, equipment соответствуют одноимённым полям. production — дата выпуска, assembly — место сборки, cooling — система охлаждения, position — место установки, quantity — количество, dimensions — размеры, kit — состав комплекта, oe — оригинальный номер.',
+  'Коды engine, transmission, body, trim, market, drive, equipment соответствуют одноимённым полям. production — дата выпуска, assembly — место сборки, cooling — система охлаждения, position — место установки, quantity — количество, dimensions — размеры, kit — состав комплекта, oe — оригинальный номер, oil_cooler — наличие встроенного масляного радиатора.',
   'Например, при прямом подтверждении для двигателя 2.0 Hybrid запиши его в engine. Если стоит дополнительно сверить комплектацию, укажи checks=["trim"]. Отсутствие сведений о 1.5 Turbo не доказывает несовместимость.',
   restrictionInstructions,
   'Отдельные исключения передавай строками excluded с собственными условиями и основанием. Сомнения в марке, модели, модельном годе или артикуле обозначь uncertain. Не переноси годы между вариантами. Неразобранную оговорку сохрани в note для проверки, даже если в checks есть связанный код.',
@@ -149,7 +151,8 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   if (input.block==='translation' && !original) throw new SearchError('Нет русского текста для перевода.');
   const pageIdentity=input.block==='fitment' && input.prompt_version>=8;
   const guided=pageIdentity && input.prompt_version>=9;
-  const fitmentSchema=guided?guidedFitment:pageIdentity?documentedFitment:fitment;
+  const dated=guided && input.prompt_version>=10;
+  const fitmentSchema=dated?datedFitment:guided?guidedFitment:pageIdentity?documentedFitment:fitment;
   const schema = { vehicle_copy, localization, translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment:fitmentSchema, relations, locate }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
@@ -159,7 +162,7 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     'Если partial=true, справочник неполный. Для category_paths используй текущие пути, даже если предлагаешь изменение дерева.',
     'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
-  const task = { vehicle_copy:vehicleInstructions, localization:localizationInstructions, translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
+  const task = { vehicle_copy:vehicleInstructions, localization:localizationInstructions, translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions(dated), relations:relationInstructions,locate:locateInstructions }[input.block];
   const instructions = translating || vision || input.block==='vehicle_copy' ? task : guidance + '\n' + task +
     (pageIdentity?'\nДля каждой страницы укажи в sources бренд детали и полный артикул с ведущими нулями (brand, number) именно как на странице. Не подставляй из запроса. Если не видны, оставь пустыми. origin — manufacturer для изготовителя, catalog для каталога деталей, dealer для дилера, other для остальных и при сомнении.':'')+
     (guided?'\n'+fitmentGuidance:'');

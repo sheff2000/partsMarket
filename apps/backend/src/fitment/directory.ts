@@ -1,3 +1,4 @@
+import { modelRule } from './model.js';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { webUrl } from '../content/routes.js';
@@ -28,6 +29,7 @@ export function directoryRoutes(route:Route,fail:Fail,audit:Audit) {
   route('post',path,'catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
     const d=annual.parse(req.body);
+    d.model=modelRule(d.make,d.model)?.model??d.model;
     const {id}=(await c.query('SELECT vehicles.register($1,$2,$3,$4) AS id',[d.make,d.model,d.model_year,actor.id])).rows[0];
     await audit(c,actor,'vehicles.registered','vehicles.cars',id,'success',{make:d.make,model:d.model,year:String(d.model_year)});
     return (await c.query('SELECT * FROM vehicles.directory WHERE id=$1',[id])).rows[0];
@@ -38,6 +40,8 @@ export function directoryRoutes(route:Route,fail:Fail,audit:Audit) {
     await c.query('SELECT pg_advisory_xact_lock(742001,34)');
     const car=(await c.query('SELECT * FROM vehicles.directory WHERE id=$1',[id])).rows[0];
     if(!car) fail(404,'Автомобиль не найден.');
+    if(d.kind==='model' && modelRule(car.make,d.name))
+      fail(409,'Укажите поколение или исполнение в условиях применяемости.');
     const added=d.kind==='make'
       ? await c.query('INSERT INTO vehicles.make_names(make_id,name) VALUES($1,$2) ON CONFLICT DO NOTHING',[car.make_id,d.name])
       : await c.query('INSERT INTO vehicles.model_names(make_id,model_id,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',

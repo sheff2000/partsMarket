@@ -22,6 +22,7 @@ const evidence=`WITH pages AS MATERIALIZED (
 )
 SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
   coalesce(to_jsonb(original)->'guidance','{}'::jsonb) AS guidance,
+  f.source_year_from,f.source_year_to,link.vehicle_id IS NOT NULL AS linked,
   f.run_id,f.revision,f.source_revision,f.current_revision,f.url,s.page_brand,s.page_number,s.origin,s.findings,
   f.make,f.model,coalesce(s.incomplete,false) AS incomplete,
   coalesce('id:'||old_make.make_id,'name:'||(f.proposal_key::jsonb->>0)) AS original_make,
@@ -42,6 +43,7 @@ SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_
 FROM fitment.review_claims f JOIN fitment.claims original ON original.id=f.id
 JOIN catalog.parts p ON p.id=f.part_id JOIN catalog.brands b ON b.id=p.brand_id
 JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+LEFT JOIN fitment.part_links link ON link.part_id=f.part_id AND link.vehicle_id=f.matched_vehicle
 LEFT JOIN pages s ON s.part_id=f.part_id AND s.id=f.run_id AND s.url=f.url
 LEFT JOIN vehicles.make_names old_make ON f.revision>1 AND old_make.key=f.proposal_key::jsonb->>0
 LEFT JOIN vehicles.model_names old_model ON old_model.make_id=old_make.make_id AND old_model.key=f.proposal_key::jsonb->>1
@@ -67,6 +69,7 @@ export async function fitmentReport(pool:pg.Pool) {
     const reasons:Record<string,number>={},namesToReview=new Set<string>();
     const makes=new Set<string>(),models=new Set<string>(),cars=new Set<string>(),parts=new Set<string>(),notes=new Set<string>();
     const recognized=new Set<string>(),unresolved=new Set<string>(),readyParts=new Set<string>(),readyCars=new Set<string>();
+    const annual={from_range:0,single_year:0,other:0,existing_car_pairs:0,already_linked:0};
     let existing=0,conditions=0,multiSource=0,readyExisting=0,copyReview=0,after:string|null=null;
     for(;;) {
       const page:pg.QueryResult<{part_id:string}>=await c.query(`SELECT DISTINCT part_id FROM fitment.claims
@@ -75,14 +78,22 @@ export async function fitmentReport(pool:pg.Pool) {
       const {rows,groups}=await fitmentPage(c,page.rows.map(r=>r.part_id),suspect);
       for(const r of rows) if(r.decision==='pending' && r.verdict==='fits') {
         count.pending_fits++;
+        if(r.model_year!==null) {
+          if(r.source_year_from && r.source_year_to && r.source_year_from<r.source_year_to) annual.from_range++;
+          else if(r.source_year_from===r.model_year && r.source_year_to===r.model_year) annual.single_year++;
+          else annual.other++;
+        }
         if(r.reference_reason) count.reference_fits++;
         else if(!r.protected && r.note.trim()) {
           (classifyNote(r)==='unresolved'?unresolved:recognized).add(noteKey(r));
         }
       }
+      const linked=new Set(rows.filter(r=>r.linked).map(r=>r.id));
       for(const g of groups) {
         if(!g.conditions.length) {count.no_positive++;continue;}
         count.annual_pairs++;
+        if(g.existing) annual.existing_car_pairs++;
+        if(linked.has(g.first)) annual.already_linked++;
         if(g.outcome==='ready') {
           count.ready++;
           if(g.conditions.some(b=>!b.wording)) copyReview++;
@@ -107,7 +118,7 @@ export async function fitmentReport(pool:pg.Pool) {
       after=page.rows.at(-1)!.part_id;
       if(page.rows.length<100) break;
     }
-    return {rule:fitmentRule,...count,reasons,names_to_review:namesToReview.size,
+    return {rule:fitmentRule,...count,annual,reasons,names_to_review:namesToReview.size,
       candidate_scope:{parts:readyParts.size,existing_car_pairs:readyExisting,new_cars:readyCars.size,copy_review:copyReview},
       positive_note_groups:{recognized:[...recognized].filter(k=>!unresolved.has(k)).length,unresolved:unresolved.size},
       if_notes_clear:{pairs:count.ready+count.check_notes,parts:parts.size,

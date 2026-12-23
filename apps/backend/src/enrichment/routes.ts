@@ -150,7 +150,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const blocks=single ? [single.block] : ('blocks' in d && d.blocks ? d.blocks : [d.block!]);
     // Choose before dispatch so a paid result can be stored on either schema.
     const fitmentVersion=blocks.includes('fitment') && (await c.query(`SELECT FROM pg_attribute
-      WHERE attrelid='fitment.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 9 : 8;
+      WHERE attrelid='fitment.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 10 : 8;
     const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {

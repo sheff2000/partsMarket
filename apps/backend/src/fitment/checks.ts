@@ -1,6 +1,6 @@
 export const checkCodes=[
   'engine','transmission','body','trim','market','drive','production','assembly',
-  'equipment','cooling','position','quantity','dimensions','kit','oe',
+  'equipment','cooling','position','quantity','dimensions','kit','oe','oil_cooler',
 ] as const;
 export type CheckCode=typeof checkCodes[number];
 
@@ -20,6 +20,7 @@ const checks:Record<CheckCode,Text>={
   quantity:{ru:'необходимое количество деталей',uk:'потрібну кількість деталей'},
   dimensions:{ru:'размеры детали',uk:'розміри деталі'},
   kit:{ru:'состав комплекта',uk:'склад комплекту'},
+  oil_cooler:{ru:'наличие встроенного масляного радиатора',uk:'наявність вбудованого оливного радіатора'},
   oe:{ru:'оригинальный номер детали',uk:'оригінальний номер деталі'},
 };
 

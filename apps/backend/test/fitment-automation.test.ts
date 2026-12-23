@@ -113,3 +113,42 @@ it('guards gearbox exclusions across the entire annual pair and requires explici
   assert.equal(group({guidance},{id:'2',guidance:other})[0]!.outcome,'review');
   assert.equal(group({guidance},{id:'2',guidance:other,model_year:2024})[0]!.outcome,'ready');
 });
+
+it('requires direct model years in the rationale and a matching original period for every derived row',()=>{
+  const annual=(year_basis:string,basis:string,from=2021,to=2024,year=2023)=>group({
+    model_year:year,source_year_from:from,source_year_to:to,guidance:{year_basis,basis,checks:[]},
+  })[0]!.outcome;
+  assert.equal(annual('listed','Из таблицы 2023.',2023,2023),'ready');
+  assert.equal(annual('range','Применяемость 2021 – 2024.'),'ready');
+  assert.equal(annual('range','2021-2024',2021,2024,2025),'review');
+  assert.equal(group({source_year_from:2021,source_year_to:2024,findings:'Таблица недавних покупок',
+    guidance:{year_basis:'range',basis:'2021–2024',checks:[]}})[0]!.outcome,'review');
+  for(const reason of ['2021, 2024','2021–2024, пропуск 2022','2021-03 – 2024-05',
+    'Заголовок 2021–2024','Список покупок 2021–2024','2021–2023','Выпускается с 2021 года'])
+    assert.equal(annual('range',reason),'review',reason);
+  for(const reason of ['2023-09','03/2023','2023–','Соседняя модель 2022 и 2023','2022'])
+    assert.equal(annual('listed',reason,2023,2023),'review',reason);
+  for(const kind of ['production','open','indirect','listed'])
+    assert.equal(annual(kind,'2021–2024'),'review',kind);
+});
+
+it('distinguishes the car directory from an existing link to this part',()=>{
+  assert.equal(group({matched_vehicle:'known',linked:false})[0]!.outcome,'ready');
+  assert.deepEqual(group({matched_vehicle:'known',linked:true})[0]!.reasons,['protected']);
+});
+
+it('normalizes only documented versions and keeps a stable proposal identity',async()=>{
+  const {baseVehicle}=await import('../src/fitment/model.js');
+  const {proposalHash}=await import('../src/fitment/claims.js');
+  const h={make:'Honda',model:'Accord Hybrid'};
+  const normalized=baseVehicle(h,{trim:'Sport',modification:'Direct Drive Unit'})!;
+  assert.equal(normalized.model,'Accord');
+  assert.equal(normalized.details.engine,'Hybrid');
+  assert.equal(normalized.details.modification,'Direct Drive Unit');
+  assert.equal(proposalHash('fits',normalized.details,''),proposalHash('fits',
+    {engine:'Hybrid',trim:'Sport',modification:'Direct Drive Unit'},''));
+  assert.equal(baseVehicle({make:'Honda',model:'Accord Tourer'}, {})!.model,'Accord Tourer');
+  assert.equal(baseVehicle({make:'Other',model:'Accord Hybrid'}, {})!.model,'Accord Hybrid');
+  assert.equal(baseVehicle({make:'Audi',model:'Q7 4M'},{generation:'4L'}),null);
+  assert.deepEqual(baseVehicle({make:'Subaru',model:'Impreza GK'},{}),{model:'Impreza',details:{generation:'GK'}});
+});
