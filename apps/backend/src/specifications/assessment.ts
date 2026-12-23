@@ -11,7 +11,7 @@ const attribute = z.object({
 const attributes = z.array(attribute);
 type Attribute = z.infer<typeof attribute> & {original_parameter?:string;original_unit?:string};
 type Source = {
-  url:string; revision:string|null; decision:string|null; stale:boolean;
+  id?:string; original?:boolean; url:string; revision:string|null; decision:string|null; stale:boolean;
   identity:'exact'|'missing'|'mismatch';
 };
 type Current = {

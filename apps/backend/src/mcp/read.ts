@@ -1,3 +1,4 @@
+import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence, readSources } from '../content/routes.js';
@@ -115,4 +116,23 @@ export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
     sources:current.slice(0,30).map(({id,url,source_name,decision,revision,findings})=>
       ({id,url,source_name,decision,revision,findings:findings.slice(0,500)})),
     partial:current.length>30 || values.length>100 || media.length>50 || fitment.length>100 || relations.length>50};
+}
+
+// Do not send manager suggestions, source contents, values or decisions from
+// the type to Codex. Each detail must still be verified separately via get_part.
+export async function reworkList(db:pg.PoolClient,q:Input<'get_specification_rework'>) {
+  const {type_id,parts,parameter_ids,after,limit=10}=q;
+  const types=type_id?[type_id]:(await db.query(`SELECT DISTINCT type_id FROM taxonomy.part_type_assignments
+    WHERE part_id=ANY($1) AND type_id IS NOT NULL ORDER BY type_id`,[parts])).rows.map(r=>r.type_id as string);
+  const rows=[];
+  for(const type of types) {
+    const {result}=await inspectRework(db,{type_id:type,parts,parameter_ids,after,limit:20});
+    const fields=new Map(result.fields.map(f=>[f.id,f]));
+    for(const item of result.items) rows.push({...item,type_id:type,gaps:item.gaps.map(g=>{
+      const {name,kind,unit}=fields.get(g.parameter_id)!;
+      return {...g,name,kind,unit};
+    })});
+    if(type_id) return {items:rows.slice(0,limit),next:rows.length>limit?rows[limit-1]!.id:result.next};
+  }
+  return page(rows.sort((a,b)=>a.id<b.id?-1:1),limit);
 }

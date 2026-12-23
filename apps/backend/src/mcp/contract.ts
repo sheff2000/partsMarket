@@ -51,7 +51,11 @@ const payloads={
 };
 const payloadFor={specifications:'attributes', text:'text',classification:'classification',media:'materials',
   fitment:'vehicles',relations:'relations'} as const;
+const selection=z.array(id).min(1).max(20).refine(a=>new Set(a.map(s=>s.toLowerCase())).size===a.length);
 export const inputs = {
+  get_specification_rework:z.strictObject({
+    type_id:id.optional(),parts:selection.optional(),parameter_ids:selection.optional(),...paging,
+  }).refine(q=>!!q.type_id || !!q.parts),
   search_parts:z.strictObject({...filters,number:field(200).optional(),name:field(200).optional()}),
   get_pending_parts:z.strictObject({...filters,block:block.optional(),state:z.enum(['empty','review','stale']).optional()}),
   get_part:z.strictObject({part_id:id}),

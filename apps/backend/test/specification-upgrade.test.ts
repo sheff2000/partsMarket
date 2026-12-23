@@ -49,7 +49,7 @@ it('upgrades populated 0039 without publishing, inventing missing evidence or lo
     await db.query('COMMIT');
     const values=async()=> (await db.query('SELECT * FROM specs.checked_values ORDER BY parameter_id')).rows;
     const before=await values();
-    assert.deepEqual((await applyMigrations(db)).slice(0,3),['0040_specification_history.sql','0041_specification_actions.sql','0042_specification_terms.sql']);
+    assert.deepEqual(await applyMigrations(db),['0040_specification_history.sql','0041_specification_actions.sql','0042_specification_terms.sql','0043_specification_rematch.sql']);
     assert.deepEqual(await applyMigrations(db),[]);
     assert.deepEqual(await values(),before);
     assert.equal((await db.query('SELECT FROM specs.actions')).rowCount,0);

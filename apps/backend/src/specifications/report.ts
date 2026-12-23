@@ -6,7 +6,7 @@ import type { Parameter } from './vocabulary.js';
 // a dismissal or an identity change. Keep comparisons in catalog.strict_key.
 const snapshots=`WITH latest AS MATERIALIZED (
   SELECT DISTINCT ON (part_id) part_id,id,batch_id,brand_id,brand,number,status,origin,
-    seen_at,dismissed_at,result
+    seen_at,dismissed_at,finished_at,result
   FROM enrichment.runs
   WHERE block='specifications' AND ($1::uuid[] IS NULL OR part_id=ANY($1::uuid[]))
     AND ($2::uuid IS NULL OR part_id>$2)
@@ -24,7 +24,10 @@ SELECT r.part_id,t.type_id,p.revision AS part_revision,b.revision AS brand_revis
       AND d.brand_id=r.brand_id AND catalog.strict_key(d.brand)=catalog.strict_key(r.brand)
       AND catalog.strict_key(d.number)=catalog.strict_key(r.number) AND a->>'parameter' IS NOT NULL
   ) AS prior_rejections,
-  ARRAY(SELECT jsonb_build_object('url',src->>'url','revision',s.revision::text,'decision',s.decision,
+  ARRAY(SELECT jsonb_build_object('url',src->>'url','id',s.id,
+    'original',s.revision=1 AND (s.run_id=r.id OR (s.recorded_at<=r.finished_at
+      AND s.source_name=src->>'source_name' AND s.original_name=src->>'original_name' AND s.findings=src->>'findings')),
+    'revision',s.revision::text,'decision',s.decision,
     'stale',s.brand_id<>p.brand_id OR catalog.strict_key(s.brand_name)<>catalog.strict_key(b.name)
       OR catalog.strict_key(s.number)<>n.strict_key,
     'identity',CASE WHEN NOT (src ? 'brand' OR src ? 'number') THEN 'missing'
@@ -50,8 +53,7 @@ export async function definitions(c:pg.PoolClient) {
     false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.parameters`)).rows;
 }
 
-async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]) {
-  const types=[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))];
+export async function typeTerms(c:pg.PoolClient,types:string[],parameters:Parameter[]) {
   const terms=new Map<string,Map<string,Parameter>>();
   if(types.length && (await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready) {
     const byId=new Map(parameters.map(p=>[p.id,p]));
@@ -64,6 +66,11 @@ async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]
       terms.get(t.type_id)!.set(t.term_key,target);
     }
   }
+  return terms;
+}
+
+async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]) {
+  const terms=await typeTerms(c,[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))],parameters);
   return rows.map(row=>assessSpecifications(row,parameters,row.type_id?terms.get(row.type_id):undefined));
 }
 

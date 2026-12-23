@@ -1,3 +1,4 @@
+import { rework, reworkQuery } from './rework.js';
 import { registerTerms } from './terms.js';
 import { registerActions } from './actions.js';
 import { valueHistory } from './history.js';
@@ -58,6 +59,10 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     if (!actor.permissions.includes('catalog.read')) fail(403);
     const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameter.parse(req.body));
     return {parameter:{id,name,kind,unit,common,options}};
+  });
+  route('post','/api/specifications/rework','catalog.read',async(c,req)=>{
+    await c.query('SET LOCAL jit=off');
+    return rework(c,reworkQuery.parse(req.body));
   });
   registerActions(route,fail,audit);
   registerTerms(route,fail,audit);

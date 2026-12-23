@@ -1,3 +1,4 @@
+import { rematch, planRematch, saveRematched } from './rematch.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -14,9 +15,11 @@ const rollbackScope=z.discriminatedUnion('scope',[
   z.strictObject({scope:z.literal('block'),part_id:id}),
   z.strictObject({scope:z.literal('run'),run_id:id}),
   z.strictObject({scope:z.literal('batch'),batch_id:id}),
+  z.strictObject({scope:z.literal('rematch'),rematch_id:id}),
   z.strictObject({scope:z.literal('stage'),stage_id:id}),
 ]);
 export const selection=z.discriminatedUnion('kind',[
+  rematch,
   z.strictObject({kind:z.literal('stage'),parts:z.array(id).min(1).max(100)
     .refine(a=>new Set(a).size===a.length).transform(a=>a.sort())}),
   z.strictObject({kind:z.literal('publish'),stage_id:id}),
@@ -39,9 +42,12 @@ const stageId=(d:Selection)=>d.kind==='publish'?d.stage_id:
   d.kind==='rollback' && d.target.scope==='stage'?d.target.stage_id:null;
 
 async function partIds(c:pg.PoolClient,d:Selection) {
-  if(d.kind==='stage') return d.parts;
+  if(d.kind==='stage'||d.kind==='rematch') return d.parts;
   if(d.kind==='restore'||d.kind==='revoke') return [d.part_id];
   if(d.kind==='rollback' && 'part_id' in d.target) return [d.target.part_id];
+  if(d.kind==='rollback' && d.target.scope==='rematch')
+    return (await c.query<{part_id:string}>(`SELECT DISTINCT part_id FROM specs.action_items
+      WHERE kind='rematch' AND action_id=$1 ORDER BY part_id`,[d.target.rematch_id])).rows.map(r=>r.part_id);
   const group=stageId(d);
   if(group) return (await c.query<{part_id:string}>(`SELECT DISTINCT part_id FROM specs.action_items
     WHERE kind='stage' AND action_id=$1 ORDER BY part_id`,[group])).rows.map(r=>r.part_id);
@@ -95,8 +101,10 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
     LEFT JOIN specs.actions publication ON publication.id=released.action_id
     WHERE v.part_id=ANY($1::uuid[]) AND ($2::uuid IS NULL OR v.parameter_id=$2)
       AND ($4::uuid IS NULL OR stage.action_id IS NOT NULL)
+      AND ($5::uuid IS NULL OR EXISTS (SELECT FROM specs.action_items i WHERE i.kind='rematch'
+        AND i.action_id=$5 AND i.part_id=v.part_id AND i.parameter_id=v.parameter_id))
     ORDER BY v.part_id,v.parameter_id`,[ids,parameter,
-    d.kind==='restore'?d.revision:null,stageId(d)])).rows;
+    d.kind==='restore'?d.revision:null,stageId(d),d.kind==='rollback' && d.target.scope==='rematch'?d.target.rematch_id:null])).rows;
 }
 
 function visible(row:Row) {
@@ -115,6 +123,7 @@ function skipReason(d:Selection,row:Row,assessment?:Decision) {
   }
   if(d.kind==='revoke') return v.reviewed?null:'not_reviewed';
   if(d.kind==='rollback') {
+    if(d.target.scope==='rematch') return row.run_id && v.revision==='1' && !v.reviewed?null:'protected';
     if(d.target.scope==='stage' && row.published_by_stage===d.target.stage_id) return null;
     if(d.target.scope!=='stage' && row.published_by_stage) return null;
     return row.run_id && v.revision==='1' && !v.reviewed?null:'protected';
@@ -143,6 +152,7 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
     ORDER BY id FOR SHARE`,[ids]);
   await c.query(`SELECT id FROM taxonomy.part_types WHERE id IN
     (SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
+  if(d.kind==='rematch') return planRematch(c,d,fail);
   const decisions=new Map<string,Decision>();
   if(d.kind==='stage'||d.kind==='publish') {
     for(const a of await assessParts(c,ids)) for(const item of a.items)
@@ -172,7 +182,7 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
     shown:changed.filter(i=>!i.public_before && i.public_after).length,
     hidden:changed.filter(i=>i.public_before && !i.public_after).length};
   const token=createHash('sha256').update(JSON.stringify([ruleVersion,d,items])).digest('hex');
-  return {rule:ruleVersion,token,summary,items};
+  return {kind:d.kind,rule:ruleVersion,token,summary,items};
 }
 
 type Plan=Awaited<ReturnType<typeof planAction>>;
@@ -180,6 +190,7 @@ type Plan=Awaited<ReturnType<typeof planAction>>;
 // Keep the original page revisions when withdrawing a stale confirmation.
 // A rollback to a specific version is always a draft, never a new approval.
 async function saveItems(c:pg.PoolClient,d:Selection,plan:Plan,actor:string,action:string,fail:Fail) {
+  if(plan.kind==='rematch') return saveRematched(c,plan,actor,action,fail);
   const items=plan.items.filter(i=>!i.skip).map(i=>({
     part_id:i.part_id,parameter_id:i.parameter_id,revision:i.current.revision,
     source_revision:i.target?.revision??i.current.revision,clear:i.clear,run_id:i.run_id,level:i.evidence_level,
@@ -228,7 +239,10 @@ export function registerActions(route:Route,fail:Fail,audit:Audit) {
       if(!(await c.query("SELECT to_regclass('specs.actions') IS NOT NULL AS ready")).rows[0].ready)
         fail(409,'Операции доступны в отдельной БД v2 с миграцией 0041.');
       await c.query('SET LOCAL jit=off');
-      if(mode==='preview') return planAction(c,selection.parse(req.body),fail);
+      if(mode==='preview') {
+        const {rule,token,summary,items}=await planAction(c,selection.parse(req.body),fail);
+        return {rule,token,summary,items};
+      }
       const input=command.parse(req.body);
       const {selection:d,command_id,token,reason}=input;
       await c.query('SELECT pg_advisory_xact_lock(742041,hashtext($1))',[command_id]);

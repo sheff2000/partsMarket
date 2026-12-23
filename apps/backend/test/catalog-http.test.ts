@@ -2586,7 +2586,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await client.connect(new StdioClientTransport({command:process.execPath,
         args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
       const {tools}=await client.listTools();
-      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','save_research_draft','search_parts']);
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','get_specification_rework','save_research_draft','search_parts']);
       const call=async(name:string,args:Json,error=false)=>{
         const r=await client.callTool({name,arguments:args});
         const first=r.content[0];
@@ -2686,6 +2686,17 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const latest=await read();
       assert.match(await submit({...payload,snapshot:latest.snapshot,unknown:['Цвет']},true),/отклонённый/);
       assert.ok((await assess()).items[0].reasons.includes('rejected_source'));
+      assert.equal(tools.find(t=>t.name==='get_specification_rework')!.annotations?.readOnlyHint,true);
+      await call('get_specification_rework',{},true);
+      await call('get_specification_rework',{parts:[p.id],apply:true},true);
+      const field=specs.parameters.find((f:Json)=>f.name==='Масса нетто');
+      const type=ok(await owner.request(tax+'/types','POST',{name:'MCP '+randomUUID(),category_ids:[],parameter_ids:[field.id]})).type;
+      ok(await classify(p,'0',type.id,[]));
+      const todo=await call('get_specification_rework',{parts:[p.id,other.id]});
+      assert.deepEqual(todo,await call('get_specification_rework',{type_id:type.id,limit:1}));
+      assert.deepEqual(todo.items,[{id:p.id,brand:b.name,number:p.numbers[0].number,type_id:type.id,
+        gaps:[{parameter_id:field.id,name:field.name,kind:'number',unit:'кг',state:'research'}]}]);
+      assert.equal((await read()).values[0].value,'43');
       await save(p,{number:'CHANGED'});
       assert.equal((await assess()).status,'stale');
       await submit({...payload,snapshot:latest.snapshot},true);
@@ -3071,11 +3082,99 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const {token}=ok(await owner.request(terms+'preview','POST',change));
     ok(await owner.request(terms+'apply','POST',{...change,command_id:randomUUID(),token,reason:'Название'}));
     status(await owner.request(path,'POST',{...definition,name}),409);
+    const rework=ok(await reader.request('/api/specifications/rework','POST',{type_id:type.id}));
+    assert.equal(rework.items.length,0);
+    assert.equal(rework.suggestions.find((s:Json)=>s.id===param.id).mapped,true);
     const after=await hints();
     assert.equal(after.draft_fields,undefined);
     assert.deepEqual(after.fields.find(p=>p.name===param.name)?.aliases,[name]);
     assert.equal((await vocabulary(pool,foreign.p.id)).find(p=>p.id===param.id)?.aliases,undefined);
     assert.deepEqual(ok(await owner.request(specs(a.p))).values,[a.v]);
     assert.deepEqual(ok(await owner.request(specs(b.p))).values,[b.v]);
+  });
+  it('lists only approved type gaps and rematches exact own evidence with reversible drafts',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,true),
+      empty=await researched(batch,true),changed=await researched(batch,true),legacy=await researched(batch,false),
+      rejected=await researched(batch,true),other=await researched(batch,true),conflict=await researched(batch,true);
+    const fields=ok(await owner.request(specs(a.p))).parameters;
+    const width=fields.find((p:Json)=>p.name==='Ширина').id;
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Rework '+randomUUID(),category_ids:[],parameter_ids:[width]})).type;
+    const label='Ширина корпуса',terms='/api/specifications/terms/',items=[a,b,empty,changed,legacy,rejected,conflict];
+    for(const [i,x] of items.entries()) {
+      ok(await classify(x.p,'0',type.id,[]));
+      if(x===empty) continue;
+      const attr={parameter:label,value:String(21+i),unit:'мм',source_urls:['https://catalog.example/test'],basis:'Размер'};
+      await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',
+        result->'attributes'||$1::jsonb) WHERE id=$2`,[JSON.stringify(x===conflict?[attr,{...attr,value:'55'}]:[attr]),x.run]);
+    }
+    const untouched=await part();
+    ok(await classify(untouched,'0',type.id,[]));
+    await db.query('UPDATE enrichment.runs SET dismissed_at=now(),dismissed_by=$1 WHERE id=$2',[ownerId,rejected.run]);
+    const change={type_id:type.id,label,parameter_id:width};
+    const {token}=ok(await owner.request(terms+'preview','POST',change));
+    ok(await owner.request(terms+'apply','POST',{...change,command_id:randomUUID(),token,reason:'Размер корпуса'}));
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const read=async(extra:Json={})=>ok(await reader.request('/api/specifications/rework','POST',{type_id:type.id,...extra}));
+    const first=await read();
+    assert.deepEqual(first.counts,{research:1,saved:3,review:2,protected:1});
+    assert.deepEqual(first.suggestions.map((s:Json)=>s.name),['Высота']);
+    assert.deepEqual(first.fields.map((f:Json)=>f.name),['Ширина']);
+    assert.equal((await read({parameter_ids:[a.v.parameter_id]})).items.length,0);
+    assert.deepEqual((await read({parts:[empty.p.id,other.p.id]})).items[0].gaps,[{parameter_id:width,state:'research'}]);
+    const paged=[];
+    let after;
+    do {
+      const result=await read({limit:1,after});
+      after=result.next;
+      paged.push(...result.items);
+    } while(after);
+    assert.deepEqual(paged,first.items);
+    const selection={kind:'rematch',type_id:type.id,parts:items.map(i=>i.p.id),parameter_ids:[width]};
+    const plan=await planSpecs(selection);
+    assert.equal(plan.summary.changed,3);
+    assert.equal(plan.summary.shown,0);
+    const source=ok(await owner.request(specs(changed.p))).sources[0];
+    ok(await owner.request(contentPath(changed.p)+'/sources/'+source.id+'/review','POST',
+      {...basis(changed.p),revision:source.revision,decision:'accepted',review_note:'Changed'}));
+    status(await applySpecs(selection,plan),409);
+    // Reuse a URL from a previous run. A fresh observation at that URL
+    // cannot borrow the older page's revision if its contents changed.
+    const repeat=await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,
+      status,result,finished_at,batch_id,origin,import_key,prompt_version)
+      SELECT part_id,brand_id,brand,number,block,language,model,started_by,status,
+        jsonb_set(result,'{sources,0,findings}','"Changed observation"'),clock_timestamp(),batch_id,origin,$2,prompt_version
+      FROM enrichment.runs WHERE id=$1 RETURNING id`,[b.run,randomBytes(32).toString('hex')]);
+    assert.equal((await planSpecs(selection)).summary.changed,1);
+    await db.query('UPDATE enrichment.runs SET result=(SELECT result FROM enrichment.runs WHERE id=$1) WHERE id=$2',
+      [b.run,repeat.rows[0].id]);
+    b.run=repeat.rows[0].id;
+    const next=await planSpecs(selection),id=randomUUID();
+    assert.equal(next.summary.changed,2);
+    const saved=ok(await applySpecs(selection,next,id));
+    assert.deepEqual(ok(await applySpecs(selection,next,id)),saved);
+    assert.equal((await planSpecs(selection)).summary.changed,0);
+    for(const [i,x] of items.entries()) {
+      const values=ok(await owner.request(specs(x.p))).values;
+      const value=values.find((v:Json)=>v.parameter_id===width);
+      if(i>1) {assert.equal(value,undefined);continue;}
+      assert.equal(value.value,String(21+i));
+      assert.equal(value.reviewed_at,null);
+      assert.deepEqual(value.sources,x.v.sources);
+      const log=ok(await owner.request(specs(x.p)+'/history/'+width)).versions[0];
+      assert.equal(log.operations[0].kind,'rematch');
+      assert.equal(log.run_id,x.run);
+      assert.deepEqual(await publicSpecs(x.p),[]);
+    }
+    ok(await owner.request(specs(a.p),'PUT',{...newValue(a.p),revision:'1',parameter_id:width,value:'35'}));
+    const undo={kind:'rollback',target:{scope:'rematch',rematch_id:id}};
+    const back=await planSpecs(undo);
+    assert.equal(back.summary.changed,1);
+    ok(await applySpecs(undo,back));
+    assert.equal((await read({parts:[a.p.id,b.p.id]})).items.length,0);
+    assert.equal(ok(await owner.request(specs(a.p))).values.find((v:Json)=>v.parameter_id===width).value,'35');
+    assert.equal(ok(await owner.request(specs(b.p))).values.find((v:Json)=>v.parameter_id===width).state,'unknown');
+    assert.equal((await planSpecs(selection)).summary.changed,0);
+    ok(await owner.request(specs(empty.p),'PUT',{...newValue(empty.p),parameter_id:width,state:'na',value:''}));
+    assert.equal((await read({parts:[empty.p.id]})).items.length,0);
   });
 });
