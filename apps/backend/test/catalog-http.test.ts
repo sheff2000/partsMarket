@@ -2586,7 +2586,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await client.connect(new StdioClientTransport({command:process.execPath,
         args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
       const {tools}=await client.listTools();
-      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','get_specification_rework','save_research_draft','search_parts']);
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','save_research_draft','search_parts']);
       const call=async(name:string,args:Json,error=false)=>{
         const r=await client.callTool({name,arguments:args});
         const first=r.content[0];
@@ -2611,6 +2611,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
           accessed_on:'2025-01-01',findings:'Высота фильтра 42 мм'}],
         attributes:[a,{...a,parameter:'Длина',condition:'Только EU'},
           {...a,parameter:'Ширина'},{...a,parameter:'Ширина',value:'48'}],unknown:['Материал']};
+      const legacy=await researched(randomUUID(),false);
       const used=async()=>ok(await owner.request('/api/research/settings')).used;
       const initial=await used();
       await submit({...payload,part_id:other.id},true);
@@ -2653,6 +2654,28 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
         finally { c.release(); }
       };
       const oldCard=await card();
+      const report='get_specification_assessment',terms='get_specification_terms';
+      for(const name of [report,terms]) assert.equal(tools.find(t=>t.name===name)!.annotations?.readOnlyHint,true);
+      await call(terms,{parts:[p.id,p.id]},true);
+      await call(report,{part_id:p.id,apply:true},true);
+      const page=await call(report,{part_id:p.id,limit:1});
+      assert.ok(page.next);
+      assert.equal(page.items[0].evidence[0].identity,'exact');
+      assert.ok(!('id' in page.items[0].evidence[0]));
+      const rest=await call(report,{part_id:p.id,after:page.next});
+      assert.deepEqual(rest.items.map((i:Json)=>i.reasons.includes('conflict')),[false,true]);
+      assert.equal(rest.next,null);
+      const raw=[{parameter:'Ширина коробки',unit:'мм',value:'7654321',source_urls:[]},
+        {parameter:'Тип резьбы',unit:'',value:'Synthetic',source_urls:[]}];
+      await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',
+        result->'attributes'||$1::jsonb) WHERE id=$2`,[JSON.stringify(raw),legacy.run]);
+      const prior=await call(report,{part_id:legacy.p.id});
+      assert.equal(prior.items[0].outcome,'legacy');
+      const group=await call(terms,{parts:[legacy.p.id,p.id],limit:1});
+      assert.equal(group.items.length,1);
+      assert.ok(!JSON.stringify(group).includes('7654321'));
+      assert.equal((await call(terms,{parts:[p.id,legacy.p.id],after:group.next})).items.length,1);
+      await call(terms,{parts:[p.id],after:group.next},true);
       const check=await assess();
       assert.deepEqual(check.items.map((i:Json)=>i.outcome),['exact','review','review']);
       assert.equal(check.items[0].evidence[0].identity,'exact');
@@ -2673,6 +2696,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
         revision:specs.values[0].revision,parameter_id:specs.values[0].parameter_id,state:'known',value:'43',
         finish:true,sources:specs.values[0].sources}));
       assert.equal((await assess()).items[0].outcome,'protected');
+      await call(report,{part_id:p.id,after:page.next},true);
       const versions=ok(await owner.request('/api/specifications/parts/'+p.id+'/history/'+specs.values[0].parameter_id)).versions;
       assert.deepEqual(versions.map((v:Json)=>[v.method,v.action,v.run_id]),[
         ['manual','approve',null],['codex_mcp','draft',one.run_id]]);

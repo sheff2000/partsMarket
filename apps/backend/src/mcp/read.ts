@@ -1,3 +1,5 @@
+import { termsForParts } from '../specifications/terms.js';
+import { assessPart } from '../specifications/report.js';
 import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
@@ -135,4 +137,35 @@ export async function reworkList(db:pg.PoolClient,q:Input<'get_specification_rew
     if(type_id) return {items:rows.slice(0,limit),next:rows.length>limit?rows[limit-1]!.id:result.next};
   }
   return page(rows.sort((a,b)=>a.id<b.id?-1:1),limit);
+}
+
+// Groups and unmatched proposals have no stable ID. Bind the offset to
+// the selected parts and the current report to avoid silently skipping rows.
+function reportPage<T>(scope:unknown,items:T[],{limit=10,after}:{limit?:number;after?:string}) {
+  const version=digest([scope,items]);
+  const start=after?Number(after.split('.')[1]):0;
+  if(after && (!after.startsWith(version+'.') || start>=items.length))
+    throw new Refusal('Состав отчёта изменился. Начните с первой страницы.');
+  return {items:items.slice(start,start+limit),next:start+limit<items.length?version+'.'+(start+limit):null};
+}
+
+export async function termGroups(db:pg.PoolClient,q:Input<'get_specification_terms'>) {
+  const parts=q.parts.map(id=>id.toLowerCase()).sort();
+  return reportPage(parts,await termsForParts(db,parts),q);
+}
+
+export async function assessment(db:pg.PoolClient,q:Input<'get_specification_assessment'>) {
+  const data=await assessPart(db,q.part_id);
+  if(!data) {
+    if(q.after) throw new Refusal('Исследование недоступно. Начните с первой страницы.');
+    return {part_id:q.part_id,status:'no_research',items:[],next:null};
+  }
+  const {part_id,type_id,status,rule,origin}=data;
+  const rows=data.items.map(({parameter,parameter_id,outcome,reasons,claims,evidence,current})=>({
+    parameter,parameter_id,outcome,reasons,claims,
+    evidence:evidence.map(s=>s && ({url:s.url,identity:s.identity,decision:s.decision,
+      stale:s.stale,revision:s.revision,original:s.original})),
+    current:current && {state:current.state,reviewed:current.reviewed,revision:current.revision,stale:current.stale},
+  }));
+  return {part_id,type_id,status,rule,origin,...reportPage([part_id,type_id,rule,status,data.run_id],rows,q)};
 }

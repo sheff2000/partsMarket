@@ -8,11 +8,13 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
 import { inputs, partSocket, Refusal, socketPath } from './contract.js';
-import { card, dictionaries, list, reworkList } from './read.js';
+import { card, dictionaries, list, reworkList, termGroups, assessment } from './read.js';
 import { save } from './save.js';
 
 async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:unknown) {
   switch(tool) {
+    case 'get_specification_terms': return termGroups(db,inputs.get_specification_terms.parse(args));
+    case 'get_specification_assessment': return assessment(db,inputs.get_specification_assessment.parse(args));
     case 'get_specification_rework': return reworkList(db,inputs.get_specification_rework.parse(args));
     case 'search_parts': return list(db,inputs.search_parts.parse(args),false);
     case 'get_pending_parts': return list(db,inputs.get_pending_parts.parse(args),true);
