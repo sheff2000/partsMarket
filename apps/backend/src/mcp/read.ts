@@ -1,4 +1,6 @@
 import { termsForParts } from '../specifications/terms.js';
+import { fitmentPage } from '../fitment/report.js';
+import { fitmentRule } from '../fitment/assessment.js';
 import { assessPart } from '../specifications/report.js';
 import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
@@ -152,6 +154,42 @@ function reportPage<T>(scope:unknown,items:T[],{limit=10,after}:{limit?:number;a
 export async function termGroups(db:pg.PoolClient,q:Input<'get_specification_terms'>) {
   const parts=q.parts.map(id=>id.toLowerCase()).sort();
   return reportPage(parts,await termsForParts(db,parts),q);
+}
+
+// Keep evidence scoped to its original observation. Never interpolate a year
+// between two matching rows or fold a different engine into the same list.
+export async function fitmentNotes(db:pg.PoolClient,q:Input<'get_fitment_notes'>) {
+  const parts=q.parts.map(id=>id.toLowerCase()).sort();
+  const {rows,groups}=await fitmentPage(db,parts);
+  const annual=new Map(groups.map(g=>[JSON.stringify([g.part,g.make,g.model,g.year]),g]));
+  type Row=typeof rows[number];
+  type Case={make:string;model:string;details:Row['details'];verdict:Row['verdict'];
+    outcome:string;reasons:string[];years:number[]};
+  const notes=new Map<string,{first:Row;cases:Map<string,Case>}>();
+  for(const row of rows) {
+    if(!row.note.trim() || row.decision!=='pending' || row.protected || !row.run_id ||
+      row.reference_reason || row.model_year===null) continue;
+    const g=annual.get(JSON.stringify([row.part_id,row.make_key,row.model_key,row.model_year]));
+    if(!g) continue;
+    const key=JSON.stringify([row.part_id,row.run_id,row.source_id,row.note]);
+    if(!notes.has(key)) notes.set(key,{first:row,cases:new Map()});
+    const {cases}=notes.get(key)!;
+    const item={make:row.display_make,model:row.display_model,details:row.details,verdict:row.verdict,
+      outcome:g.outcome,reasons:g.reasons};
+    const match=JSON.stringify(item);
+    if(!cases.has(match)) cases.set(match,{...item,years:[]});
+    cases.get(match)!.years.push(row.model_year);
+  }
+  const items=[];
+  for(const {first:r,cases} of notes.values()) {
+    const source={url:r.url,brand:r.page_brand,number:r.page_number,origin:r.origin,findings:r.findings,
+      identity:r.page,stale:r.stale};
+    const configurations=[...cases.values()];
+    for(const item of configurations) item.years=[...new Set(item.years)].sort((a,b)=>a-b);
+    for(let i=0;i<configurations.length;i+=8)
+      items.push({part_id:r.part_id,note:r.note,source,configurations:configurations.slice(i,i+8)});
+  }
+  return {rule:fitmentRule,...reportPage(['fitment',fitmentRule,parts],items,q)};
 }
 
 export async function assessment(db:pg.PoolClient,q:Input<'get_specification_assessment'>) {

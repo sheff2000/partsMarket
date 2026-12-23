@@ -54,6 +54,7 @@ const payloadFor={specifications:'attributes', text:'text',classification:'class
 const selection=z.array(id).min(1).max(20).refine(a=>new Set(a.map(s=>s.toLowerCase())).size===a.length);
 const reportPage={limit:paging.limit,after:z.string().regex(/^[0-9a-f]{64}\.[1-9][0-9]{0,5}$/).optional()};
 export const inputs = {
+  get_fitment_notes:z.strictObject({parts:selection,...reportPage}),
   get_specification_terms:z.strictObject({parts:selection,...reportPage}),
   get_specification_assessment:z.strictObject({part_id:id,...reportPage}),
   get_specification_rework:z.strictObject({

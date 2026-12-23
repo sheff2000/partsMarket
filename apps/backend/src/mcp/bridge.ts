@@ -8,11 +8,12 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
 import { inputs, partSocket, Refusal, socketPath } from './contract.js';
-import { card, dictionaries, list, reworkList, termGroups, assessment } from './read.js';
+import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNotes } from './read.js';
 import { save } from './save.js';
 
 async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:unknown) {
   switch(tool) {
+    case 'get_fitment_notes': return fitmentNotes(db,inputs.get_fitment_notes.parse(args));
     case 'get_specification_terms': return termGroups(db,inputs.get_specification_terms.parse(args));
     case 'get_specification_assessment': return assessment(db,inputs.get_specification_assessment.parse(args));
     case 'get_specification_rework': return reworkList(db,inputs.get_specification_rework.parse(args));
@@ -59,7 +60,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
   app.post('/:tool',express.json({limit:'256kb'}),async (req,res)=>{
     const db=await pool.connect();
     try {
-      await db.query('BEGIN');
+      await db.query(req.params.tool==='get_fitment_notes'?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
       await db.query("SET LOCAL statement_timeout='8s'; SET LOCAL jit=off");
       const result=await invoke(db,allowed,req.params.tool!,req.body);
       await db.query('COMMIT');

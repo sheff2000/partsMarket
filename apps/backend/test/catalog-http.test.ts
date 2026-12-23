@@ -2588,7 +2588,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await client.connect(new StdioClientTransport({command:process.execPath,
         args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
       const {tools}=await client.listTools();
-      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','save_research_draft','search_parts']);
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_fitment_notes','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','save_research_draft','search_parts']);
       const call=async(name:string,args:Json,error=false)=>{
         const r=await client.callTool({name,arguments:args});
         const first=r.content[0];
@@ -2823,8 +2823,42 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.deepEqual(history.classification_draft.result.category_paths,classification.category_paths);
       assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
       assert.equal((await db.query('SELECT FROM catalog.parts WHERE brand_id=$1',[b.id])).rowCount,1);
+      const notes='get_fitment_notes';
+      assert.equal(tools.find(t=>t.name===notes)!.annotations?.readOnlyHint,true);
+      await call(notes,{},true);
+      await call(notes,{parts:[p.id],apply:true},true);
+      await call(notes,{parts:[p.id,p.id]},true);
+      assert.deepEqual((await call(notes,{parts:[p.id]})).items,[]);
+      await saveBlock('fitment',{vehicles:[{...car,model:'Summit'},
+        {...car,model:'Summit',year_from:'2024',year_to:'2024'},
+        {...car,model:'Summit',engine:'XYZ'},
+        {...car,model:'Rapids',note:'Только после рестайлинга'}]},7);
       await new Promise<void>(resolve=>bridge.close(()=>resolve()));
       assert.equal((await read()).writable,false);
+      const page=await call(notes,{parts:[p.id],limit:1});
+      assert.ok(page.next);
+      const rest=await call(notes,{parts:[p.id],after:page.next});
+      assert.equal(rest.next,null);
+      const both=[...page.items,...rest.items];
+      assert.equal(both.length,2);
+      const note=both.find(n=>n.note===car.note);
+      assert.equal(note.source.url,url);
+      assert.equal(note.source.identity,'exact');
+      assert.equal(note.source.origin,'catalog');
+      assert.equal(note.source.number,'SCOPE-01');
+      assert.match(note.source.findings,/Панель/);
+      assert.ok(!/updated_by|source_id|run_id|started_by/.test(JSON.stringify(both)));
+      assert.equal(note.configurations.length,2);
+      assert.ok(note.configurations.every((v:Json)=>v.outcome==='check_notes'));
+      assert.deepEqual(note.configurations.find((v:Json)=>v.details.engine==='ABC').years,[2021,2022,2024]);
+      assert.deepEqual(note.configurations.find((v:Json)=>v.details.engine==='XYZ').years,[2021,2022]);
+      const other=randomUUID();
+      assert.deepEqual((await call(notes,{parts:[other]})).items,[]);
+      await call(notes,{parts:[p.id,other],after:page.next},true);
+      await db.query("UPDATE fitment.claims SET revision=revision+1 WHERE part_id=$1 AND model='Summit'",[p.id]);
+      await call(notes,{parts:[p.id],after:page.next},true);
+      assert.equal((await call(notes,{parts:[p.id]})).items.length,1);
+      assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
       await submit(stale,true);
     } finally {
       await client.close();

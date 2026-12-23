@@ -20,6 +20,7 @@ const evidence=`WITH pages AS MATERIALIZED (
   WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
 )
 SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
+  f.run_id,f.url,s.page_brand,s.page_number,s.origin,s.findings,
   f.matched_vehicle,f.verdict,f.decision,f.details,f.note,f.reference_reason,f.conflict,
   (f.revision<>1 OR f.proposal_key IS NULL OR f.run_id IS NULL OR f.whole_year OR f.diagram_id IS NOT NULL
     OR s.dismissed_at IS NOT NULL) AS protected,
@@ -38,9 +39,13 @@ JOIN catalog.part_numbers n ON n.id=p.primary_number_id
 LEFT JOIN pages s ON s.part_id=f.part_id AND s.id=f.run_id AND s.url=f.url
 WHERE f.part_id=ANY($1::uuid[]) ORDER BY f.part_id,f.id`;
 
-export async function fitmentPage(c:pg.PoolClient,ids:string[],suspect:(row:Evidence)=>boolean) {
+type Observation=Evidence & {run_id:string|null;url:string;page_brand:string|null;page_number:string|null;
+  origin:string|null;findings:string|null};
+
+export async function fitmentPage(c:pg.PoolClient,ids:string[],suspect?:(row:Evidence)=>boolean) {
   if(ids.length>100) throw new RangeError('Too many parts');
-  const rows=(await c.query<Evidence>(evidence,[ids])).rows;
+  suspect??=spellingCheck((await c.query<Spelling>(names)).rows);
+  const rows=(await c.query<Observation>(evidence,[ids])).rows;
   return {rows,groups:assessFitment(rows,suspect)};
 }
 
