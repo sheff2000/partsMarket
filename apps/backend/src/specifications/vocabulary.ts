@@ -1,7 +1,7 @@
 import { relatedParts } from '../taxonomy/peers.js';
 import type pg from 'pg';
 
-type Parameter = {
+export type Parameter = {
   id:string; name:string; kind:string; unit:string; options:string[]; common:boolean;
   identification:boolean; recommended:boolean; related:boolean; examples:string[];
 };

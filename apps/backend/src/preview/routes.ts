@@ -1,3 +1,4 @@
+import { specConflicts } from '../specifications/conflicts.js';
 import { localize, sameIdentifiers } from './translations.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -53,21 +54,6 @@ async function editions(c:pg.PoolClient,id:string,key:Identity) {
 }
 
 export const eligibleMedia=`decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'')`;
-
-export function specConflicts(specs:pg.QueryResultRow[],items?:pg.QueryResultRow[]) {
-  const values=new Map<string,Set<string>>();
-  for(const a of items??[]) {
-    const name=clean(a.parameter).toLowerCase();
-    if(!values.has(name)) values.set(name,new Set());
-    values.get(name)!.add(clean(a.value+' '+a.unit).toLowerCase());
-  }
-  for(const spec of specs) {
-    if(spec.pending || spec.stale || spec.state==='na') continue;
-    const set=values.get(clean(spec.name).toLowerCase());
-    if(set) set.add(spec.state==='absent'?'':clean(spec.value+' '+spec.unit).toLowerCase());
-  }
-  return [...values].filter(([,set])=>set.size>1).map(([name])=>name);
-}
 
 export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false) {
   await c.query('SET LOCAL jit=off');

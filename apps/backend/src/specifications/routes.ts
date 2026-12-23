@@ -1,3 +1,4 @@
+import { assessPart } from './report.js';
 import { matchParameter, vocabulary } from './vocabulary.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -36,6 +37,11 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
   route('get',path,'catalog.read',async (c,req)=>{
     const id=uuid.parse(req.params.id);
     return read(c,id,await lockEvidence(fail,c,id));
+  });
+  route('get',path+'/assessment','catalog.read',async (c,req)=>{
+    const id=uuid.parse(req.params.id);
+    await lockEvidence(fail,c,id);
+    return {assessment:await assessPart(c,id)};
   });
   route('put',path,'catalog.manage',async (c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);

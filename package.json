@@ -19,6 +19,7 @@
     "test": "npm run typecheck && npm run test:db",
     "db:runtime": "node --env-file=.env --import tsx apps/backend/src/cli/provision-runtime.ts",
     "staff:bootstrap": "node --env-file=.env --import tsx apps/backend/src/cli/bootstrap.ts",
+    "specs:report": "node --env-file=.env --import tsx apps/backend/src/cli/specification-report.ts",
     "mcp:bridge": "node --env-file=.env --import tsx apps/backend/src/mcp/bridge.ts",
     "storefront": "node --env-file=.env --import tsx apps/backend/src/storefront/server.ts",
     "dev": "node --env-file=.env --import tsx apps/backend/src/server.ts",

@@ -1,9 +1,10 @@
+import { specConflicts } from '../specifications/conflicts.js';
 import { vehicleDirectory, vehicleMatches } from './vehicles.js';
 import { storefrontSettings } from '../configuration/storefront.js';
 import { retailOffers } from '../suppliers/preview-price.js';
 import type pg from 'pg';
 import { z } from 'zod';
-import { eligibleMedia, preview, specConflicts } from '../preview/routes.js';
+import { eligibleMedia, preview } from '../preview/routes.js';
 import { localizeSpecs } from '../preview/translations.js';
 
 const filter=z.string().max(500).optional();

@@ -1,3 +1,4 @@
+import { specificationReport } from '../src/specifications/report.js';
 import { catalog as storefront, image as publicImage, query as storeQuery } from '../src/storefront/catalog.js';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -1217,6 +1218,18 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       {parameter:'Длина',value:'45',unit:'мм',source_urls:['https://example.org/part']},
     ]);
     assert.deepEqual(run.result.drafted,['Длина']);
+    const assessment=specs(p)+'/assessment';
+    status(await new Browser().request(assessment),401);
+    status(await (await employee(['admin.access'])).browser.request(assessment),403);
+    const assess=async()=>ok(await reader.request(assessment)).assessment;
+    const result=await assess();
+    assert.equal(result.items.find((i:Json)=>i.parameter==='Длина').outcome,'legacy');
+    assert.ok(result.items.find((i:Json)=>i.parameter==='Напряжение').reasons.includes('conflict'));
+    assert.equal(result.batch_id,job.batch_id);
+    const report=await specificationReport(pool);
+    assert.ok(report.expanded.parameters>report.strict.parameters);
+    assert.deepEqual(await specificationReport(pool),report);
+    assert.doesNotMatch(JSON.stringify(report),/example.org|Длина|[0-9a-f]{8}-/);
     assert.deepEqual((await preview(p)).review.specifications.parameters,['напряжение']);
     const values=ok(await owner.request('/api/specifications/parts/'+p.id)).values;
     assert.equal(values.length,1);
@@ -1237,6 +1250,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(seen,'POST',{}),409);
     assert.equal((await list(review)).total,0);
     assert.equal(ok(await owner.request(path)).runs[0].seen_by,ownerId);
+    assert.ok((await assess()).items.every((i:Json)=>i.outcome==='protected'));
     assert.equal((await preview(p)).review.specifications.conflicts,0);
     ok(await owner.request(path,'POST',{...launch,...basis(p)}));
     const next=await finished();
@@ -2596,6 +2610,23 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(specs.values[0].reviewed_at,null);
       assert.equal(specs.sources.length,1);
       assert.equal(specs.sources[0].decision,'pending');
+      const assess=async()=>ok(await owner.request('/api/specifications/parts/'+p.id+'/assessment')).assessment;
+      const card=async()=>{
+        const c=await pool.connect();
+        try { return (await storefront(c,storeQuery.parse({part:p.id})))!.card; }
+        finally { c.release(); }
+      };
+      const oldCard=await card();
+      const check=await assess();
+      assert.deepEqual(check.items.map((i:Json)=>i.outcome),['exact','review','review']);
+      assert.equal(check.items[0].evidence[0].identity,'exact');
+      assert.equal(check.items[0].would_enter_storefront,true);
+      assert.ok(check.items[1].reasons.includes('conditional'));
+      assert.ok(check.items[2].reasons.includes('conflict'));
+      assert.ok((await specificationReport(pool)).strict.parameters>=1);
+      assert.deepEqual(await card(),oldCard);
+      assert.deepEqual(ok(await owner.request('/api/specifications/parts/'+p.id)),specs);
+      assert.equal(await used(),initial);
       const audit=await db.query(`SELECT u.status FROM staff.audit_events e JOIN staff.users u ON e.actor_user_id=u.id
         WHERE u.is_codex AND e.resource_id=$1`,[one.run_id]);
       assert.deepEqual(audit.rows,[{status:'disabled'}]);
@@ -2605,6 +2636,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       ok(await owner.request('/api/specifications/parts/'+p.id,'PUT',{part_revision,brand_revision,
         revision:specs.values[0].revision,parameter_id:specs.values[0].parameter_id,state:'known',value:'43',
         finish:true,sources:specs.values[0].sources}));
+      assert.equal((await assess()).items[0].outcome,'protected');
       await submit({...changed,snapshot:before.snapshot},true);
       const updated=await read();
       assert.deepEqual((await submit({...changed,snapshot:updated.snapshot})).drafted,[]);
@@ -2614,7 +2646,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
         {...basis(p),revision:source.revision,decision:'rejected',review_note:'Неверный номер'}));
       const latest=await read();
       assert.match(await submit({...payload,snapshot:latest.snapshot,unknown:['Цвет']},true),/отклонённый/);
+      assert.ok((await assess()).items[0].reasons.includes('rejected_source'));
       await save(p,{number:'CHANGED'});
+      assert.equal((await assess()).status,'stale');
       await submit({...payload,snapshot:latest.snapshot},true);
     } finally {
       await client.close();
