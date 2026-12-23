@@ -819,6 +819,35 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await db.query("SELECT count(*)::int AS n FROM staff.audit_events WHERE event_code='specs.value.saved' AND resource_id=$1",[p.id])).rows[0].n,2);
   });
 
+  it('preserves each specification decision and its original source revision through corrections and clears',async()=>{
+    const p=await part(),path=specs(p),source=await confirmed(p);
+    const parameter_id=ok(await owner.request(path)).parameters.find((x:Json)=>x.name==='Высота').id;
+    const history=path+'/history/'+parameter_id;
+    status(await new Browser().request(history),401);
+    status(await (await employee(['admin.access'])).browser.request(history),403);
+    status(await owner.request(history+'?before=9999999999999999999'),400);
+    const d={...newValue(p),parameter_id,sources:[{id:source.id,revision:source.revision}]};
+    ok(await owner.request(path,'PUT',d));
+    ok(await owner.request(path,'PUT',{...d,revision:'1',finish:true}));
+    ok(await owner.request(path,'PUT',{...d,revision:'2',value:'13',note:'Исправлено'}));
+    ok(await owner.request(path,'PUT',{...d,revision:'3',state:'unknown',value:'',sources:[]}));
+    ok(await owner.request(contentPath(p)+'/sources/'+source.id,'PUT',
+      {...observation(p),findings:'Replacement text',revision:source.revision}));
+    const {versions,next}=ok(await owner.request(history));
+    assert.equal(next,null);
+    assert.deepEqual(versions.map((v:Json)=>[v.revision,v.action,v.value]),[
+      ['4','clear',null],['3','revoke','13'],['2','approve','12.5'],['1','draft','12.5']]);
+    assert.deepEqual(versions[0].sources,[]);
+    assert.equal(versions[1].note,'Исправлено');
+    assert.equal(versions[2].sources[0].findings,'Synthetic observation');
+    assert.equal(versions[2].sources[0].current,false);
+    assert.deepEqual(ok(await owner.request(history+'?before=2')).versions,[versions[3]]);
+    for(const table of ['specs.value_versions','specs.version_sources','evidence.source_versions']) {
+      await assert.rejects(pool.query('DELETE FROM '+table+' WHERE false'),{code:'42501'});
+      await assert.rejects(pool.query('INSERT INTO '+table+' DEFAULT VALUES'),{code:'42501'});
+    }
+  });
+
   it('validates enumerations and distinguishes unknown, false, not applicable and explicit absence',async()=>{
     const p=await part(),path=specs(p);
     const choices=ok(await owner.request(path)).parameters;
@@ -1226,6 +1255,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(result.items.find((i:Json)=>i.parameter==='Длина').outcome,'legacy');
     assert.ok(result.items.find((i:Json)=>i.parameter==='Напряжение').reasons.includes('conflict'));
     assert.equal(result.batch_id,job.batch_id);
+    const length=result.items.find((i:Json)=>i.parameter==='Длина');
+    const version=ok(await reader.request(specs(p)+'/history/'+length.parameter_id)).versions[0];
+    assert.equal(version.method,'api');
+    assert.equal(version.run_id,run.id);
+    assert.equal(version.batch_id,job.batch_id);
     const report=await specificationReport(pool);
     assert.ok(report.expanded.parameters>report.strict.parameters);
     assert.deepEqual(await specificationReport(pool),report);
@@ -2637,6 +2671,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
         revision:specs.values[0].revision,parameter_id:specs.values[0].parameter_id,state:'known',value:'43',
         finish:true,sources:specs.values[0].sources}));
       assert.equal((await assess()).items[0].outcome,'protected');
+      const versions=ok(await owner.request('/api/specifications/parts/'+p.id+'/history/'+specs.values[0].parameter_id)).versions;
+      assert.deepEqual(versions.map((v:Json)=>[v.method,v.action,v.run_id]),[
+        ['manual','approve',null],['codex_mcp','draft',one.run_id]]);
       await submit({...changed,snapshot:before.snapshot},true);
       const updated=await read();
       assert.deepEqual((await submit({...changed,snapshot:updated.snapshot})).drafted,[]);

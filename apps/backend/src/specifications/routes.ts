@@ -1,3 +1,4 @@
+import { valueHistory } from './history.js';
 import { assessPart } from './report.js';
 import { matchParameter, vocabulary } from './vocabulary.js';
 import type pg from 'pg';
@@ -42,6 +43,12 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     const id=uuid.parse(req.params.id);
     await lockEvidence(fail,c,id);
     return {assessment:await assessPart(c,id)};
+  });
+  route('get',path+'/history/:parameter','catalog.read',async (c,req)=>{
+    const id=uuid.parse(req.params.id), parameter=uuid.parse(req.params.parameter);
+    const {before}=z.strictObject({before:revision.refine(s=>BigInt(s)<=9223372036854775807n).optional()}).parse(req.query);
+    await lockEvidence(fail,c,id);
+    return valueHistory(c,id,parameter,before);
   });
   route('put',path,'catalog.manage',async (c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);

@@ -95,6 +95,11 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT, INSERT, UPDATE ON specs.part_values TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON specs.value_sources TO partsmarket_app;
     GRANT SELECT ON specs.checked_values TO partsmarket_app;
+    DO $$ BEGIN
+      IF to_regclass('specs.value_versions') IS NOT NULL THEN
+        GRANT SELECT ON specs.value_versions, specs.version_sources, evidence.source_versions TO partsmarket_app;
+      END IF;
+    END $$;
     GRANT USAGE ON SCHEMA enrichment TO partsmarket_app;
     GRANT SELECT ON taxonomy.pending TO partsmarket_app;
     GRANT SELECT ON enrichment.progress TO partsmarket_app;
