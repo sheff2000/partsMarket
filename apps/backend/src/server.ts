@@ -3,6 +3,7 @@ import { localCredentials } from './enrichment/credentials.js';
 import { createApp } from './app.js';
 import { createRuntimePool } from './db/runtime.js';
 import { startCatalogJobWorker } from './suppliers/catalog-jobs.js';
+import { startClassificationWorker } from './taxonomy/worker.js';
 import { startFitmentWorker } from './fitment/worker.js';
 
 const port = Number(process.env.ADMIN_PORT ?? 3000);
@@ -24,8 +25,9 @@ try {
   const server = app.listen(port, '127.0.0.1', () => console.log(`partsMarket: ${origin}/admin/`));
   const stopCatalog = startCatalogJobWorker(pool);
   const stopFitment = startFitmentWorker(pool);
+  const stopClassification = startClassificationWorker(pool);
   const stop = () => {
-    void Promise.all([stopCatalog(), stopFitment()]).then(() => server.close(() => { void pool.end(); }));
+    void Promise.all([stopCatalog(), stopFitment(), stopClassification()]).then(() => server.close(() => { void pool.end(); }));
   };
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
 } catch {

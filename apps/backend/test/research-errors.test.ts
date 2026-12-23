@@ -3,6 +3,7 @@ import { it } from 'node:test';
 import { searchPart, SearchError } from '../src/enrichment/search.js';
 import { conditions, researchClaim, saveLeads } from '../src/fitment/claims.js';
 import { inputs } from '../src/mcp/contract.js';
+import { contextFor,matchDraft } from '../src/enrichment/drafts.js';
 import type pg from 'pg';
 
 it('explains provider and structured output failures without returning response bodies or credentials',async()=>{
@@ -165,4 +166,78 @@ it('does not silently discard changed guidance on overlapping years of one sourc
     assert.equal(await repeat(current,{...guidance,checks:['trim']}),true);
     assert.equal(await repeat(current,{}),true);
   }
+});
+
+it('requires direct classification evidence in v11 and preserves proposals with uncertain references',async()=>{
+  const taxonomy={types:[],category_paths:[],draft_types:['Фильтр'],draft_paths:[['Двигатель','Фильтры']],partial:false};
+  const proposal={part_type:'Фильтр',category_paths:[['Двигатель','Фильтры']],changes:[],uncertainty:''};
+  const evidence={basis:'По этому номеру указан фильтр.',source_url:url,certainty:'confirmed'};
+  const {brand,number,origin,...oldSource}=source;
+  async function classify(prompt_version:number,classification:object,sources:object[]) {
+    const input={brand:'Example',number:'01',block:'classification',model:'gpt-5.4-mini',prompt_version} as const;
+    let schema: {required:string[];properties:{sources:{items:{required:string[]}}}}|undefined;
+    const {result}=await searchPart(input,'unused',async(_url,init)=>{
+      const body=JSON.parse(String(init?.body));
+      schema=body.text.format.schema;
+      assert.deepEqual(JSON.parse(body.input).taxonomy,taxonomy);
+      return Response.json({status:'completed',output:[
+        {type:'web_search_call',status:'completed',action:{url}},
+        {type:'message',content:[{type:'output_text',text:JSON.stringify({...classification,sources})}]},
+      ]});
+    },{taxonomy});
+    assert.ok(schema);
+    assert.ok('part_type' in result);
+    return {schema,result};
+  }
+  const old=await classify(4,proposal,[oldSource]);
+  assert.ok(!old.schema.required.includes('certainty'));
+  const current=await classify(11,{...proposal,...evidence,source_url:url+'#position'},[source]);
+  assert.ok(current.schema.required.includes('basis'));
+  assert.ok(current.schema.properties.sources.items.required.includes('origin'));
+  assert.deepEqual(current.result,{...proposal,...evidence,sources:[source]});
+  for(const extra of [{source_url:'https://invented.example/'},{basis:''},{basis:'x'.repeat(601)}]) {
+    const answer=await classify(11,{...proposal,...evidence,...extra},[source]);
+    assert.ok('certainty' in answer.result && answer.result.certainty==='uncertain');
+  }
+  const unknown=await classify(11,{...proposal,basis:'',source_url:'',certainty:'uncertain'},[source]);
+  assert.ok('certainty' in unknown.result && unknown.result.certainty==='uncertain');
+  await assert.rejects(classify(11,proposal,[source]),SearchError);
+  await assert.rejects(classify(11,{...proposal,...evidence},[oldSource]),SearchError);
+});
+
+it('provides bounded draft terms and pins current names and revisions while retaining new evidence',()=>{
+  const dict={nodes:[{id:'root',names:['Двигатель'],revision:'3'},
+    {id:'leaf',names:['Двигатель','Фильтры'],revision:'7'}],
+    types:[{id:'type',name:'Масляный фильтр',revision:'5',paths:[['Двигатель','Фильтры']]}]};
+  const context=contextFor(dict,'Фильтр',{
+    types:['масляный фильтр','Новый фильтр','новый фильтр'],
+    paths:[['Двигатель','Фильтры'],['Двигатель','Другие фильтры'],['двигатель','другие фильтры']],
+  });
+  assert.deepEqual(context.draft_types,['Новый фильтр']);
+  assert.deepEqual(context.draft_paths,[['Двигатель','Другие фильтры']]);
+  const fields={basis:'Фильтр в каталоге.',source_url:url,certainty:'confirmed'};
+  const exact=matchDraft(dict,{part_type:'масляный фильтр',category_paths:[
+    ['двигатель','фильтры'],['Двигатель','Фильтры']],...fields});
+  assert.deepEqual(exact.type_anchor,{id:'type',name:'Масляный фильтр',revision:'5'});
+  assert.deepEqual(exact.anchors,[dict.nodes[1]]);
+  assert.deepEqual(exact.category_paths,[['Двигатель','Фильтры']]);
+  assert.equal(exact.basis,fields.basis);
+  assert.equal(exact.certainty,fields.certainty);
+  const distinct=matchDraft(dict,{part_type:'Масляный  фильтр',category_paths:[['Двигатель','Новая']]});
+  assert.equal(distinct.type_anchor,null);
+  assert.deepEqual(distinct.anchors,[dict.nodes[0]]);
+});
+
+it('keeps old MCP classification clients working and accepts direct evidence fields',()=>{
+  const input={part_id:'00000000-0000-4000-8000-000000000001',brand:'Example',number:'01',
+    part_revision:'1',brand_revision:'1',snapshot:'a'.repeat(64),block:'classification',unknown:[],
+    sources:[{...source,accessed_on:'2025-01-01'}]};
+  const proposal={part_type:'Фильтр',category_paths:[['Двигатель','Фильтры']]};
+  const parse=(extra:object)=>inputs.save_research_draft.parse({...input,classification:{...proposal,...extra}}).classification;
+  assert.deepEqual(parse({}),proposal);
+  const direct={basis:'Фильтр',source_url:url,certainty:'confirmed'};
+  assert.deepEqual(parse(direct),{...proposal,...direct});
+  assert.deepEqual(parse({basis:'',source_url:'',certainty:'uncertain'}),{...proposal,basis:'',source_url:'',certainty:'uncertain'});
+  assert.throws(()=>parse({certainty:'guessed'}));
+  assert.throws(()=>parse({basis:'x'.repeat(601)}));
 });

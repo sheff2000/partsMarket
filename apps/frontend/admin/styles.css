@@ -884,3 +884,40 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .spec-choice input{width:22px;height:22px}
 }
 @media(max-height:540px){.spec-decision[open]{display:block}.spec-report{overflow:visible}}
+
+/* Проверка типов и рубрик */
+.taxonomy-decision h3{font-size:15px;margin:16px 0 6px}
+.taxonomy-decision .spec-report{overflow-wrap:anywhere}
+.taxonomy-decision-group{border-bottom:1px solid #dce2e7}
+.taxonomy-decision-group>summary{padding:12px 3px;color:#225b57}
+.taxonomy-group-title{display:inline-flex;align-items:flex-start;justify-content:space-between;gap:8px;width:calc(100% - 1.2em);vertical-align:top}
+.taxonomy-group-title>.muted{flex:none;font-size:12px;white-space:nowrap}
+.taxonomy-group-path{display:block;margin:4px 0 0 1.1em;color:#506472;font-size:13px}
+.taxonomy-decision-parts{list-style:none;margin:0 0 8px;padding:0 0 0 1.1em}
+.taxonomy-decision-parts li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;border-top:1px solid #e5e9ed;padding:9px 0}
+.taxonomy-decision-parts li>a:only-child{grid-column:1/-1}
+.taxonomy-decision-parts li small{color:#506472}
+.taxonomy-decision .field{margin-bottom:10px}
+.taxonomy-decision .field input[aria-invalid=true]{border-color:#962a27}
+.taxonomy-groups [hidden]{display:none}
+.taxonomy-groups-list{margin-top:14px}
+.taxonomy-proposal-group{padding:14px 0;border-bottom:1px solid #dce2e7;overflow-wrap:anywhere}
+.taxonomy-proposal-group:last-of-type{border:0}
+.taxonomy-group-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.taxonomy-proposed-paths>summary{color:#145e95;cursor:pointer;font-size:13px;padding:8px 0}
+.taxonomy-proposed-paths ul{margin:0 0 6px;padding-left:20px;color:#506472;font-size:13px}
+.taxonomy-proposal-group>.actions{margin-top:10px}
+.taxonomy-group-rule{margin-top:14px;padding:16px;background:#f3f5f7;border-radius:7px}
+.taxonomy-group-rule .fields{margin:14px 0 10px}
+.taxonomy-group-rule .fields>*{min-width:0}
+.taxonomy-group-rule>.actions{margin-top:14px}
+.taxonomy-group-rule .help{margin-bottom:10px}
+.taxonomy-groups :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+@media(max-width:700px){
+  .taxonomy-decision-parts li{grid-template-columns:minmax(0,1fr);gap:4px}
+  .taxonomy-decision .spec-report button{min-height:44px}
+  .taxonomy-decision .actions button.danger{flex-basis:100%}
+  .taxonomy-group-rule{padding:12px}
+  .taxonomy-group-rule .fields{grid-template-columns:minmax(0,1fr);gap:10px}
+  .taxonomy-proposal-group>.actions button,.taxonomy-group-rule .actions button{min-height:44px;flex:1}
+}

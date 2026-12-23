@@ -4,10 +4,13 @@ import { pathResolver } from '../taxonomy/review.js';
 import type pg from 'pg';
 
 type Node = { id:string; revision:string; names:string[] };
-type Type = { id:string; name:string; revision:string; paths:string[][] };
+type Type = { id:string; name:string; revision:string; paths:string[][]; aliases?:string[] };
 export type Dictionary = { nodes:Node[]; types:Type[] };
 const norm=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
-const pathKey=(path:string[])=>JSON.stringify(path.map(norm));
+// Use the same outer whitespace rule as catalog.strict_key. In particular,
+// different internal spaces can belong to different directory entries.
+const strictName=(s:string)=>s.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g,'').toLowerCase();
+const pathKey=(path:string[])=>JSON.stringify(path.map(strictName));
 
 // Resolve matches against the complete catalog locally. Only send names, never IDs or private notes.
 export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
@@ -17,26 +20,43 @@ export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
   ) SELECT coalesce((SELECT json_agg(json_build_object('id',id,'revision',revision::text,'names',names)
       ORDER BY cardinality(names),names) FROM tree),'[]') AS nodes,
     coalesce((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'revision',t.revision::text,
-      'paths',coalesce((SELECT json_agg(c.names) FROM taxonomy.type_categories l JOIN tree c ON c.id=l.category_id
+      'aliases',coalesce((SELECT json_agg(name ORDER BY name) FROM taxonomy.type_aliases WHERE type_id=t.id),'[]'),
+      'paths',coalesce((SELECT json_agg(c.names ORDER BY c.names,c.id) FROM taxonomy.type_categories l JOIN tree c ON c.id=l.category_id
         WHERE l.type_id=t.id),'[]')) ORDER BY t.name) FROM taxonomy.part_types t),'[]') AS types`);
   return result.rows[0];
 }
 
-// Unreviewed paths guide spelling during a batch, never act as catalog entries.
-export async function recentPaths(db: pg.Pool, partId: string, dict: Dictionary) {
-  const result = await db.query(`WITH recent AS (
-    SELECT id,part_id,started_at,result->'category_paths' AS category_paths,result->'anchors' AS anchors
-    FROM enrichment.runs WHERE block='classification' AND status='completed'
-      AND dismissed_at IS NULL AND part_id<>$1
-    ORDER BY started_at DESC,id DESC LIMIT 60
-  ) SELECT r.category_paths,r.anchors FROM recent r JOIN taxonomy.pending p ON p.part_id=r.part_id AND p.run_id=r.id
-    ORDER BY r.started_at DESC,r.id DESC`, [partId]);
-  if (!result.rowCount) return [];
+type RecentVocabulary={types:string[];paths:string[][]};
+const safeLabel=(s:unknown):s is string=>typeof s==='string' && s.trim().length>0 && s.length<=200 && !/[\u0000-\u001f<>]|https?:\/\//i.test(s);
+
+// Prioritize the latest pending members of this batch, then other pending
+// proposals. Only the terminology can reach the next research request.
+export async function recentVocabulary(db:pg.Pool|pg.PoolClient,partId:string,dict:Dictionary,batchId:string|null=null):Promise<RecentVocabulary> {
+  const result=await db.query(`SELECT r.result->>'part_type' AS part_type,
+      r.result->'category_paths' AS category_paths,r.result->'anchors' AS anchors
+    FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id
+    WHERE p.part_id<>$1 ORDER BY (r.batch_id=$2::uuid) DESC NULLS LAST,r.started_at DESC,r.id DESC LIMIT 60`,[partId,batchId]);
+  if(!result.rowCount) return {types:[],paths:[]};
   const resolve = await pathResolver(db,dict.nodes);
-  return result.rows.flatMap(row => resolve(row).map(path => path.names));
+  const types=result.rows.map(r=>r.part_type).filter(safeLabel);
+  const paths=result.rows.flatMap(row=>{
+    if(!Array.isArray(row.category_paths) || row.category_paths.length>8 ||
+      row.category_paths.some((path:unknown)=>!Array.isArray(path)||!path.length||path.length>12||!path.every(safeLabel))) return [];
+    const anchors=Array.isArray(row.anchors)?row.anchors.map((anchor:Record<string,unknown>|null)=>
+      anchor && typeof anchor.id==='string' && Array.isArray(anchor.names) && anchor.names.length>0 &&
+      anchor.names.every(safeLabel)?anchor:null):undefined;
+    return resolve({...row,anchors})
+      .map(path=>path.names).filter(names=>names.every(safeLabel));
+  });
+  return {types,paths};
 }
 
-export function contextFor(dict:Dictionary,hint:string, recent:string[][]=[]) {
+export async function recentPaths(db:pg.Pool,partId:string,dict:Dictionary) {
+  return (await recentVocabulary(db,partId,dict)).paths;
+}
+
+export function contextFor(dict:Dictionary,hint:string,recent:RecentVocabulary|string[][]=[]) {
+  const vocabulary=Array.isArray(recent)?{types:[],paths:recent}:recent;
   const words=norm(hint).split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>=3);
   const score=(s:string)=>words.filter(w=>norm(s).includes(w)).length;
   let budget=7000;
@@ -49,31 +69,48 @@ export function contextFor(dict:Dictionary,hint:string, recent:string[][]=[]) {
     }
     return selected;
   }
-  const types=take(dict.types.map(t=>({name:t.name,paths:t.paths})));
+  const types=take(dict.types.map(t=>({name:t.name,paths:t.paths,...(t.aliases?.length&&{aliases:t.aliases})})));
   budget+=11000;
   const category_paths=take(dict.nodes.map(n=>n.names));
   const seen = new Set(dict.nodes.map(n=>pathKey(n.names)));
   budget = 1800;
-  const draft_paths = take(recent.filter(path=>{
+  const draft_paths = take(vocabulary.paths.filter(path=>{
     const key=pathKey(path);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   }));
-  return {types,category_paths,draft_paths,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
+  const seenTypes=new Set(dict.types.flatMap(t=>[t.name,...(t.aliases??[])].map(strictName)));
+  budget=800;
+  const draft_types=take(vocabulary.types.filter(name=>{
+    const key=strictName(name);
+    if(seenTypes.has(key)) return false;
+    seenTypes.add(key);
+    return true;
+  }));
+  return {types,category_paths,draft_paths,draft_types,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
 }
 
-export function matchDraft(dict:Dictionary,result:{part_type:string;category_paths:string[][];
-    changes?:{path:string[];name:string;parent:string[];reason:string}[]}) {
+export function matchDraft<T extends {part_type:string;category_paths:string[][];
+    changes?:{path:string[];name:string;parent:string[];reason:string}[]}>(dict:Dictionary,result:T) {
   const nodes=new Map(dict.nodes.map(n=>[pathKey(n.names),n]));
-  const type=dict.types.find(t=>norm(t.name)===norm(result.part_type));
+  const type=dict.types.find(t=>strictName(t.name)===strictName(result.part_type));
   if (type) result.part_type=type.name;
-  const anchors=result.category_paths.map(path=>{
+  const matchedAnchors=result.category_paths.map(path=>{
     for(let i=path.length;i>0;i--){
       const node=nodes.get(pathKey(path.slice(0,i)));
       if (node) {path.splice(0,i,...node.names);return node;}
     }
     return null;
+  });
+  const seenPaths=new Set<string>();
+  const anchors:(Node|null)[]=[];
+  result.category_paths=result.category_paths.filter((path,i)=>{
+    const key=pathKey(path);
+    if(seenPaths.has(key)) return false;
+    seenPaths.add(key);
+    anchors.push(matchedAnchors[i]??null);
+    return true;
   });
   const changes=(result.changes??[]).flatMap(change=>{
     const node=nodes.get(pathKey(change.path)), parent=nodes.get(pathKey(change.parent));
@@ -85,7 +122,7 @@ export function matchDraft(dict:Dictionary,result:{part_type:string;category_pat
     if((duplicate && duplicate.id!==node.id) || JSON.stringify(next)===JSON.stringify(node.names)) return [];
     return [{node,parent:parent??null,name,reason}];
   }).slice(0,3);
-  return {...result,changes,anchors,type_anchor:type ? {id:type.id,name:type.name} : null};
+  return {...result,changes,anchors,type_anchor:type ? {id:type.id,name:type.name,revision:type.revision} : null};
 }
 
 // Only complete, still-current paths may guide a search before classification is saved.
@@ -93,9 +130,10 @@ export function matchDraft(dict:Dictionary,result:{part_type:string;category_pat
 export async function classificationHints(db:pg.Pool,partId:string) {
   const draft=(await db.query(`SELECT r.result FROM taxonomy.pending p
     JOIN enrichment.runs r ON r.id=p.run_id WHERE p.part_id=$1`,[partId])).rows[0]?.result;
-  if(!draft?.anchors) return;
+  if(!draft?.anchors || draft.certainty==='uncertain') return;
   const dict=await dictionary(db);
-  const type=dict.types.find(t=>t.id===draft.type_anchor?.id && t.name===draft.part_type);
+  const type=dict.types.find(t=>t.id===draft.type_anchor?.id && t.name===draft.part_type &&
+    (draft.type_anchor.revision===undefined || draft.type_anchor.revision===t.revision));
   const categories=dict.nodes.filter(n=>draft.anchors.some((a:Node|null,i:number)=>
     a?.id===n.id && a.revision===n.revision && pathKey(n.names)===pathKey(draft.category_paths[i]))).map(n=>n.id);
   return {type:type?.id,categories};
@@ -139,6 +177,13 @@ export async function recordSources(db:pg.PoolClient, run:Run, sources:Observati
       [run.part_id,run.brand_id,run.brand,run.number,source.url,source.source_name,source.original_name,source.findings,run.started_by,run.id]);
   }
   return sources.map(s=>s.url);
+}
+
+// Pin the source revisions in this classification result. Later source edits or
+// rejection must trigger a new assessment, even when the URL stays the same.
+export async function classificationSourceRevisions(db:pg.PoolClient,partId:string,urls:string[]) {
+  return (await db.query<{id:string;revision:string;url:string}>(`SELECT id,revision::text,url FROM evidence.part_sources
+    WHERE part_id=$1 AND url=ANY($2::text[]) ORDER BY url FOR SHARE`,[partId,urls])).rows;
 }
 
 type Material = {kind:string; source_url:string; caption:string; view:string; group_name:string;

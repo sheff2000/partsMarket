@@ -1,5 +1,8 @@
 import type pg from 'pg';
 import { z } from 'zod';
+import { applyClassification, planClassification, undoClassification, classificationHistory } from './automation.js';
+import { acceptGroupRule, groupRuleInput } from './group-rule.js';
+import { classificationGroups } from './report.js';
 import { categoryTree } from './tree.js';
 import { mergePlan, applyMerge } from './merge.js';
 import { reviewDraft } from './review.js';
@@ -70,6 +73,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       review = await reviewDraft(c,tree,run.result,run.part_id);
     }
     const types = (await c.query(`SELECT id,name,description,revision,
+      ARRAY(SELECT name FROM taxonomy.type_aliases WHERE type_id=t.id ORDER BY name) AS aliases,
       ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids,
       ARRAY(SELECT parameter_id FROM specs.type_parameters WHERE type_id=t.id ORDER BY parameter_id) AS parameter_ids
       FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
@@ -116,7 +120,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     });
 
     write(method, edit ? '/types/:id' : '/types', async (c, req, _res, actor) => {
-      await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+      await c.query('SELECT pg_advisory_xact_lock(742001,8)');
       const d = (edit ? partType.extend({ revision }) : partType).parse(req.body);
       const id = edit ? uuid.parse(req.params.id) : null;
       const before = id ? (await c.query(`SELECT * FROM taxonomy.part_types WHERE id=$1 FOR UPDATE`, [id])).rows[0] : null;
@@ -124,6 +128,8 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       if (edit) check(before.revision, req.body.revision);
       if (id) before.category_ids = (await c.query('SELECT category_id FROM taxonomy.type_categories WHERE type_id=$1', [id])).rows.map(r => r.category_id);
       if (id) before.parameter_ids = (await c.query('SELECT parameter_id FROM specs.type_parameters WHERE type_id=$1', [id])).rows.map(r => r.parameter_id);
+      if((await c.query(`SELECT FROM taxonomy.type_aliases WHERE alias_key=catalog.strict_key($1)`,[d.name])).rowCount)
+        fail(409,'Название уже закреплено как вариант существующего типа.');
       const row = (await c.query(edit
         ? 'UPDATE taxonomy.part_types SET name=$1,description=$2 WHERE id=$3 RETURNING *'
         : 'INSERT INTO taxonomy.part_types(name,description,created_by) VALUES($1,$2,$3) RETURNING *',
@@ -142,6 +148,32 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       return { type: row };
     });
   }
+
+  const selection=z.array(uuid.transform(id=>id.toLowerCase())).min(1).max(100)
+    .refine(values=>new Set(values).size===values.length);
+  const command=z.strictObject({command_id:uuid,reason:z.string().trim().min(1).max(500)});
+  route('post','/api/taxonomy/actions/preview','catalog.read',async(c,req)=>{
+    const {parts}=z.strictObject({parts:selection}).parse(req.body);
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    return planClassification(c,parts);
+  });
+  route('get','/api/taxonomy/actions/groups','catalog.read',async(c)=>{
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    await c.query('SET LOCAL jit=off');
+    return classificationGroups(c);
+  });
+  route('get','/api/taxonomy/actions','catalog.read',async(c,req)=>
+    classificationHistory(c,z.strictObject({part_id:uuid}).parse(req.query).part_id));
+  write('post','/actions/group-rule',async(c,req,_res,actor)=>
+    acceptGroupRule(c,groupRuleInput.parse(req.body),actor.id,fail));
+  write('post','/actions/apply',async(c,req,_res,actor)=>{
+    const input=command.extend({parts:selection,token}).parse(req.body);
+    return applyClassification(c,input,actor.id,fail);
+  });
+  write('post','/actions/rollback',async(c,req,_res,actor)=>{
+    const input=command.extend({action_id:uuid}).parse(req.body);
+    return undoClassification(c,input,actor.id,fail);
+  });
 
   route('get', '/api/taxonomy/parts/:id', 'catalog.read', async (c, req) =>
     await classification(c, uuid.parse(req.params.id)) ?? fail(404, 'Запчасть не найдена.'));
@@ -172,6 +204,8 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       for (const existing of d.proposal.existing_ids ?? [])
         if (!d.category_ids.includes(existing)) d.category_ids.push(existing);
       if (type_name) {
+        if((await c.query('SELECT FROM taxonomy.type_aliases WHERE alias_key=catalog.strict_key($1)',[type_name])).rowCount)
+          fail(409,'Название закреплено за существующим типом. Выберите его в справочнике.');
         const created=(await c.query(`INSERT INTO taxonomy.part_types(name,created_by)
           VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *`,[type_name,actor.id])).rows[0];
         if (created) await audit(c,actor,'taxonomy.type.created','taxonomy.part_types',created.id,'success',

@@ -6,7 +6,8 @@ import { canonicalAttributes, searchVocabulary, vocabulary } from '../specificat
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
-import { contextFor, recentPaths, dictionary, recordSources, draftValues, draftMedia, draftText, matchDraft, classificationHints } from './drafts.js';
+import { contextFor, recentVocabulary, dictionary, recordSources, classificationSourceRevisions,
+  draftValues, draftMedia, draftText, matchDraft, classificationHints } from './drafts.js';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
 import { providerOf } from './models.js';
@@ -59,7 +60,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     run.model_year=(await pool.query('SELECT model_year FROM vehicles.cars WHERE id=$1',[run.car_id])).rows[0].model_year;
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const taxonomy=dict ? contextFor(dict,(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name,
-    await recentPaths(pool,run.part_id,dict)) : undefined;
+    await recentVocabulary(pool,run.part_id,dict,run.batch_id)) : undefined;
   const hints=run.block==='specifications' || run.block==='fitment'?await classificationHints(pool,run.part_id):undefined;
   const parameters=run.block==='specifications'?await vocabulary(pool,run.part_id,hints):undefined;
   const vehicles=run.block==='fitment'?await vehicleVocabulary(pool,run.part_id,hints):undefined;
@@ -97,6 +98,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       throw new SearchError('Схема изменилась. Выделение не применено.');
     const urls = !('sources' in result) ? [] : run.block==='vehicle_copy'
       ? result.sources.map(s=>s.url) : await recordSources(db,run,result.sources);
+    if('part_type' in result && run.prompt_version>=11)
+      Object.assign(output,{source_revisions:await classificationSourceRevisions(db,run.part_id,urls)});
     if ('relations' in result) Object.assign(output,{drafted:await saveRelations(db,run,result.relations)});
     if ('vehicles' in result) {
       const {drafted,guidanceConflict}=await saveLeads(db,run,result.vehicles);
@@ -134,7 +137,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10,11)
         AND (q.block NOT IN ('specifications','fitment') OR NOT EXISTS (
           SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
             AND t.block='classification' AND t.status='running'))

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence, readSources } from '../content/routes.js';
 import { vocabulary } from '../specifications/vocabulary.js';
+import { dictionary,contextFor,recentVocabulary } from '../enrichment/drafts.js';
 import { Refusal, type Input } from './contract.js';
 
 export const digest = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -65,8 +66,42 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
     categories:'id,name,parent_id FROM taxonomy.categories',
     parameters:'id,name,kind,unit,options,common,identification FROM specs.parameters',
   }[kind];
-  return page((await db.query(`SELECT ${selection} WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2`,
+  const result=page((await db.query(`SELECT ${selection} WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2`,
     [after,limit+1])).rows,limit);
+  if(kind!=='types' && kind!=='categories') return result;
+  const dict=await dictionary(db);
+  let budget=11000;
+  const items=result.items.map(row=>{
+    if(kind==='categories') {
+      const names=dict.nodes.find(n=>n.id===row.id)?.names;
+      const size=names?JSON.stringify(names).length:0;
+      if(!names || size>budget) return {...row,names_partial:true};
+      budget-=size;
+      return {...row,names};
+    }
+    const paths=dict.types.find(t=>t.id===row.id)?.paths??[];
+    const selected=paths.slice(0,12).filter(path=>{
+      const size=JSON.stringify(path).length;
+      if(size>budget) return false;
+      budget-=size;
+      return true;
+    });
+    const aliases=dict.types.find(t=>t.id===row.id)?.aliases??[];
+    const chosenAliases=aliases.slice(0,12).filter(alias=>{
+      if(alias.length>budget) return false;
+      budget-=alias.length;
+      return true;
+    });
+    return {...row,paths:selected,paths_partial:selected.length<paths.length,aliases:chosenAliases};
+  });
+  let draft_vocabulary;
+  if(part_id && !after) {
+    await lockEvidence(fail,db,part_id);
+    const hint=(await db.query('SELECT name FROM catalog.parts WHERE id=$1',[part_id])).rows[0].name;
+    const context=contextFor(dict,hint,await recentVocabulary(db,part_id,dict));
+    draft_vocabulary={types:context.draft_types,paths:context.draft_paths};
+  }
+  return {...result,items,...(draft_vocabulary&&{draft_vocabulary})};
 }
 
 export async function context(db:pg.PoolClient, part_id:string, identity:Awaited<ReturnType<typeof lockEvidence>>) {
@@ -78,7 +113,10 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     WHERE v.part_id=$1 ORDER BY v.parameter_id`,[part_id])).rows;
   const runs=(await db.query(`SELECT DISTINCT ON (block,language) block,language,id,origin,model,status,seen_at,
     dismissed_at,started_at,result->'attributes' AS attributes,result->'part_type' AS part_type,
-    result->'category_paths' AS category_paths
+    result->'category_paths' AS category_paths,
+    CASE WHEN block='classification' THEN result->>'basis' END AS basis,
+    CASE WHEN block='classification' THEN result->>'certainty' END AS certainty,
+    CASE WHEN block='classification' THEN result->>'source_url' END AS source_url
     FROM enrichment.runs WHERE block IN ('text','classification','media','fitment','relations','specifications','translation')
       AND part_id=$1 AND brand_id=$2 AND catalog.strict_key(brand)=catalog.strict_key($3)
       AND catalog.strict_key(number)=catalog.strict_key($4)

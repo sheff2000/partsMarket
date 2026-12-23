@@ -31,6 +31,9 @@ const copy=z.strictObject({
 });
 const classification=z.strictObject({
   part_type:field(200), category_paths:z.array(z.array(field(200)).min(1).max(12)).min(1).max(8),
+  basis:z.string().trim().max(600).refine(v=>!v.includes('\0')).optional(),
+  source_url:z.string().trim().max(2048).refine(v=>!v.includes('\0')).optional(),
+  certainty:z.enum(['confirmed','uncertain']).optional(),
 });
 const material=z.strictObject({
   kind:z.enum(['photo','marking','installed','packaging','diagram','crop','location']),

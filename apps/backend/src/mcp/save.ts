@@ -4,7 +4,8 @@ import { lockEvidence } from '../content/routes.js';
 import { canonical } from '../enrichment/search.js';
 import { researchClaim, saveLeads } from '../fitment/claims.js';
 import { saveRelations } from '../relations/claims.js';
-import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources } from '../enrichment/drafts.js';
+import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources,
+  classificationSourceRevisions } from '../enrichment/drafts.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
@@ -85,7 +86,14 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     result=copy;
     apply=r=>draftText(db,r,copy,[...urls],language,from);
   } else if(input.classification) {
-    result=matchDraft(await dictionary(db),structuredClone(input.classification));
+    const proposal=structuredClone(input.classification);
+    const sourceUrl=proposal.source_url && canonical(proposal.source_url);
+    if(proposal.source_url!==undefined) proposal.source_url=sourceUrl && urls.has(sourceUrl)?sourceUrl:'';
+    if(proposal.certainty==='confirmed' && (!proposal.basis || !proposal.source_url)) {
+      proposal.certainty='uncertain';
+      notes.push('Проверьте назначение, обоснование и ссылку классификации.');
+    }
+    result=matchDraft(await dictionary(db),proposal);
     // The classification itself stays in the run for taxonomy.pending and reviewDraft.
     apply=async()=>1;
   } else if(input.materials) {
@@ -123,7 +131,8 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
   const imported={...run,id:inserted.rows[0].id,started_by};
   await recordSources(db,imported,sources);
   const drafted=await apply(imported);
-  await db.query(`UPDATE enrichment.runs SET result=result || $2::jsonb WHERE id=$1`,[imported.id,{drafted}]);
+  const pins=input.classification?{source_revisions:await classificationSourceRevisions(db,part_id,[...urls])}:{};
+  await db.query(`UPDATE enrichment.runs SET result=result || $2::jsonb WHERE id=$1`,[imported.id,{drafted,...pins}]);
   await db.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
     VALUES($1,'enrichment.codex.imported','success','enrichment.runs',$2,$3)`,
     [started_by,imported.id,{part_id,origin:'codex_mcp',block:input.block,sources:sources.length,drafted,snapshot}]);

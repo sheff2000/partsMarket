@@ -148,6 +148,11 @@ const mockResearch = {
         Object.assign(row,{year_basis,basis:'Таблица по полному номеру '+period});
       }
     }
+    if(body.text.format.name==='part_classification' && body.text.format.schema.required.includes('certainty')) {
+      const {brand,part_number}=JSON.parse(body.input);
+      for(const source of result.sources!) Object.assign(source,{brand,number:part_number,origin:'catalog'});
+      Object.assign(result,{basis:'Для точного номера указан фильтр',source_url:pages[0],certainty:'confirmed'});
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
       { type: 'web_search_call', status: 'completed', action: { sources: (specs || body.text.format.name==='part_fitment'?pages:pages.slice(0,1)).map(url=>({url})) } },
       { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] },
@@ -980,7 +985,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const tax = ok(await operator.request(path, 'POST', { ...launch, block: 'classification', model:'gpt-6.2-sol' }));
     const recommendation = await finish(tax.id);
     assert.equal(recommendation.model,'gpt-6.2-sol');
-    assert.equal(recommendation.prompt_version,4);
+    assert.equal(recommendation.prompt_version,11);
     const context=JSON.parse(researchRequests.at(-1)?.input).taxonomy;
     assert.ok(context.category_paths.some((path:string[])=>path[0]==='Двигатель'));
     assert.ok(!JSON.stringify(context).includes(existing.id));

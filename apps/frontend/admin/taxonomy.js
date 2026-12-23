@@ -14,6 +14,11 @@ function taxonomyMatches(value, query) {
   return query.toLowerCase().trim().split(/\s+/).every(word => text.includes(word));
 }
 
+function taxonomyTypeMatch(types,name) {
+  const key=value=>value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g,'').toLowerCase();
+  return types.find(type=>[type.name,...(type.aliases||[])].some(value=>key(value)===key(name)));
+}
+
 function taxonomySearch(label, onChange) {
   return el('input', { type: 'search', placeholder: label, 'aria-label': label, onInput: e => onChange(e.target.value) });
 }
@@ -24,6 +29,7 @@ async function taxonomyDirectory({ kind, id, params }) {
   const title = categories ? 'Категории' : 'Типы запчастей';
   const add = categories ? 'Создать категорию' : 'Создать тип';
   const listPath = catalogPath(kind);
+  if (!categories && !id && params.get('groups')==='1') return taxonomyGroupsPage(data);
   if (id) {
     if (!manage) throw new Error('Нет разрешения на редактирование каталога.');
     const entry = data[kind].find(item => item.id === id);
@@ -34,7 +40,7 @@ async function taxonomyDirectory({ kind, id, params }) {
   const results = el('div', { class: 'tax-list' });
   const paths = new Map(data.categories.map(c => [c.id, c.path]));
   function render(query) {
-    const items = data[kind].filter(item => taxonomyMatches(item.path || item.name, query));
+    const items = data[kind].filter(item => taxonomyMatches([item.path||item.name,...(item.aliases||[])].join(' '), query));
     results.replaceChildren(...items.map(item => {
       const url = catalogPath(kind, item.id);
       const filter = new URLSearchParams({ [categories ? 'category_id' : 'type_id']: item.id });
@@ -43,6 +49,7 @@ async function taxonomyDirectory({ kind, id, params }) {
         categories && !query.trim() && item.depth ? el('span', { class: 'tax-branch', 'aria-hidden': 'true' }, '↳ ') : null,
         manage ? catalogLink(name, url) : el('strong', {}, name),
         item.description ? el('div', { class: 'muted' }, item.description) : null,
+        !categories&&item.aliases?.length?el('div',{class:'help'},'Варианты названия — '+item.aliases.join(' · ')):null,
         categories ? el('div', { class: 'help' }, 'Порядок: ', item.sort_order)
           : el('div', { class: 'help' }, item.category_ids.length ? item.category_ids.map(key => paths.get(key)).join(' · ') : 'Без рекомендаций'));
       if (categories && !query.trim()) label.style.paddingInlineStart = Math.min(item.depth, 8) * 0.9 + 'rem';
@@ -58,9 +65,10 @@ async function taxonomyDirectory({ kind, id, params }) {
   render('');
   return section(title, el('div', {}, el('p', { class: 'muted' }, categories
     ? 'Перенос категории меняет путь всей ветки. Привязки запчастей сохраняются.'
-    : 'Тип определяет характеристики детали. Рекомендованные категории сотрудник выбирает при заполнении карточки.'),
+    : 'Тип определяет характеристики детали и рекомендованные категории.'),
     taxonomySearch(categories ? 'Поиск по названию и пути' : 'Поиск по названию типа', render), results),
-    manage ? catalogLink(add, catalogPath(kind, 'new'), { class: 'catalog-action-link primary' }) : null);
+    el('div',{class:'actions'},!categories ? catalogLink('Группы предложений ИИ',catalogPath('types','',new URLSearchParams({groups:'1'})),{class:'catalog-action-link'}) : null,
+      manage ? catalogLink(add, catalogPath(kind, 'new'), {class:'catalog-action-link primary'}) : null));
 }
 
 // The operator chooses which branch survives. Preview and commit use the
@@ -173,7 +181,8 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
   const similar = el('div', { class: 'tax-similar', 'aria-live': 'polite' });
   name.querySelector('input').addEventListener('input', event => {
     const query = event.target.value.trim();
-    const found = query ? data[kind].filter(item => item.id !== entry?.id && taxonomyMatches(item.name, query)).slice(0, 6) : [];
+    const found = query ? data[kind].filter(item => item.id !== entry?.id &&
+      taxonomyMatches([item.name,...(item.aliases||[])].join(' '), query)).slice(0, 6) : [];
     similar.replaceChildren();
     if (found.length) similar.append(el('strong', {}, 'Похожие записи'), ...found.map(item => el('div', {}, item.path || item.name)));
   });
@@ -216,7 +225,15 @@ async function taxonomyPartBlock(part, actions) {
   const endpoint = '/api/taxonomy/parts/' + part.id;
   let [data, saved] = await Promise.all([api('/api/taxonomy'), api(endpoint)]);
   const host = el('div', { class: 'tax-assignment' });
-  const block = section('Классификация запчасти', host);
+  const block = section('Классификация запчасти', host, has('catalog.manage') ?
+    el('button',{type:'button',onClick:()=>taxonomyDecision(block,[part],()=>!(host.dataset.dirty||host.dataset.reviewDirty) ||
+      confirm('После операции карточка будет обновлена. Продолжить с несохранёнными изменениями классификации?'))},'Проверить типы и рубрики') : null);
+  host.addEventListener('input',event=>{
+    if(event.target.closest('.pm-tax-review')) host.dataset.reviewDirty='true';
+  });
+  host.addEventListener('click',event=>{
+    if(event.target.closest('.pm-tax-review .tax-parent')) host.dataset.reviewDirty='true';
+  });
   let typeId = saved.type_id, primary = saved.primary_id;
   const selected = new Set(saved.category_ids);
   actions.identityPaths=()=>saved.category_ids.map(id=>{
@@ -229,6 +246,7 @@ async function taxonomyPartBlock(part, actions) {
       review:actions.taxDraft?'Проверить ИИ':saved.type_id&&!count?'Нет рубрики':count&&!saved.type_id?'Нет типа':null});
   };
   function render(runToReview=null) {
+    delete host.dataset.reviewDirty;
     actions.reportTaxonomy();
     let syncReview=null;
     const paths = new Map(data.categories.map(c => [c.id, c.path]));
@@ -336,7 +354,7 @@ async function taxonomyPartBlock(part, actions) {
       const changes=el('div'), rows=[], matches=[];
       const apply=el('button',{type:'submit',class:'primary catalog-write'},'Применить и сохранить');
       const summary=el('p',{class:'help tax-total',role:'status'});
-      const close=()=>{quick.replaceChildren();save.hidden=false;syncReview=null;save.focus();};
+      const close=()=>{quick.replaceChildren();delete host.dataset.reviewDirty;save.hidden=false;syncReview=null;save.focus();};
       actions.closeReview=id=>{if(actions.openReview()===id) close();};
       const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
       function update() {
@@ -353,11 +371,14 @@ async function taxonomyPartBlock(part, actions) {
         summary.textContent='Выбрано категорий из справочника — '+count+(adding?' · Путей из формы — '+adding:'');
       }
       syncReview=update;
-      function option(isType,names,enabled,parents=[],exact=null) {
+      function option(isType,names,enabled,parents=[],exact=null,alias='') {
         const check=el('input',{type:'checkbox',checked:enabled});
         const hint=el('span',{class:'help'});
         const inputs=names.map((name,i)=>el('input',{value:name,required:true,maxLength:200,'aria-label':isType?'Тип':'Уровень '+(i+1)}));
-        const values=()=>inputs.map(input=>input.value.trim());
+        const values=()=>inputs.map(input=>{
+          const value=input.value.trim();
+          return isType?taxonomyTypeMatch(data.types,value)?.name||value:value;
+        });
         const fields=el('div',{class:'pm-tax-path'},inputs);
         const caption=el('strong');
         const example=el('div',{class:'tax-candidate-path'});
@@ -366,9 +387,11 @@ async function taxonomyPartBlock(part, actions) {
           inputs.forEach(input=>{input.disabled=!check.checked;});
           if (isType) {
             const existing=data.types.find(t=>t.id===typeId);
+            const matched=taxonomyTypeMatch(data.types,inputs[0].value);
             caption.textContent='Тип';
             hint.textContent=(existing?'Сейчас — '+existing.name+'. ':'')+
-              (data.types.some(t=>equal(t.name,inputs[0].value))?'Тип уже есть':'Новый тип');
+              (matched?'Тип уже есть — '+matched.name:'Новый тип');
+            example.textContent=alias?'Вариант названия из предложения ИИ — '+alias:'';
           } else {
             let parent=null, matched=0;
             for (const name of values()) {
@@ -402,7 +425,12 @@ async function taxonomyPartBlock(part, actions) {
         form.append(exact ? el('details',{class:'tax-path-edit'},el('summary',{},review.paths.length===1?'Изменить предложенный путь':'Изменить путь · '+names.join(' / ')),row) : row);
         change();
       }
-      if (result.part_type.trim()) option(true,[data.types.find(t=>t.id===result.type_anchor?.id)?.name||result.part_type],!typeId);
+      if (result.part_type.trim()) {
+        const match=taxonomyTypeMatch(data.types,result.part_type);
+        const alias=match&&!equal(match.name,result.part_type)?result.part_type:'';
+        const name=match?.name||data.types.find(t=>t.id===result.type_anchor?.id)?.name||result.part_type;
+        option(true,[name],!typeId&&!alias,[],null,alias);
+      }
       if (review.matches.length) {
         const list=el('fieldset',{class:'tax-matches'},el('legend',{},'Категории в рубрикаторе'),
           el('p',{class:'help'},'Можно выбрать несколько путей. Похожие названия требуют проверки.'));
