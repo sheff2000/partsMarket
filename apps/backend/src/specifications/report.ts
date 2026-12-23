@@ -8,7 +8,7 @@ const snapshots=`WITH latest AS MATERIALIZED (
   SELECT DISTINCT ON (part_id) part_id,id,batch_id,brand_id,brand,number,status,origin,
     seen_at,dismissed_at,result
   FROM enrichment.runs
-  WHERE block='specifications' AND ($1::uuid IS NULL OR part_id=$1)
+  WHERE block='specifications' AND ($1::uuid[] IS NULL OR part_id=ANY($1::uuid[]))
     AND ($2::uuid IS NULL OR part_id>$2)
   ORDER BY part_id,started_at DESC,id DESC LIMIT 100
 )
@@ -49,9 +49,15 @@ async function definitions(c:pg.PoolClient) {
     false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.parameters`)).rows;
 }
 
+export async function assessParts(c:pg.PoolClient,ids:string[]) {
+  if(ids.length>100) throw new RangeError('Too many parts');
+  const rows=(await c.query<Snapshot>(snapshots,[ids,null])).rows;
+  const parameters=await definitions(c);
+  return rows.map(row=>assessSpecifications(row,parameters));
+}
+
 export async function assessPart(c:pg.PoolClient,id:string) {
-  const row=(await c.query<Snapshot>(snapshots,[id,null])).rows[0];
-  return row ? assessSpecifications(row,await definitions(c)) : null;
+  return (await assessParts(c,[id]))[0]??null;
 }
 
 function counters() {

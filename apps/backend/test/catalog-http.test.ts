@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
-import { contextFor, dictionary, recentPaths } from '../src/enrichment/drafts.js';
+import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -2788,5 +2788,193 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await new Promise<void>(resolve=>reader.close(()=>resolve()));
       await rmdir(dir);
     }
+  });
+  const actions='/api/specifications/actions/';
+  const planSpecs=async(selection:Json)=>ok(await owner.request(actions+'preview','POST',selection));
+  const applySpecs=(selection:Json,plan:Json,command_id=randomUUID())=>owner.request(actions+'apply','POST',
+    {selection,command_id,token:plan.token,reason:'Проверка партии'});
+  async function researched(batch:string,exact:boolean,pair=false) {
+    const p=await part(),number=p.numbers[0].number;
+    const url='https://catalog.example/test';
+    const source={url,source_name:'Test',original_name:'Test',findings:'42',...(exact?{brand:p.brand_name,number}:{})};
+    const attribute={parameter:'Высота',unit:'мм',value:'42',source_urls:[url],basis:'Таблица размеров'};
+    const attributes=pair?[attribute,{...attribute,parameter:'Длина',value:'87654'}]:[attribute];
+    const run=(await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,
+      status,result,finished_at,batch_id,origin,import_key,prompt_version)
+      VALUES($1,$2,$3,$4,'specifications','ru',$5,$6,'completed',$7,clock_timestamp(),$8,$9,$10,$11) RETURNING id`,
+      [p.id,p.brand_id,p.brand_name,number,exact?'Codex (MCP)':'gpt-5.4-mini',ownerId,
+        {attributes,sources:[source]},batch,exact?'codex_mcp':'api',exact?randomBytes(32).toString('hex'):null,exact?0:4])).rows[0].id;
+    const imported={id:run,part_id:p.id,brand_id:p.brand_id,brand:p.brand_name,number,started_by:ownerId};
+    const c=await pool.connect();
+    try {
+      await recordSources(c,imported,[source]);
+      assert.equal((await draftValues(c,imported,attributes)).length,attributes.length);
+    } finally {c.release();}
+    const v=ok(await owner.request(specs(p))).values[0];
+    return {p,v,run};
+  }
+  async function publicSpecs(p:Json,lang='ru') {
+    const c=await pool.connect();
+    try {return (await storefront(c,storeQuery.parse({part:p.id,lang})))!.card!.specifications;}
+    finally {c.release();}
+  }
+  it('keeps mixed decisions private until a manager publishes the rechecked selection and withdraws only unchanged values',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,false),other=await researched(batch,true);
+    const stage={kind:'stage',parts:[a.p.id,b.p.id,other.p.id]};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(actions+'preview','POST',stage),403);
+    status(await owner.request(actions+'preview','POST',stage,{csrf:false}),403);
+    status(await owner.request(actions+'preview','POST',{...stage,parts:[a.p.id,a.p.id]}),400);
+    const first=await planSpecs(stage);
+    assert.deepEqual(first.summary,{parts:3,changed:3,skipped:0,exact:2,legacy:1,shown:0,hidden:0});
+    const key=randomUUID();
+    const times=await Promise.all([applySpecs(stage,first,key),applySpecs(stage,first,key)]);
+    assert.deepEqual(ok(times[0]!),ok(times[1]!));
+    assert.equal((await planSpecs(stage)).summary.changed,0);
+    status(await applySpecs(stage,first),409);
+    assert.deepEqual(await publicSpecs(a.p),[]);
+    assert.deepEqual(await publicSpecs(b.p,'uk'),[]);
+    const publish={kind:'publish',stage_id:key};
+    const before=await planSpecs(publish);
+    assert.equal(before.summary.shown,3);
+    status(await applySpecs(publish,before,key),409);
+    const manual=(item:typeof a,revision:string,value:string)=>owner.request(specs(item.p),'PUT',{
+      ...basis(item.p),revision,parameter_id:item.v.parameter_id,state:'known',value,sources:item.v.sources,finish:true});
+    ok(await manual(other,'1','44'));
+    status(await applySpecs(publish,before),409);
+    assert.deepEqual(await publicSpecs(a.p),[]);
+    const reviewed=await planSpecs(publish);
+    assert.equal(reviewed.summary.shown,2);
+    assert.equal(reviewed.summary.skipped,1);
+    const released=ok(await applySpecs(publish,reviewed));
+    assert.equal(released.summary.legacy,1);
+    const log=ok(await owner.request(specs(b.p)+'/history/'+b.v.parameter_id));
+    assert.equal(log.versions[0].operations[0].kind,'publish');
+    assert.equal(log.versions[1].operations[0].kind,'stage');
+    assert.equal(log.versions[1].operations[0].evidence_level,'legacy');
+    assert.equal(log.versions[1].operations[0].id,key);
+    assert.equal(ok(await owner.request(actions+'stages')).stages[0].id,key);
+    assert.equal((await publicSpecs(a.p))[0]!.value,'42');
+    assert.equal((await publicSpecs(b.p,'uk'))[0]!.value,'42');
+    assert.equal((await planSpecs(publish)).summary.changed,0);
+    ok(await manual(a,'2','42'));
+    const rollback={kind:'rollback',target:{scope:'stage',stage_id:key}};
+    const plan=await planSpecs(rollback);
+    assert.equal(plan.summary.hidden,1);
+    assert.equal(plan.summary.skipped,2);
+    const cmd=randomUUID();
+    const result=ok(await applySpecs(rollback,plan,cmd));
+    assert.deepEqual(ok(await applySpecs(rollback,plan,cmd)),result);
+    assert.deepEqual(await publicSpecs(b.p),[]);
+    assert.equal((await publicSpecs(a.p))[0]!.value,'42');
+    assert.equal(ok(await owner.request(specs(other.p))).values[0].value,'44');
+    assert.equal(ok(await owner.request(specs(b.p))).values[0].value,'42');
+    assert.equal((await planSpecs(rollback)).summary.changed,0);
+  });
+
+  it('rechecks sources, restores only safe drafts, and rolls back a failed audit atomically',async()=>{
+    const {p,v}=await researched(randomUUID(),true);
+    const stage={kind:'stage',parts:[p.id]};
+    const staged=ok(await applySpecs(stage,await planSpecs(stage)));
+    const publish={kind:'publish',stage_id:staged.command_id};
+    const planned=await planSpecs(publish);
+    await db.query('REVOKE INSERT ON staff.audit_events FROM partsmarket_app');
+    try { status(await applySpecs(publish,planned),500); }
+    finally {await db.query('GRANT INSERT ON staff.audit_events TO partsmarket_app');}
+    assert.equal((await planSpecs(publish)).summary.shown,1);
+    ok(await applySpecs(publish,planned));
+    const field={part_id:p.id,parameter_id:v.parameter_id};
+    const revoke={kind:'revoke',...field};
+    const withdrawal=await planSpecs(revoke);
+    assert.equal(withdrawal.summary.hidden,1);
+    ok(await applySpecs(revoke,withdrawal));
+    assert.deepEqual(await publicSpecs(p),[]);
+    ok(await owner.request(specs(p),'PUT',{...basis(p),parameter_id:v.parameter_id,
+      revision:'3',value:'',state:'unknown',sources:[],finish:false}));
+    const restore={kind:'restore',...field,revision:'2'};
+    ok(await applySpecs(restore,await planSpecs(restore)));
+    const restored=ok(await owner.request(specs(p))).values[0];
+    assert.equal(restored.value,'42');
+    assert.equal(restored.revision,'5');
+    assert.equal(restored.reviewed_at,null);
+    assert.deepEqual(restored.sources,v.sources);
+    const ref=v.sources[0];
+    const earlier=await planSpecs(restore);
+    ok(await owner.request(contentPath(p)+'/sources/'+ref.id+'/review','POST',
+      {...basis(p),revision:ref.revision,decision:'rejected',review_note:'Исправление'}));
+    status(await applySpecs(restore,earlier),409);
+    assert.equal((await planSpecs(restore)).items[0].skip,'stale_version');
+    assert.deepEqual(await publicSpecs(p),[]);
+  });
+
+  it('limits rollback to the specified block, run or batch and never clears later manual drafts',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,false),c=await researched(batch,true);
+    const extra=await researched(batch,false);
+    ok(await owner.request(specs(extra.p),'PUT',{...basis(extra.p),parameter_id:extra.v.parameter_id,
+      revision:'1',value:'48',state:'known',sources:extra.v.sources,finish:false}));
+    for(const [target,item] of [[{scope:'block',part_id:a.p.id},a],[{scope:'run',run_id:b.run},b],
+      [{scope:'batch',batch_id:batch},c]] as const) {
+      const undo={kind:'rollback',target};
+      const plan=await planSpecs(undo);
+      assert.equal(plan.summary.changed,1);
+      ok(await applySpecs(undo,plan));
+      const v=ok(await owner.request(specs(item.p))).values[0];
+      assert.equal(v.state,'unknown');
+      assert.deepEqual(v.sources,[]);
+    }
+    assert.equal(ok(await owner.request(specs(extra.p))).values[0].value,'48');
+  });
+
+  it('prevents publication after a source decision and limits a single rollback to one field',async()=>{
+    const {p,v}=await researched(randomUUID(),true,true);
+    const stage={kind:'stage',parts:[p.id]};
+    const prepared=ok(await applySpecs(stage,await planSpecs(stage)));
+    const publish={kind:'publish',stage_id:prepared.command_id};
+    const before=await planSpecs(publish);
+    const source=v.sources[0];
+    ok(await owner.request(contentPath(p)+'/sources/'+source.id+'/review','POST',
+      {...basis(p),revision:source.revision,decision:'rejected',review_note:'Другой номер'}));
+    status(await applySpecs(publish,before),409);
+    const check=await planSpecs(publish);
+    assert.equal(check.summary.changed,0);
+    assert.equal(check.summary.skipped,2);
+    assert.deepEqual(await publicSpecs(p),[]);
+    const single={kind:'rollback',target:{scope:'value',part_id:p.id,parameter_id:v.parameter_id}};
+    const field=await planSpecs(single);
+    assert.equal(field.summary.changed,1);
+    ok(await applySpecs(single,field));
+    const values=ok(await owner.request(specs(p))).values;
+    assert.equal(values.find((i:Json)=>i.parameter_id===v.parameter_id).state,'unknown');
+    assert.equal(values.find((i:Json)=>i.parameter_id!==v.parameter_id).state,'known');
+  });
+
+  it('rechecks 100 synthetic values across 68 parts without leaking staged facts into public filters',async()=>{
+    const batch=randomUUID(),parts:string[]=[];
+    for(let i=0;i<68;i++) {
+      const {p}=await researched(batch,i<66,i<31 || i===66);
+      parts.push(p.id);
+    }
+    const filter=async()=>{
+      const c=await pool.connect();
+      try {
+        const q=storeQuery.parse({lang:'ru',spec:JSON.stringify(['Длина','87654','мм'])});
+        return (await storefront(c,q))!.total;
+      } finally {c.release();}
+    };
+    const stage={kind:'stage',parts};
+    const first=await planSpecs(stage);
+    assert.deepEqual(first.summary,{parts:68,changed:100,skipped:0,exact:97,legacy:3,shown:0,hidden:0});
+    const stored=ok(await applySpecs(stage,first));
+    const publish={kind:'publish',stage_id:stored.command_id};
+    const plan=await planSpecs(publish);
+    assert.equal(plan.summary.shown,100);
+    assert.equal(await filter(),0);
+    ok(await applySpecs(publish,plan));
+    assert.equal(await filter(),32);
+    const rollback={kind:'rollback',target:{scope:'batch',batch_id:batch}};
+    const undo=await planSpecs(rollback);
+    assert.equal(undo.summary.hidden,100);
+    ok(await applySpecs(rollback,undo));
+    assert.equal(await filter(),0);
   });
 });

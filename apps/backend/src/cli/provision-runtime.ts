@@ -99,6 +99,9 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
       IF to_regclass('specs.value_versions') IS NOT NULL THEN
         GRANT SELECT ON specs.value_versions, specs.version_sources, evidence.source_versions TO partsmarket_app;
       END IF;
+      IF to_regclass('specs.actions') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON specs.actions, specs.action_items TO partsmarket_app;
+      END IF;
     END $$;
     GRANT USAGE ON SCHEMA enrichment TO partsmarket_app;
     GRANT SELECT ON taxonomy.pending TO partsmarket_app;

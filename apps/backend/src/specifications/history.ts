@@ -2,10 +2,17 @@ import type pg from 'pg';
 
 // Only the saved revision of each source can explain a historical value.
 // In particular, never substitute the current page for a missing MVP revision.
-export async function valueHistory(c:pg.PoolClient,part:string,parameter:string,before?:string) {
-  const available=(await c.query("SELECT to_regclass('specs.value_versions') IS NOT NULL AS ready")).rows[0].ready;
+export async function valueHistory(c:Pick<pg.PoolClient,'query'>,part:string,parameter:string,before?:string) {
+  const {available,actions}=(await c.query(`SELECT to_regclass('specs.value_versions') IS NOT NULL AS available,
+    to_regclass('specs.actions') IS NOT NULL AS actions`)).rows[0];
   if(!available) return {available:false,versions:[],next:null};
   const {rows}=await c.query(`SELECT v.revision,v.method,v.action,v.changed_at,u.display_name AS author,
+    ${actions?`ARRAY(SELECT jsonb_build_object('id',a.id,'kind',a.kind,'reason',a.reason,'rule',a.rule,
+      'evidence_level',i.evidence_level,'author',staff_user.display_name,'at',a.created_at,
+      'restored_from',a.request->'selection'->>'revision','stage_id',a.request->'selection'->>'stage_id')
+      FROM specs.action_items i JOIN specs.actions a ON i.action_id=a.id JOIN staff.users staff_user ON staff_user.id=a.actor_id
+      WHERE i.part_id=v.part_id AND i.parameter_id=v.parameter_id AND i.revision_after=v.revision
+      ORDER BY a.created_at,a.id)`:'ARRAY[]::jsonb[]'} AS operations,
     v.run_id,v.batch_id,v.snapshot->>'state' AS state,v.snapshot->>'value' AS value,
     v.snapshot->>'note' AS note,v.snapshot->>'brand_name' AS brand,v.snapshot->>'number' AS number,
     v.snapshot->>'reviewed_at' AS reviewed_at,
