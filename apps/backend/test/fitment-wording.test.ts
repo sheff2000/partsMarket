@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { fitmentWording } from '../src/fitment/wording.js';
+import { buyerFitment, fitmentWording } from '../src/fitment/wording.js';
+import { reminder } from '../src/fitment/notes.js';
 
 it('describes a possible fit without claiming every trim or inferring other engines',()=>{
   assert.deepEqual(fitmentWording({}),{
@@ -61,4 +62,25 @@ it('preserves complete power specifications and generation codes in both languag
     for(const text of [copy.ru,copy.uk]) assert.ok(text.includes('2.0 TDI, '+power+' · '));
   }
   assert.equal(fitmentWording({engine:'2.0 · 150 hp / 110 kW except US'}),null);
+});
+
+it('adds a localized reminder to complete wording without repeating the card VIN instruction',()=>{
+  const details={engine:'2.0 Hybrid'},text=fitmentWording(details)!;
+  assert.deepEqual(buyerFitment(details,null),{...text,needs_review:false});
+  const check=reminder(['engine_transmission'])!;
+  assert.deepEqual(buyerFitment(details,check),{
+    ru:text.ru+' Сверьте двигатель и коробку передач.',
+    uk:text.uk+' Звірте двигун і коробку передач.',
+    needs_review:false,
+  });
+  assert.deepEqual(buyerFitment({},null),{...fitmentWording({}),needs_review:false});
+});
+
+it('replaces the entire incomplete wording with a safe warning and flags it for review',()=>{
+  const text=buyerFitment({engine:'2.0',equipment:'сверить по https://example.org'},reminder(['year_version']));
+  assert.equal(text.needs_review,true);
+  assert.match(text.ru,/Перед заказом.*уточните ограничения/);
+  assert.match(text.uk,/Перед замовленням.*уточніть обмеження/);
+  assert.doesNotMatch(text.ru+text.uk,/VIN|2\.0|https|год|рік|сверить/);
+  assert.deepEqual(buyerFitment({note:'Служебные данные'},null),text);
 });

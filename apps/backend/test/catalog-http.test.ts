@@ -9,6 +9,7 @@ import { startBridge } from '../src/mcp/bridge.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import { fitmentReport } from '../src/fitment/report.js';
+import { processFitmentJob } from '../src/fitment/worker.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -96,7 +97,11 @@ const mockResearch = {
     } : body.text.format.name==='part_fitment' ? {
       sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta',
         brand:JSON.parse(body.input).brand,number:JSON.parse(body.input).part_number,origin:'catalog'})),uncertainty:'Сверить годы',
-      vehicles:JSON.parse(body.input).part_number==='FIT-REFERENCE' ? [
+      vehicles:JSON.parse(body.input).part_number==='FIT-AUTO' ? [
+        {...car,make:'Aster',model:'Roadstar',note:'',equipment:'С особым ограничением',year_to:'2021'},
+        {...car,make:'Aster',model:'Roadstar',note:'',equipment:'С особым ограничением',year_to:'2021',source_url:pages[1]},
+        {...car,make:'Aster',model:'Roadstar',note:'Только после изменения конструкции',year_from:'2023'},
+      ] : JSON.parse(body.input).part_number==='FIT-REFERENCE' ? [
         {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'2025',year_to:'2026',trim:'',note:'Версия N'},
         {...car,make:'Hyundai',model:'Ioniq 5',year_from:'2025',year_to:'2026',verdict:'uncertain',source_url:pages[1]},
         {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'',year_to:'',production_from:'2024-04-19',production_to:'2025-04-03'},
@@ -1472,6 +1477,48 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.deepEqual((await vehicleVocabulary(pool,p.id)).models.map(m=>m.model),['Delta']);
   });
 
+  it('queues API fitment once, retries atomically and reuses a known car with separate public and private text',async()=>{
+    const p=await part(undefined,'FIT-AUTO');
+    const existing=ok(await owner.request('/api/fitment/vehicles','POST',{make:'Aster',model:'Roadstar',model_year:2021}));
+    const history='/api/research/parts/'+p.id;
+    const revision=ok(await owner.request('/api/research/settings')).revision;
+    ok(await owner.request(history,'POST',{...basis(p),block:'fitment',model:'gpt-5.4-mini',settings_revision:revision}));
+    let run=ok(await owner.request(history)).runs[0];
+    for(let i=0;i<100 && run.status==='running';i++) {
+      await delay(40);
+      run=ok(await owner.request(history)).runs[0];
+    }
+    assert.equal(run.status,'completed');
+    assert.equal(run.prompt_version,8);
+    const job=async()=> (await db.query('SELECT * FROM fitment.jobs WHERE run_id=$1',[run.id])).rows[0];
+    assert.equal((await job()).attempts,0);
+    await db.query("UPDATE fitment.jobs SET retry_at=now()+interval '1 day' WHERE run_id<>$1",[run.id]);
+    await db.query('REVOKE INSERT ON fitment.changes FROM partsmarket_app');
+    try {
+      assert.equal(await processFitmentJob(pool),true);
+      assert.equal((await job()).attempts,1);
+      assert.equal((await job()).finished_at,null);
+      assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
+    } finally {await db.query('GRANT INSERT ON fitment.changes TO partsmarket_app');}
+    await db.query('UPDATE fitment.jobs SET retry_at=now() WHERE run_id=$1',[run.id]);
+    assert.equal(await processFitmentJob(pool),true);
+    assert.equal(await processFitmentJob(pool),false);
+    assert.equal((await job()).applied,1);
+    const result=ok(await owner.request('/api/fitment/parts/'+p.id));
+    assert.equal(result.groups[0].vehicle_id,existing.id);
+    assert.equal(result.groups[0].certainty,'check');
+    assert.equal(result.groups[1].pending,1);
+    assert.equal(result.claims.filter((r:Json)=>r.public_text?.needs_review).length,2);
+    const c=await pool.connect();
+    try {
+      const card=(await storefront(c,storeQuery.parse({part:p.id,lang:'uk'})))!.card!;
+      assert.ok(card.fitment.every(r=>r.compatibility.includes('уточніть обмеження')));
+      assert.doesNotMatch(JSON.stringify(card.fitment),/особым|ограничением|конструкции|needs_review/);
+      const selected=await storefront(c,storeQuery.parse({car:existing.id}));
+      assert.ok(selected!.items!.some((r:Json)=>r.id===p.id));
+    } finally {c.release();}
+  });
+
   it('shares canonical make and model aliases across years, not across makes, including parallel registration',async()=>{
     const path='/api/fitment/vehicles',d={make:'Mazda',model:'CX-5',model_year:2025};
     const [a,b]=await Promise.all([d,{...d,make:'MAZDA',model:'cx 5'}].map(async v=>ok(await owner.request(path,'POST',v)))) as [Json,Json];
@@ -2798,6 +2845,19 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(afterFitment.ready,beforeFitment.ready+2);
       assert.equal(afterFitment.reference_fits,beforeFitment.reference_fits+1);
       assert.deepEqual(await fitmentReport(pool),afterFitment);
+      const previewPath='/api/fitment/actions/preview';
+      const plan=async()=>ok(await owner.request(previewPath,'POST',{parts:[p.id]}));
+      status(await owner.request(previewPath,'POST',{parts:[p.id,p.id]}),400);
+      status(await owner.request(previewPath,'POST',{parts:[randomUUID()]}),404);
+      status(await owner.request(previewPath,'POST',{parts:[p.id],apply:true}),400);
+      const annual=await plan();
+      assert.deepEqual(await plan(),annual);
+      assert.equal(annual.summary.ready,2);
+      assert.equal(annual.summary.new_cars,2);
+      assert.equal(annual.summary.new_models,1);
+      assert.ok(annual.items.every((i:Json)=>i.certainty==='check' && i.ru[0].includes('Двигатель — ABC')
+        && i.uk[0].includes('Двигун — ABC') && i.uk[0].includes('Японія')));
+      assert.doesNotMatch(JSON.stringify(annual),/https:|Панель|source_id|run_id|claims|Только с опцией/);
       await saveBlock('relations',{relations:[rel]},1);
       const result=await read();
       assert.equal(result.sources.length,1);
@@ -2848,6 +2908,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(unresolved.items[0].configurations[0].note_kind,'unresolved');
       await call(notes,{parts:[p.id],unresolved_only:true,after:page.next},true);
       assert.equal(both.find(n=>n.note!==car.note).configurations[0].outcome,'ready');
+      const revised=await plan();
+      assert.notEqual(annual.token,revised.token);
+      assert.equal(revised.summary.ready,4);
+      assert.equal(revised.exceptions.length,3);
+      assert.ok(revised.items.some((i:Json)=>i.reminder?.uk.includes('модельний рік')));
+      assert.doesNotMatch(JSON.stringify(revised),/Сведения каталога|Только с опцией/);
       const note=both.find(n=>n.note===car.note);
       assert.equal(note.source.url,url);
       assert.equal(note.source.identity,'exact');
@@ -2867,6 +2933,51 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal((await call(notes,{parts:[p.id]})).items.length,1);
       assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
       await submit(stale,true);
+      const visible=async(lang:string)=>{
+        const c=await pool.connect();
+        try {return (await storefront(c,storeQuery.parse({part:p.id,lang})))!.card!.fitment;}
+        finally {c.release();}
+      };
+      // Only one job is due. Neither MCP import nor reading a plan has granted approval.
+      const run=history.runs.find((r:Json)=>r.block==='fitment').id;
+      await db.query("UPDATE fitment.jobs SET retry_at=now()+interval '1 day' WHERE run_id<>$1",[run]);
+      assert.equal((await visible('uk')).length,0);
+      assert.deepEqual((await Promise.all([processFitmentJob(pool),processFitmentJob(pool)])).sort(),[false,true]);
+      assert.equal((await db.query('SELECT applied FROM fitment.jobs WHERE run_id=$1',[run])).rows[0].applied,2);
+      const ua=await visible('uk');
+      assert.equal(ua.length,2);
+      assert.ok(ua.every((r:Json)=>r.certainty==='check' && r.compatibility.includes('Двигун — ABC')));
+      assert.doesNotMatch(JSON.stringify(ua),/https:|source|findings|note|needs_review|Панель|Двигатель/);
+      const actions='/api/fitment/actions';
+      const journal=async()=>ok(await owner.request(actions+'?part_id='+p.id)).items;
+      const auto=(await journal())[0];
+      assert.equal(auto.method,'codex_mcp');
+      const applyBatch={selection:{parts:[p.id]},token:revised.token,command_id:randomUUID(),reason:'Проверка'};
+      status(await owner.request(actions+'/apply','POST',applyBatch),409);
+      applyBatch.token=(await plan()).token;
+      const linked=ok(await owner.request(actions+'/apply','POST',applyBatch));
+      assert.equal(linked.linked,2);
+      assert.deepEqual(ok(await owner.request(actions+'/apply','POST',applyBatch)),linked);
+      const ru=await visible('ru');
+      assert.equal(ru.length,4);
+      assert.ok(ru.some((r:Json)=>r.compatibility.includes('Сверьте модельный год')));
+      assert.doesNotMatch(JSON.stringify(ru),/Сведения каталога|источник|Только с опцией/);
+      const editor=ok(await owner.request('/api/fitment/parts/'+p.id));
+      assert.ok(editor.claims.some((r:Json)=>r.note.includes('Сведения каталога') && r.public_text.uk));
+      await db.query(`UPDATE fitment.claims SET revision=revision+1,note='Ручное уточнение'
+        WHERE part_id=$1 AND model='Rapids' AND model_year=2021`,[p.id]);
+      const undo={command_id:randomUUID(),reason:'Отмена',action_id:linked.action_id};
+      const restored=ok(await owner.request(actions+'/rollback','POST',undo));
+      assert.equal(restored.restored_claims,1);
+      assert.equal(restored.skipped,1);
+      assert.deepEqual(ok(await owner.request(actions+'/rollback','POST',undo)),restored);
+      assert.equal(ok(await owner.request(actions+'/rollback','POST',
+        {...undo,action_id:auto.id,command_id:randomUUID()})).restored_claims,2);
+      const last=await visible('ru');
+      assert.equal(last.length,1);
+      assert.equal(last[0]!.year_from,2021);
+      assert.equal(last[0]!.compatibility,undefined);
+      assert.equal((await plan()).summary.ready,0);
     } finally {
       await client.close();
       if(bridge.listening) await new Promise<void>(resolve=>bridge.close(()=>resolve()));

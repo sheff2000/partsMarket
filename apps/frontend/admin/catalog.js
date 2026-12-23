@@ -228,7 +228,9 @@ async function catalogPartsPage(rawParams) {
   }
   if (manage) batch.append(count,
     el('button', { type:'button', onClick:() => specificationDecision(view,{kind:'stage',parts:[...chosen]}) },
-      'Проверить характеристики'), launch('Заполнить с ИИ'),
+      'Проверить характеристики'),
+    el('button',{type:'button',onClick:()=>fitmentDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить авто'),
+    launch('Заполнить с ИИ'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
   function openPart(p, label, lang, className = '', block = '') {
     const target = block ? new URLSearchParams({block}) : lang ? new URLSearchParams({lang}) : null;

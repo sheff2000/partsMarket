@@ -84,5 +84,7 @@ it('respects the original key of a manager correction and flags cross-script loo
   const check=spellingCheck([{scope:'id:make',key:'cx5'},{scope:'id:make',key:'сх5'}]);
   assert.ok(check({...base,make_key:'id:make',model_key:'name:сх5',display_model:'СХ-5'}));
   assert.ok(check({...base,model_key:'name:civicex',display_model:'Civic EX'}));
-  assert.equal(group({details:{equipment:'Проверить пакет по каталогу'}})[0]!.outcome,'review');
+  const pendingText=group({details:{equipment:'Проверить пакет по каталогу'}})[0]!;
+  assert.equal(pendingText.outcome,'ready');
+  assert.equal(pendingText.conditions[0]!.wording,null);
 });

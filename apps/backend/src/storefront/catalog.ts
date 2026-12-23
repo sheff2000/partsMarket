@@ -41,9 +41,10 @@ async function project(c:pg.PoolClient,key:Row,lang:string) {
     id,brand:ru.brand,number,copy:edition?.copy??null,copyLanguage:edition?.language,ruBlocks,type:lang==='uk'?uk.type||ru.type:ru.type,
     paths:block('paths').map(({path,ids})=>({path,ids})),
     specifications:fields(block('specifications')),identification:fields(block('identification')),media,
-    fitment:block('fitment').map(({make,model,generation,modification,market,year_from,year_to,verdict,certainty,details})=>{
+    fitment:block('fitment').map(({make,model,generation,modification,market,year_from,year_to,verdict,certainty,details,compatibility})=>{
       const {trim,body,engine,drive,transmission,equipment,production_from,production_to}=details;
       return {make,model,generation,modification,market,year_from,year_to,verdict,certainty,
+        ...(compatibility?{compatibility:compatibility[lang]}:{}),
         details:{trim,body,engine,drive,transmission,equipment,production_from,production_to}};
     }),
     relations:block('relations').map(({kind,brand,number,incoming,conditions,quantity,part_id})=>

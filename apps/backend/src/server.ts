@@ -3,6 +3,7 @@ import { localCredentials } from './enrichment/credentials.js';
 import { createApp } from './app.js';
 import { createRuntimePool } from './db/runtime.js';
 import { startCatalogJobWorker } from './suppliers/catalog-jobs.js';
+import { startFitmentWorker } from './fitment/worker.js';
 
 const port = Number(process.env.ADMIN_PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('ADMIN_PORT must be 1024..65535.');
@@ -21,8 +22,11 @@ try {
   const app = await createApp(pool, { origin, secureCookies, research });
   void drainResearch(pool, research).catch(() => console.error('Research queue unavailable.'));
   const server = app.listen(port, '127.0.0.1', () => console.log(`partsMarket: ${origin}/admin/`));
-  const stopWorker = startCatalogJobWorker(pool);
-  const stop = () => { void stopWorker().then(() => server.close(() => { void pool.end(); })); };
+  const stopCatalog = startCatalogJobWorker(pool);
+  const stopFitment = startFitmentWorker(pool);
+  const stop = () => {
+    void Promise.all([stopCatalog(), stopFitment()]).then(() => server.close(() => { void pool.end(); }));
+  };
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
 } catch {
   await pool.end();

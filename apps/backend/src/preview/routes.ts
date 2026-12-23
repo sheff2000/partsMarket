@@ -81,12 +81,14 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     ${eligibleMedia} AS eligible,
     decision='reference' AS reference,decision IN ('exact','reference') AND rights<>'allowed' AS restricted
     FROM media.gallery_items WHERE part_id=$1 AND decision<>'rejected' ORDER BY display_index`,[id])).rows;
+  const withAutomation=storefront && (await c.query("SELECT to_regclass('fitment.changes') IS NOT NULL AS ready")).rows[0].ready;
   const cars=(await c.query(`SELECT f.display_make AS make,f.display_model AS model,
     coalesce(f.details->>'generation','') AS generation,coalesce(f.details->>'modification','') AS modification,
     coalesce(f.details->>'market','') AS market,f.model_year AS year_from,f.model_year AS year_to,
     f.details-'generation'-'market'-'modification' AS details,f.verdict,f.stale,f.conflict,f.decision='pending' AS pending,
-    a.certainty,f.note
+    a.certainty,f.note${withAutomation?',change.public_text':''}
     FROM fitment.review_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+    ${withAutomation?'LEFT JOIN fitment.changes change ON change.claim_id=f.id AND change.revision_after=f.revision':''}
     WHERE f.part_id=$1 AND f.decision<>'rejected' AND f.reference_reason IS NULL ORDER BY make,model,year_from,f.verdict,f.id`,[id])).rows;
   const current=(r:pg.QueryResultRow)=>!r.pending && !r.stale && !r.conflict;
   const visibleCars=cars.filter(r=>current(r) && (r.verdict==='excluded' || r.certainty));
@@ -145,8 +147,10 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
       regions:r.reference?[]:allowed.filter(child=>!child.reference && child.derived_from===r.id && (!child.parent_callout || child.parent_callout===r.callout) && child.kind==='outline')
         .map(child=>child.region),
     })),
-    fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})=>
-      ({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty})),
+    fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,public_text})=>
+      public_text ? {make,model,year_from,year_to,verdict,certainty,details:{},generation:'',modification:'',market:'',note:'',
+        compatibility:{ru:public_text.ru,uk:public_text.uk}} :
+        {make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty}),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru})=>
       ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
   };

@@ -21,7 +21,8 @@ const evidence=`WITH pages AS MATERIALIZED (
   WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
 )
 SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
-  f.run_id,f.url,s.page_brand,s.page_number,s.origin,s.findings,f.make,f.model,coalesce(s.incomplete,false) AS incomplete,
+  f.run_id,f.revision,f.source_revision,f.current_revision,f.url,s.page_brand,s.page_number,s.origin,s.findings,
+  f.make,f.model,coalesce(s.incomplete,false) AS incomplete,
   coalesce('id:'||old_make.make_id,'name:'||(f.proposal_key::jsonb->>0)) AS original_make,
   coalesce('id:'||old_model.model_id,'name:'||(f.proposal_key::jsonb->>1)) AS original_model,
   (f.proposal_key::jsonb->>2)::integer AS original_year,
@@ -65,7 +66,7 @@ export async function fitmentReport(pool:pg.Pool) {
     const reasons:Record<string,number>={},namesToReview=new Set<string>();
     const makes=new Set<string>(),models=new Set<string>(),cars=new Set<string>(),parts=new Set<string>(),notes=new Set<string>();
     const recognized=new Set<string>(),unresolved=new Set<string>(),readyParts=new Set<string>(),readyCars=new Set<string>();
-    let existing=0,conditions=0,multiSource=0,readyExisting=0,after:string|null=null;
+    let existing=0,conditions=0,multiSource=0,readyExisting=0,copyReview=0,after:string|null=null;
     for(;;) {
       const page:pg.QueryResult<{part_id:string}>=await c.query(`SELECT DISTINCT part_id FROM fitment.claims
         WHERE decision='pending' AND ($1::uuid IS NULL OR part_id>$1) ORDER BY part_id LIMIT 100`,[after]);
@@ -83,6 +84,7 @@ export async function fitmentReport(pool:pg.Pool) {
         count.annual_pairs++;
         if(g.outcome==='ready') {
           count.ready++;
+          if(g.conditions.some(b=>!b.wording)) copyReview++;
           readyParts.add(g.part);
           if(g.existing) readyExisting++;
           else readyCars.add(JSON.stringify([g.make,g.model,g.year]));
@@ -105,7 +107,7 @@ export async function fitmentReport(pool:pg.Pool) {
       if(page.rows.length<100) break;
     }
     return {rule:fitmentRule,...count,reasons,names_to_review:namesToReview.size,
-      candidate_scope:{parts:readyParts.size,existing_car_pairs:readyExisting,new_cars:readyCars.size},
+      candidate_scope:{parts:readyParts.size,existing_car_pairs:readyExisting,new_cars:readyCars.size,copy_review:copyReview},
       positive_note_groups:{recognized:[...recognized].filter(k=>!unresolved.has(k)).length,unresolved:unresolved.size},
       if_notes_clear:{pairs:count.ready+count.check_notes,parts:parts.size,
       source_notes:notes.size,existing_car_pairs:existing,new_cars:cars.size,new_models:models.size,new_makes:makes.size,

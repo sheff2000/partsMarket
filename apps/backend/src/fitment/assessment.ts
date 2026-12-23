@@ -3,7 +3,7 @@ import { fitmentWording } from './wording.js';
 
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v2';
+export const fitmentRule='annual-fitment-v3';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
@@ -101,12 +101,11 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
       const direct=bundle.filter(r=>r.page==='exact' && !r.stale && !r.protected);
       if(!direct.length) for(const r of bundle) if(r.page!=='exact') reasons.add(r.page);
       const details=bundle[0]!.details,wording=fitmentWording(details);
-      if(!wording) reasons.add('wording');
       return {details,wording,claims:direct.map(r=>r.id),sources:[...new Set(direct.map(r=>r.source_id))]};
     });
     const outcome=!conditions.length?'no_positive':!reasons.size?'ready':
       reasons.size===1 && reasons.has('note')?'check_notes':'review';
-    return [{part:first.part_id,make:first.make_key,model:first.model_key,year:first.model_year!,
+    return [{first:first.id,part:first.part_id,make:first.make_key,model:first.model_key,year:first.model_year!,
       existing:first.matched_vehicle!==null,conditions,outcome,reasons:[...reasons].sort(),
       reminder:reminder(pending.map(classifyNote)),
       notes:[...new Set(pending.filter(r=>classifyNote(r)==='unresolved').map(noteKey))]}];

@@ -5,6 +5,7 @@ import { lockEvidence, webUrl } from '../content/routes.js';
 import { createHash } from 'node:crypto';
 import { directoryRoutes } from './directory.js';
 import { claim, conditions } from './claims.js';
+import { fitmentActions, link } from './actions.js';
 
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const change=z.strictObject({
@@ -17,12 +18,6 @@ const selection=z.strictObject({
   part_revision:revision,brand_revision:revision,
   tokens:z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(100).refine(a=>new Set(a).size===a.length),
 });
-
-async function link(c:pg.PoolClient,part:string,make:string,model:string,year:number,user:string) {
-  const car=(await c.query('SELECT vehicles.register($1,$2,$3,$4) AS id',[make,model,year,user])).rows[0];
-  await c.query('INSERT INTO fitment.part_links(part_id,vehicle_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[part,car.id]);
-  return car.id as string;
-}
 
 function annualGroups(claims:pg.QueryResultRow[]) {
   const makes=new Map<string,string>(),models=new Map<string,string>();
@@ -54,8 +49,10 @@ function annualGroups(claims:pg.QueryResultRow[]) {
 }
 
 async function read(c:pg.PoolClient,id:string) {
-  const claims=(await c.query(`SELECT f.*,a.certainty
+  const automatic=(await c.query("SELECT to_regclass('fitment.changes') IS NOT NULL AS ready")).rows[0].ready;
+  const claims=(await c.query(`SELECT f.*,a.certainty${automatic?',x.action_id,x.public_text':''}
     FROM fitment.review_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+    ${automatic?'LEFT JOIN fitment.changes x ON x.claim_id=f.id AND x.revision_after=f.revision':''}
     WHERE f.part_id=$1 ORDER BY vehicles.name_key(display_make),vehicles.name_key(display_model),f.model_year,f.updated_at,f.id`,[id])).rows;
   const latest=(await c.query(`SELECT r.result->>'uncertainty' AS uncertainty,jsonb_array_length(r.result->'vehicles') AS total
     FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
@@ -69,6 +66,7 @@ async function read(c:pg.PoolClient,id:string) {
 
 export function registerFitment(route:Route,fail:Fail,audit:Audit) {
   directoryRoutes(route,fail,audit);
+  fitmentActions(route,fail);
   const path='/api/fitment/parts/:id';
   route('get',path,'catalog.read',async(c,req)=>{
     const id=z.uuid().parse(req.params.id);

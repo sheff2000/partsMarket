@@ -43,19 +43,20 @@ export function detail(card, { t, esc, href }) {
 
   function application(r) {
     const d = r.details;
-    const state = r.verdict==='excluded' ? 'excluded' : r.certainty==='exact' ? 'exact' : 'check';
+    const compatibility = typeof r.compatibility==='string' && r.compatibility.trim();
+    const state = r.verdict==='excluded' ? 'excluded' : !compatibility && r.certainty==='exact' ? 'exact' : 'check';
     const status = {
       excluded:t('Не підходить','Не подходит'), exact:t('Точно підходить','Точно подходит'),
       check:t('Потребує уточнення','Требует уточнения')
     };
-    const conditions = join([
+    const conditions = compatibility ? esc(compatibility) : join([
       r.market || (state==='exact' ? t('Усі ринки','Все рынки') : t('Ринок не вказано','Рынок не указан')),
       r.generation,r.modification,d.trim,d.body,d.engine,d.transmission,d.drive,d.equipment,
       d.production_from && t('Випуск від ','Выпуск от ')+d.production_from,
       d.production_to && t('Випуск до ','Выпуск до ')+d.production_to
     ]);
     return `<li><strong>${join([r.make+' '+r.model,r.year_from])}</strong>
-      <b class="pd-${state}">${status[state]}</b><span${lang('fitment')}>${conditions}</span></li>`;
+      <b class="pd-${state}">${status[state]}</b><span${compatibility ? '' : lang('fitment')}>${conditions}</span></li>`;
   }
 
   function relation(r) {
@@ -102,7 +103,7 @@ export function detail(card, { t, esc, href }) {
     ${fields('identification',t('Ідентифікація','Идентификация'))}
     ${fields('specifications','Характеристики')}
     ${fitment.length ? `<section id="fitment"><h2>${t('Сумісність з авто','Совместимость с авто')}${marker('fitment')}</h2>
-      <p>${t('Умови можуть бути неповними. Звірте артикул, модельний рік, ринок і комплектацію автомобіля.','Условия могут быть неполными. Сверьте артикул, модельный год, рынок и комплектацию автомобиля.')}</p>
+      <p>${t('Умови можуть бути неповними. Звірте артикул, модельний рік, ринок і комплектацію автомобіля. Перед замовленням перевірте сумісність за VIN.','Условия могут быть неполными. Сверьте артикул, модельный год, рынок и комплектацию автомобиля. Перед заказом проверьте совместимость по VIN.')}</p>
       <ul>${[...new Set(fitment.map(application))].join('')}</ul></section>` : ''}
     ${relations.length ? `<section><h2>${t('Пов’язані деталі','Связанные детали')}${marker('relations')}</h2>
       <ul>${relations.map(relation).join('')}</ul></section>` : ''}
