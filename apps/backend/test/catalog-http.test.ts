@@ -1441,6 +1441,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(ok(await owner.request('/api/research/batch','POST',order)).count,1);
     const result=await search();
     assert.equal(result.drafted,4);
+    assert.equal(result.fitment_incomplete,true);
     assert.match(result.uncertainty,/исключена/);
     const data=ok(await reader.request(path));
     assert.deepEqual(data.groups.map((g:Json)=>[g.model_year,g.selectable,g.conflict]),
@@ -2832,7 +2833,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await saveBlock('fitment',{vehicles:[{...car,model:'Summit'},
         {...car,model:'Summit',year_from:'2024',year_to:'2024'},
         {...car,model:'Summit',engine:'XYZ'},
-        {...car,model:'Rapids',note:'Только после рестайлинга'}]},7);
+        {...car,model:'Rapids',note:'Сведения каталога о применяемости. Проверить год и исполнение по VIN.'}]},7);
       await new Promise<void>(resolve=>bridge.close(()=>resolve()));
       assert.equal((await read()).writable,false);
       const page=await call(notes,{parts:[p.id],limit:1});
@@ -2841,6 +2842,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(rest.next,null);
       const both=[...page.items,...rest.items];
       assert.equal(both.length,2);
+      const unresolved=await call(notes,{parts:[p.id],unresolved_only:true});
+      assert.equal(unresolved.items.length,1);
+      assert.equal(unresolved.items[0].note,car.note);
+      assert.equal(unresolved.items[0].configurations[0].note_kind,'unresolved');
+      await call(notes,{parts:[p.id],unresolved_only:true,after:page.next},true);
+      assert.equal(both.find(n=>n.note!==car.note).configurations[0].outcome,'ready');
       const note=both.find(n=>n.note===car.note);
       assert.equal(note.source.url,url);
       assert.equal(note.source.identity,'exact');

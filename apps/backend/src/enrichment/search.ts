@@ -273,7 +273,11 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
         return [{...checked.data,source_url:url}];
       }).slice(0,64);
       if(count>=64 || !count) result.uncertainty+=' Полнота списка автомобилей не подтверждена.';
-      if (count!==result.vehicles.length) result.uncertainty+=' Часть строк исключена из-за формата, диапазона дат, объёма или отсутствия ссылки.';
+      if(count!==result.vehicles.length) {
+        // An invalid or dropped sibling could have been the only exclusion.
+        Object.assign(result,{fitment_incomplete:true});
+        result.uncertainty+=' Часть строк исключена из-за формата, диапазона дат, объёма или отсутствия ссылки.';
+      }
     }
     if ('materials' in result) {
       const allowed=new Set(result.sources.map(s=>s.url));

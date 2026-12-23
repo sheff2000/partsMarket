@@ -1,6 +1,6 @@
 import { termsForParts } from '../specifications/terms.js';
 import { fitmentPage } from '../fitment/report.js';
-import { fitmentRule } from '../fitment/assessment.js';
+import { classifyNote, fitmentRule, noteKey } from '../fitment/assessment.js';
 import { assessPart } from '../specifications/report.js';
 import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
@@ -171,11 +171,13 @@ export async function fitmentNotes(db:pg.PoolClient,q:Input<'get_fitment_notes'>
       row.reference_reason || row.model_year===null) continue;
     const g=annual.get(JSON.stringify([row.part_id,row.make_key,row.model_key,row.model_year]));
     if(!g) continue;
-    const key=JSON.stringify([row.part_id,row.run_id,row.source_id,row.note]);
+    const kind=classifyNote(row);
+    if(q.unresolved_only && kind!=='unresolved') continue;
+    const key=noteKey(row);
     if(!notes.has(key)) notes.set(key,{first:row,cases:new Map()});
     const {cases}=notes.get(key)!;
     const item={make:row.display_make,model:row.display_model,details:row.details,verdict:row.verdict,
-      outcome:g.outcome,reasons:g.reasons};
+      note_kind:kind,outcome:g.outcome,reasons:g.reasons};
     const match=JSON.stringify(item);
     if(!cases.has(match)) cases.set(match,{...item,years:[]});
     cases.get(match)!.years.push(row.model_year);
@@ -189,7 +191,7 @@ export async function fitmentNotes(db:pg.PoolClient,q:Input<'get_fitment_notes'>
     for(let i=0;i<configurations.length;i+=8)
       items.push({part_id:r.part_id,note:r.note,source,configurations:configurations.slice(i,i+8)});
   }
-  return {rule:fitmentRule,...reportPage(['fitment',fitmentRule,parts],items,q)};
+  return {rule:fitmentRule,...reportPage(['fitment',fitmentRule,parts,!!q.unresolved_only],items,q)};
 }
 
 export async function assessment(db:pg.PoolClient,q:Input<'get_specification_assessment'>) {

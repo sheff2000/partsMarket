@@ -1,17 +1,24 @@
+import { needsEvidenceCheck, noteKind, reminder } from './notes.js';
+import { fitmentWording } from './wording.js';
+
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v1';
+export const fitmentRule='annual-fitment-v2';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
   verdict:'fits'|'excluded'|'uncertain'; decision:'pending'|'confirmed'|'rejected';
   details:Record<string,string>; note:string; reference_reason:string|null;
   protected:boolean; stale:boolean; conflict:boolean; page:'exact'|'missing'|'mismatch'|'weak';
+  run_id?:string|null; findings?:string|null; incomplete?:boolean;
+  original_make?:string;original_model?:string;original_year?:number|null;
+  make?:string;model?:string;
 };
 export type Spelling={scope:string;key:string};
 
 // Only flag near matches. No edit distance, suffix or abbreviation may decide identity.
-const compact=(key:string)=>key.replace(/[^\p{L}\p{N}]/gu,'');
+const lookalikes:Record<string,string>={а:'a',в:'b',е:'e',к:'k',м:'m',н:'h',о:'o',р:'p',с:'c',т:'t',у:'y',х:'x',і:'i'};
+const compact=(key:string)=>key.replace(/[^\p{L}\p{N}]/gu,'').replace(/[авекмнорстухі]/gu,c=>lookalikes[c]!);
 function variants(key:string) {
   const text=compact(key);
   const result=[text];
@@ -41,16 +48,24 @@ export function spellingCheck(names:Spelling[]) {
     const label=r.display_model.normalize('NFKC').toLowerCase();
     const brand=r.display_make.normalize('NFKC').toLowerCase();
     return suspicious(label) || !compact(model) || label===brand || label.startsWith(brand+' ')
+      || /[ -](?:ex|ex-l|lx|sport|touring|limited|premium|platinum|le|xle|se|sel|gt|gls|hev|phev)$/u.test(label)
       || /(?:^|\s)(?:hybrid|awd|fwd|4wd|turbo|sedan|hatchback|diesel|гибрид|седан|дизель|\d[.,]\d[lл]?)(?:$|\s)/u.test(label)
       || ambiguous(r.make_key,model);
   };
 }
 
-type Reason='protected'|'stale'|'conflict'|'excluded'|'uncertain'|'name'|'note'|'missing'|'mismatch'|'weak'|'unsafe_details';
+type Reason='protected'|'stale'|'conflict'|'excluded'|'undated_exclusion'|'uncertain'|'name'|'note'|'missing'|'mismatch'|'weak'|'unsafe_details'|'wording'|'incomplete'|'findings';
+export const classifyNote=(row:Evidence)=>noteKind(row.note,row.make??row.display_make,row.model??row.display_model);
+export const noteKey=(row:Evidence)=>JSON.stringify([row.part_id,row.run_id,row.source_id,row.note]);
 const detailsKey=(row:Evidence)=>JSON.stringify(Object.entries(row.details).sort(([a],[b])=>a<b?-1:a>b?1:0));
 export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
   const groups=new Map<string,Evidence[]>();
+  const undated=new Set<string>(),protectedKeys=new Set<string>();
   for(const row of rows) {
+    if(row.model_year===null && row.verdict==='excluded' && row.decision!=='rejected')
+      undated.add(JSON.stringify([row.part_id,row.make_key,row.model_key]));
+    if(row.protected && row.original_year)
+      protectedKeys.add(JSON.stringify([row.part_id,row.original_make,row.original_model,row.original_year]));
     const key=JSON.stringify([row.part_id,row.make_key,row.model_key,row.model_year]);
     if(!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push(row);
@@ -60,6 +75,8 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
     if(!pending.length) return [];
     const first=pending[0]!;
     const reasons=new Set<Reason>();
+    if(protectedKeys.has(JSON.stringify([first.part_id,first.make_key,first.model_key,first.model_year]))) reasons.add('protected');
+    if(undated.has(JSON.stringify([first.part_id,first.make_key,first.model_key]))) reasons.add('undated_exclusion');
     const bundles=new Map<string,Evidence[]>();
     for(const row of group) {
       if(row.protected || row.decision!=='pending') reasons.add('protected');
@@ -67,7 +84,9 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
       if(row.conflict) reasons.add('conflict');
       if(row.decision!=='pending') continue;
       if(row.verdict!=='fits') reasons.add(row.verdict);
-      if(row.note.trim()) reasons.add('note');
+      if(classifyNote(row)==='unresolved') reasons.add('note');
+      if(row.incomplete) reasons.add('incomplete');
+      if(row.findings && needsEvidenceCheck(row.findings,row.details)) reasons.add('findings');
       if(suspect(row)) reasons.add('name');
       if(Object.values(row.details).some(value=>typeof value!=='string' || /https?:|www\.|[<>@]/i.test(value))) reasons.add('unsafe_details');
       if(row.page==='mismatch') reasons.add('mismatch');
@@ -81,12 +100,15 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
     const conditions=[...bundles.values()].map(bundle=>{
       const direct=bundle.filter(r=>r.page==='exact' && !r.stale && !r.protected);
       if(!direct.length) for(const r of bundle) if(r.page!=='exact') reasons.add(r.page);
-      return {details:bundle[0]!.details,claims:direct.map(r=>r.id),sources:[...new Set(direct.map(r=>r.source_id))]};
+      const details=bundle[0]!.details,wording=fitmentWording(details);
+      if(!wording) reasons.add('wording');
+      return {details,wording,claims:direct.map(r=>r.id),sources:[...new Set(direct.map(r=>r.source_id))]};
     });
     const outcome=!conditions.length?'no_positive':!reasons.size?'ready':
       reasons.size===1 && reasons.has('note')?'check_notes':'review';
     return [{part:first.part_id,make:first.make_key,model:first.model_key,year:first.model_year!,
       existing:first.matched_vehicle!==null,conditions,outcome,reasons:[...reasons].sort(),
-      notes:[...new Set(pending.filter(r=>r.note.trim()).map(r=>JSON.stringify([r.source_id,r.note])))]}];
+      reminder:reminder(pending.map(classifyNote)),
+      notes:[...new Set(pending.filter(r=>classifyNote(r)==='unresolved').map(noteKey))]}];
   });
 }

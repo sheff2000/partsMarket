@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { fitmentWording } from '../src/fitment/wording.js';
 import { assessFitment, spellingCheck, type Evidence } from '../src/fitment/assessment.js';
 
 const base:Evidence={id:'1',part_id:'a',source_id:'s1',make_key:'name:example',model_key:'name:delta',
@@ -14,8 +15,8 @@ it('counts one annual link, independent evidence per configuration and no negati
   assert.equal(result.length,3);
   assert.equal(result[0]!.outcome,'ready');
   assert.deepEqual(result[0]!.conditions,[
-    {details:base.details,claims:['1','2'],sources:['s1','s2']},
-    {details:{engine:'1.5'},claims:['3'],sources:['s3']}]);
+    {details:base.details,wording:fitmentWording(base.details),claims:['1','2'],sources:['s1','s2']},
+    {details:{engine:'1.5'},wording:fitmentWording({engine:'1.5'}),claims:['3'],sources:['s3']}]);
   assert.deepEqual(result[1]!.conditions.map(b=>b.details),[base.details]);
   assert.equal(group({details:{}})[0]!.outcome,'ready');
 });
@@ -50,4 +51,38 @@ it('flags proposed lookalikes on either side without merging models, makes or nu
   assert.equal(suspect({...base,model_key:'name:cx50',display_model:'CX-50'}),false);
   for(const display_model of ['Example Delta','Delta Hybrid','Delta / Gamma','Delta 2023','Delta 1.5 Turbo'])
     assert.equal(suspect({...base,model_key:'name:other',display_model}),true);
+});
+
+it('recognizes complete reminders only for the specified vehicle, never erasing a trailing restriction',()=>{
+  const a='Диапазон для Example Delta по каталогу. Сверить исполнение по VIN, двигателю и коробке передач.';
+  const b='Сведения каталога о применяемости. Проверить год и исполнение по VIN.';
+  const clean=group({note:a},{id:'2',note:b})[0]!;
+  assert.equal(clean.outcome,'ready');
+  assert.match(clean.reminder!.uk,/модельний рік.*двигун.*коробку/);
+  assert.doesNotMatch(JSON.stringify(clean.conditions[0]!.wording),/каталог|VIN/i);
+  assert.equal(group({note:a.replace('Delta','Another')})[0]!.outcome,'check_notes');
+  assert.equal(group({note:a,make_key:'id:brand',model_key:'id:car',display_model:'Delta II',model:'Delta'})[0]!.outcome,'ready');
+  for(const note of [a+' Только для Японии.',b+' Отдельные годы для версии Hybrid.',b+'\nПроверить комплектацию.'])
+    assert.equal(group({note})[0]!.outcome,'check_notes');
+  assert.equal(group({note:'Условие',run_id:'a'},{note:'Условие',run_id:'b'})[0]!.notes.length,2);
+});
+
+it('blocks discarded rows, restrictions in page evidence, and undated exclusions without assigning them years',()=>{
+  assert.ok(group({incomplete:true})[0]!.reasons.includes('incomplete'));
+  assert.ok(group({findings:'Только для версии с ABS'})[0]!.reasons.includes('findings'));
+  assert.ok(group({findings:'Для АКПП'})[0]!.reasons.includes('findings'));
+  assert.equal(group({findings:'Для АКПП',details:{transmission:'АКПП'}})[0]!.outcome,'ready');
+  const undated={verdict:'excluded',model_year:null,reference_reason:'missing_year'} as const;
+  assert.deepEqual(group({},undated).map(g=>g.reasons),[['undated_exclusion']]);
+  assert.equal(group({},{...undated,decision:'rejected'})[0]!.outcome,'ready');
+  assert.equal(group({},{...undated,part_id:'other'})[0]!.outcome,'ready');
+});
+
+it('respects the original key of a manager correction and flags cross-script lookalikes and trim suffixes',()=>{
+  const edited={protected:true,original_year:2023,original_make:base.make_key,original_model:base.model_key,model_year:2024};
+  assert.deepEqual(group({},edited).map(g=>g.reasons),[['protected'],['protected']]);
+  const check=spellingCheck([{scope:'id:make',key:'cx5'},{scope:'id:make',key:'сх5'}]);
+  assert.ok(check({...base,make_key:'id:make',model_key:'name:сх5',display_model:'СХ-5'}));
+  assert.ok(check({...base,model_key:'name:civicex',display_model:'Civic EX'}));
+  assert.equal(group({details:{equipment:'Проверить пакет по каталогу'}})[0]!.outcome,'review');
 });

@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { fitmentWording } from '../src/fitment/wording.js';
+
+it('describes a possible fit without claiming every trim or inferring other engines',()=>{
+  assert.deepEqual(fitmentWording({}),{
+    ru:'Уточните совместимость для вашей комплектации.',
+    uk:'Уточніть сумісність для вашої комплектації.',
+  });
+  assert.deepEqual(fitmentWording({drive:'AWD',engine:'2.0 Hybrid'}),{
+    ru:'Может подойти для отдельных версий. Двигатель — 2.0 (гибрид) · Привод — AWD.',
+    uk:'Може підійти для окремих версій. Двигун — 2.0 (гібрид) · Привід — AWD.',
+  });
+});
+
+it('keeps codes, every qualifier, the market and exact production precision in a stable order',()=>{
+  const details={generation:'X1 / X2',modification:'Hybrid',trim:'S, SL, SV',engine:'2.5L L4 бензин',
+    transmission:'АКПП',drive:'4WD / AWD',equipment:'Без фар',body:'Седан, сборка в Японии',market:'США',
+    production_from:'2020-09',production_to:'2023-06-30'};
+  const text=fitmentWording(details)!;
+  assert.deepEqual(fitmentWording(Object.fromEntries(Object.entries(details).reverse())),text);
+  assert.match(text.ru,/Кузов — седан, сборка в Японии/);
+  assert.match(text.uk,/Кузов — седан, складання в Японії/);
+  assert.match(text.ru,/Модификация — гибрид/);
+  assert.match(text.uk,/Модифікація — гібрид/);
+  for(const s of [text.ru,text.uk]) for(const value of ['X1 / X2','S, SL, SV','2.5 л L4 (бензин)',
+    'АКПП','4WD / AWD','без фар','США','2020-09 по 2023-06-30']) assert.ok(s.includes(value),value);
+  assert.match(fitmentWording({production_from:'2024-02-29'})!.uk,/Випуск з 2024-02-29\.$/);
+  assert.match(fitmentWording({production_to:'2024-02'})!.ru,/Выпуск по 2024-02\.$/);
+});
+
+it('allows conventional engine codes, localizes common terms and distinguishes Europe from the EU',()=>{
+  for(const engine of ['2.0','2.0 V6','2.0 / 2.5','2.0 X-X 4X','PR25DD','04A-01','1.5T'])
+    assert.ok(fitmentWording({engine})?.uk.includes(engine),engine);
+  assert.match(fitmentWording({body:'Седан, 4 двери',market:'EU'})!.uk,/седан, 4 двері · Ринок — ЄС/);
+  assert.match(fitmentWording({body:'Хэтчбек',market:'Europe'})!.uk,/хетчбек · Ринок — Європа/);
+  assert.match(fitmentWording({drive:'all-wheel drive',market:'Корея'})!.uk,/Привід — повний/);
+});
+
+it('blocks entire configurations on invalid dates, unknown fields, unsafe text or untranslated restrictions',()=>{
+  const cases:Record<string,string>[]=[{production_from:'2025-02-29'},{production_to:'2020-13'},
+    {production_from:'2020-04',production_to:'2020-03'}, {note:'Заметка'},{position:'Левая'},
+    {equipment:'Проверить по VIN'},{equipment:'по данным каталога'},{trim:'Sport, кроме XL'},
+    {equipment:'https://example.org'},{modification:'<b>Hybrid</b>'},{body:'Sedan, USA only'},
+    {engine:'2.0, 1.5 не подходит'},{drive:'AWD / ?'},{trim:'N/A'},{trim:'W/O ABS'}];
+  for(const details of cases)
+    assert.equal(fitmentWording({market:'US',...details}),null,JSON.stringify(details));
+});
+
+it('rejects short service words even inside lists, phrases and compact codes',()=>{
+  for(const value of ['2.0 VIN','2.0 ALL','EX OR','ID 2.0','API123','VIN-123','EX, API','ABC / URL',
+    '2.0 FOR ALL','2.0 NOT','W/O note','EX OR LX','123VIN','123456789ABCDEFGH'])
+    for(const field of ['engine','trim','modification','equipment'])
+      assert.equal(fitmentWording({[field]:value}),null,field+' '+value);
+});
+
+it('preserves complete power specifications and generation codes in both languages',()=>{
+  for(const unit of ['hp','PS','hk','cv']) {
+    const power='150 '+unit+' / 110 kW';
+    const copy=fitmentWording({engine:'2.0 TDI · '+power,generation:'AA / BB'})!;
+    for(const text of [copy.ru,copy.uk]) assert.ok(text.includes('2.0 TDI, '+power+' · '));
+  }
+  assert.equal(fitmentWording({engine:'2.0 · 150 hp / 110 kW except US'}),null);
+});
