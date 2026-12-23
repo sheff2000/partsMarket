@@ -126,7 +126,7 @@ enabled_tools = ["search_parts", "get_part", "get_pending_parts", "get_specifica
 | classification | `classification` | `part_type` и от 1 до 8 `category_paths` (массивы названий от корня). Предложение доступно для разбора, тип и рубрики автоматически не назначаются. |
 | specifications | `attributes` | До 30 предложений, правила ниже. |
 | media | `materials` | 1–16 объектов с `kind`, `source_url`, `caption`. Для схемы можно указать `title`, `code`, `callout`. Файлы не скачиваются, права остаются неизвестными. |
-| fitment | `vehicles` | 1–64 записи с `make`, `model`, `source_url`, `note`, `verdict` (fits, excluded, uncertain). Модельные годы `year_from` и `year_to` строками, для одного года укажите обе границы. Период производства, рынок, двигатель и оснащение указывайте отдельно. Без полного диапазона запись остаётся справочной. |
+| fitment | `vehicles` | 1–64 записи с `make`, `model`, `source_url`, `verdict` (fits, excluded, uncertain). Модельные годы `year_from` и `year_to` строками, для одного года укажите обе границы. Период производства, рынок, двигатель и оснащение указывайте отдельно. Без полного диапазона запись остаётся справочной. Обоснование поместите в `sources.findings`. Оставьте `note` пустым, если все ограничения перенесены в поля условий. Иначе запишите в него оставшиеся оговорки для разбора. |
 | relations | `relations` | 1–24 связи с `kind`, `brand`, `number`, `name`, `quantity` (строка), `conditions`, `reason`, `source_url`. Целевая деталь и бренд автоматически не создаются. |
 
 Для записи добавьте к этим полям следующие данные.

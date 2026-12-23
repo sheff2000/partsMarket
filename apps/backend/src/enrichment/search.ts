@@ -29,6 +29,9 @@ const vehicleInstructions=[
   'Указывай ограничения рынка. Каждое отличие должно быть подтверждено для этого года. Не обещай совместимость. Приведи URL открытых страниц в sources с названием и обоснованием в findings. Пробелы отметь в uncertainty по-русски, пустые поля допустимы.',
 ].join('\n');
 const fitment = z.strictObject({ ...common,vehicles:z.array(proposed) });
+const documentedFitment=fitment.extend({sources:z.array(source.extend({
+  brand:z.string(),number:z.string(),origin:z.enum(['manufacturer','catalog','dealer','other']),
+}))});
 const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
@@ -96,7 +99,8 @@ const fitmentInstructions=[
   'Сохраняй отличающие модели индексы, если они входят в название модели в каталоге производителя. Не переноси применяемость с модели с индексом на модель без него и обратно. При неоднозначном сокращении используй uncertain. Одного отсутствия сведений недостаточно даже для отдельной строки.',
   'Если известны лишь даты производства, оставь оба модельных года пустыми. Такие сведения будут сохранены справочно.',
   'year_from и year_to — только модельные годы YYYY, для одного года укажи одинаковые границы. production_from и production_to — даты выпуска YYYY-MM либо YYYY-MM-DD без выдуманного дня. Не расширяй диапазоны. Для неизвестного поля верни пустую строку.',
-  'verdict fits только при прямом указании номера для этой конфигурации, excluded только для явного исключения, uncertain для сомнений. В note запиши обоснование и ограничения. Верни противоречия отдельными строками, поясни их в uncertainty. Пустой vehicles допустим.',
+  'verdict fits только при прямом указании номера для этой конфигурации, excluded только для явного исключения, uncertain для сомнений. Верни противоречия отдельными строками, поясни их в uncertainty. Пустой vehicles допустим.',
+  'Обоснование по странице запиши в sources.findings. Ограничения передай в полях условий, без ссылок и комментариев о поиске. Оставь note пустым. Если ограничение не помещается в эти поля или требует разбора, сохрани его в note для сверки. Отсутствие данных по другой версии не является исключением.',
   'Не переноси совместимость с аналогов, соседей по схеме, моделей того же поколения или платформы. Не делай вывод по VIN, не возвращай VIN и персональные сведения.',
 ].join('\n');
 const mediaInstructions = [
@@ -134,7 +138,8 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   if(input.block==='localization' && !context.phrases?.length) throw new SearchError('Нет строк для перевода.');
   const isClaude = providerOf(input.model) === 'anthropic';
   if (input.block==='translation' && !original) throw new SearchError('Нет русского текста для перевода.');
-  const schema = { vehicle_copy, localization, translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment, relations, locate }[input.block];
+  const pageIdentity=input.block==='fitment' && input.prompt_version>=8;
+  const schema = { vehicle_copy, localization, translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment:pageIdentity?documentedFitment:fitment, relations, locate }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
     'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
@@ -144,7 +149,8 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     'В changes предложи до трёх обоснованных переименований или переносов общей ветки только при явной необходимости. path — точный исходный путь, name — итоговое имя, parent — полный путь существующего нового родителя или [] для корня. При переименовании сохрани исходного родителя. В reason объясни пользу для других запчастей. Если изменений не нужно, верни [].',
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
   const task = { vehicle_copy:vehicleInstructions, localization:localizationInstructions, translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
-  const instructions = translating || vision || input.block==='vehicle_copy' ? task : guidance + '\n' + task;
+  const instructions = translating || vision || input.block==='vehicle_copy' ? task : guidance + '\n' + task +
+    (pageIdentity?'\nДля каждой страницы укажи в sources бренд детали и полный артикул с ведущими нулями (brand, number) именно как на странице. Не подставляй из запроса. Если не видны, оставь пустыми. origin — manufacturer для изготовителя, catalog для каталога деталей, dealer для дилера, other для остальных и при сомнении.':'');
   const payload = JSON.stringify(input.block==='vehicle_copy'?
     {make:input.brand,model:input.number,model_year:input.model_year}:input.block==='localization'?context.phrases:translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, vehicle_vocabulary, callout:vision?.callout });
   const limit = vision ? 1800 : translating ? 5000 : 8500;

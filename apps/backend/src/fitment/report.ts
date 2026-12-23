@@ -1,0 +1,94 @@
+import type pg from 'pg';
+import { assessFitment, fitmentRule, spellingCheck, type Evidence, type Spelling } from './assessment.js';
+
+// Include pending spellings from other parts, even across page boundaries.
+// They can warn of a collision but cannot become aliases or prove a fit.
+const names=`SELECT '' AS scope,key FROM vehicles.make_names
+  UNION SELECT 'id:'||make_id::text,key FROM vehicles.model_names
+  UNION SELECT '',raw_make_key FROM fitment.claims WHERE decision='pending' AND model_year IS NOT NULL
+  UNION SELECT coalesce('id:'||n.make_id::text,'name:'||f.raw_make_key),f.raw_model_key
+    FROM fitment.claims f LEFT JOIN vehicles.make_names n ON n.key=f.raw_make_key
+    WHERE f.decision='pending' AND f.model_year IS NOT NULL`;
+
+// A URL may be shared with an older block. Use the page observation from
+// this fitment run, never the description or article of a different run.
+const evidence=`WITH pages AS MATERIALIZED (
+  SELECT r.id,r.part_id,r.brand_id,r.brand,r.number,r.dismissed_at,src->>'url' AS url,
+    src->>'brand' AS page_brand,src->>'number' AS page_number,src->>'origin' AS origin,src->>'findings' AS findings
+  FROM enrichment.runs r CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(r.result->'sources')='array' THEN r.result->'sources' ELSE '[]' END) src
+  WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
+)
+SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
+  f.matched_vehicle,f.verdict,f.decision,f.details,f.note,f.reference_reason,f.conflict,
+  (f.revision<>1 OR f.proposal_key IS NULL OR f.run_id IS NULL OR f.whole_year OR f.diagram_id IS NOT NULL
+    OR s.dismissed_at IS NOT NULL) AS protected,
+  (f.stale OR f.current_revision<>1 OR (s.id IS NOT NULL AND
+    (s.brand_id IS DISTINCT FROM p.brand_id OR catalog.strict_key(s.brand) IS DISTINCT FROM catalog.strict_key(b.name)
+      OR catalog.strict_key(s.number) IS DISTINCT FROM n.strict_key))) AS stale,
+  CASE WHEN s.id IS NULL OR coalesce(trim(s.page_brand),'')='' OR coalesce(trim(s.page_number),'')='' THEN 'missing'
+    WHEN catalog.strict_key(s.page_brand)<>catalog.strict_key(b.name) OR NOT EXISTS(
+      SELECT FROM catalog.part_numbers x WHERE x.part_id=f.part_id AND x.strict_key=catalog.strict_key(s.page_number))
+      THEN 'mismatch'
+    WHEN s.origin IN ('manufacturer','catalog','dealer') AND length(trim(s.findings))>0 THEN 'exact'
+    ELSE 'weak' END AS page
+FROM fitment.review_claims f
+JOIN catalog.parts p ON p.id=f.part_id JOIN catalog.brands b ON b.id=p.brand_id
+JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+LEFT JOIN pages s ON s.part_id=f.part_id AND s.id=f.run_id AND s.url=f.url
+WHERE f.part_id=ANY($1::uuid[]) ORDER BY f.part_id,f.id`;
+
+export async function fitmentPage(c:pg.PoolClient,ids:string[],suspect:(row:Evidence)=>boolean) {
+  if(ids.length>100) throw new RangeError('Too many parts');
+  const rows=(await c.query<Evidence>(evidence,[ids])).rows;
+  return {rows,groups:assessFitment(rows,suspect)};
+}
+
+export async function fitmentReport(pool:pg.Pool) {
+  const c=await pool.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await c.query("SET LOCAL statement_timeout='30s'; SET LOCAL jit=off");
+    const suspect=spellingCheck((await c.query<Spelling>(names)).rows);
+    const count={pending_fits:0,reference_fits:0,annual_pairs:0,no_positive:0,ready:0,check_notes:0,review:0};
+    const reasons:Record<string,number>={},namesToReview=new Set<string>();
+    const makes=new Set<string>(),models=new Set<string>(),cars=new Set<string>(),parts=new Set<string>(),notes=new Set<string>();
+    let existing=0,conditions=0,multiSource=0,after:string|null=null;
+    for(;;) {
+      const page:pg.QueryResult<{part_id:string}>=await c.query(`SELECT DISTINCT part_id FROM fitment.claims
+        WHERE decision='pending' AND ($1::uuid IS NULL OR part_id>$1) ORDER BY part_id LIMIT 100`,[after]);
+      if(!page.rows.length) break;
+      const {rows,groups}=await fitmentPage(c,page.rows.map(r=>r.part_id),suspect);
+      for(const r of rows) if(r.decision==='pending' && r.verdict==='fits') {
+        count.pending_fits++;
+        if(r.reference_reason) count.reference_fits++;
+      }
+      for(const g of groups) {
+        if(!g.conditions.length) {count.no_positive++;continue;}
+        count.annual_pairs++;
+        if(g.outcome==='ready') count.ready++;
+        else if(g.outcome==='check_notes') count.check_notes++;
+        else count.review++;
+        for(const reason of g.reasons) reasons[reason]=(reasons[reason]??0)+1;
+        if(g.reasons.includes('name')) namesToReview.add(JSON.stringify([g.make,g.model]));
+        if(g.outcome==='review') continue;
+        for(const key of g.notes) notes.add(key);
+        parts.add(g.part);
+        if(g.existing) existing++;
+        else cars.add(JSON.stringify([g.make,g.model,g.year]));
+        if(g.make.startsWith('name:')) makes.add(g.make);
+        if(g.model.startsWith('name:')) models.add(JSON.stringify([g.make,g.model]));
+        conditions+=g.conditions.length;
+        multiSource+=g.conditions.filter(bundle=>bundle.sources.length>1).length;
+      }
+      after=page.rows.at(-1)!.part_id;
+      if(page.rows.length<100) break;
+    }
+    return {rule:fitmentRule,...count,reasons,names_to_review:namesToReview.size,
+      if_notes_clear:{pairs:count.ready+count.check_notes,parts:parts.size,
+      source_notes:notes.size,existing_car_pairs:existing,new_cars:cars.size,new_models:models.size,new_makes:makes.size,
+      conditions,multiple_sources:multiSource}};
+  } finally {
+    try {await c.query('ROLLBACK');} finally {c.release();}
+  }
+}

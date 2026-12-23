@@ -8,6 +8,7 @@ import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
+import { fitmentReport } from '../src/fitment/report.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -93,7 +94,8 @@ const mockResearch = {
         {...other,brand:JSON.parse(body.input).brand,number:'SELF-ALIAS'},
         {...other,number:'BAD',source_url:'https://invented.example/'},{...other,number:''}],
     } : body.text.format.name==='part_fitment' ? {
-      sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta'})),uncertainty:'Сверить годы',
+      sources:pages.map(url=>({url,source_name:'EPC',original_name:'Filter',findings:'Условия для Delta',
+        brand:JSON.parse(body.input).brand,number:JSON.parse(body.input).part_number,origin:'catalog'})),uncertainty:'Сверить годы',
       vehicles:JSON.parse(body.input).part_number==='FIT-REFERENCE' ? [
         {...car,make:'Hyundai',model:'Ioniq 5 N',year_from:'2025',year_to:'2026',trim:'',note:'Версия N'},
         {...car,make:'Hyundai',model:'Ioniq 5',year_from:'2025',year_to:'2026',verdict:'uncertain',source_url:pages[1]},
@@ -2789,7 +2791,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await saveBlock('text',{text:{...text,name:'Другой вариант'}},0);
       await saveBlock('classification',{classification},1);
       await saveBlock('media',{materials:[material]},1);
-      await saveBlock('fitment',{vehicles:[car,{...car,year_from:'',year_to:'',market:'EU'}]},3);
+      const beforeFitment=await fitmentReport(pool);
+      await saveBlock('fitment',{vehicles:[{...car,note:''},{...car,year_from:'',year_to:'',market:'EU'}]},3);
+      const afterFitment=await fitmentReport(pool);
+      assert.equal(afterFitment.ready,beforeFitment.ready+2);
+      assert.equal(afterFitment.reference_fits,beforeFitment.reference_fits+1);
+      assert.deepEqual(await fitmentReport(pool),afterFitment);
       await saveBlock('relations',{relations:[rel]},1);
       const result=await read();
       assert.equal(result.sources.length,1);
