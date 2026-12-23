@@ -30,10 +30,11 @@ function classify(a:Assessment|undefined,item:Item|undefined,history:'dismissed'
 // applying a manual edit to an earlier page cannot shift the next page.
 export async function inspectRework(c:pg.PoolClient,q:Query) {
   const {type_id,parts,parameter_ids,after,limit=20}=q;
-  const fields=(await c.query(`SELECT f.id,f.name,f.kind,f.unit,f.options
+  const available=(await c.query(`SELECT f.id,f.name,f.kind,f.unit,f.options
     FROM specs.type_parameters t JOIN specs.parameters f ON f.id=t.parameter_id
-    WHERE t.type_id=$1 AND NOT f.identification AND ($2::uuid[] IS NULL OR f.id=ANY($2))
-    ORDER BY f.name,f.id`,[type_id,parameter_ids])).rows;
+    WHERE t.type_id=$1 AND NOT f.identification
+    ORDER BY f.name,f.id`,[type_id])).rows;
+  const fields=parameter_ids?available.filter(f=>parameter_ids.includes(f.id)):available;
   const {rows}=await c.query(`SELECT p.id,b.name AS brand,n.number,
       ARRAY(SELECT v.parameter_id FROM specs.part_values v WHERE v.part_id=p.id) AS present
     FROM taxonomy.part_type_assignments t JOIN catalog.parts p ON p.id=t.part_id
@@ -86,13 +87,13 @@ export async function inspectRework(c:pg.PoolClient,q:Query) {
     if(gaps.length) items.push({id:p.id,brand:p.brand,number:p.number,gaps});
   }
   const result={type_id,fields,items,counts,next:rows.length>limit?page.at(-1)!.id:null};
-  return {result,matches,skipped};
+  return {result,matches,skipped,available};
 }
 
 // Only names and counts reach the type editor. New raw labels still go
 // through the terms review before they can become a shared definition.
 export async function rework(c:pg.PoolClient,q:Query) {
-  const {result}=await inspectRework(c,q);
+  const {result,available}=await inspectRework(c,q);
   const hasTerms=(await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready;
   const suggestions=(await c.query(`WITH candidates AS (
     SELECT f.id,count(*)::integer AS occurrences
@@ -109,5 +110,5 @@ export async function rework(c:pg.PoolClient,q:Query) {
     WHERE (c.id IS NOT NULL OR m.id IS NOT NULL) AND NOT f.identification
       AND NOT EXISTS (SELECT FROM specs.type_parameters t WHERE t.type_id=$1 AND t.parameter_id=f.id)
     ORDER BY occurrences DESC,f.name,f.id`,[q.type_id])).rows;
-  return {...result,suggestions};
+  return {...result,suggestions,available_fields:available.map(({id,name,unit})=>({id,name,unit}))};
 }

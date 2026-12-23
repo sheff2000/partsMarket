@@ -803,3 +803,38 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .pv-phrase{grid-template-columns:22px minmax(0,1fr);gap:6px}
   .pv-phrase textarea{grid-column:2}
 }
+
+/* Доработка характеристик */
+.rework :focus-visible,.rework-dialog :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.rework .help,.rework>.table-scroll th,.rework-pager{color:#506472}
+.rework .help{margin:8px 0 16px}
+.rework .fields>*{min-width:0}
+.rework-tools,.rework-undo{margin:12px 0;font-size:14px}
+.rework>.table-scroll th:first-child,.rework>.table-scroll td:first-child{width:38px}
+.rework input[type=checkbox]{width:18px;height:18px;margin:2px 4px;accent-color:#14644b;cursor:pointer}
+.rework>.table-scroll td:nth-child(2){font-weight:600;overflow-wrap:anywhere;width:28%}
+.rework-gap{display:grid;grid-template-columns:165px minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
+.rework-gap+.rework-gap{margin-top:5px}
+.rework-gap strong{font-size:13px;font-weight:600;color:#40576b}
+.rework-gap.saved strong{color:#14644b}
+.rework-gap.review strong{color:#89510d}
+.rework summary{cursor:pointer;color:#145e95;padding:10px 0}
+.rework-pager{margin:16px 0 0;font-size:13px}
+.rework-dialog .field{margin-top:16px}
+.rework-dialog td{overflow-wrap:anywhere}
+.rework-dialog .field{padding:3px}
+.rework textarea{margin-bottom:12px}
+@media(max-width:700px){
+  .rework .fields,.rework-gap{grid-template-columns:minmax(0,1fr)}
+  .rework-gap{gap:0}
+  .rework>.table-scroll table,.rework>.table-scroll tbody,.rework>.table-scroll thead{display:block}
+  .rework>.table-scroll tr{display:grid;grid-template-columns:36px minmax(0,1fr);border-bottom:1px solid #dce2e7;padding:8px 0}
+  .rework>.table-scroll td,.rework>.table-scroll th,.rework>.table-scroll td:nth-child(2){width:auto;border:0;padding:5px}
+  .rework>.table-scroll td:last-child{grid-column:2}
+  .rework>.table-scroll th:nth-child(2){display:none}
+  .rework>.table-scroll th:last-child{white-space:normal}
+  .rework .actions button,.rework-dialog .actions button{min-height:44px;flex-grow:1}
+  .rework>.table-scroll td a{display:block;padding:5px 0}
+  .rework-dialog table{table-layout:fixed}
+  .rework-dialog th,.rework-dialog td{padding:6px 4px;white-space:normal;overflow-wrap:anywhere}
+}

@@ -60,6 +60,23 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameter.parse(req.body));
     return {parameter:{id,name,kind,unit,common,options}};
   });
+  route('get','/api/specifications/rework/types','catalog.read',async c=>{
+    await c.query('SET LOCAL jit=off');
+    const types=await c.query(`WITH processed AS (
+      SELECT a.type_id,a.part_id FROM taxonomy.part_type_assignments a
+      WHERE a.type_id IS NOT NULL AND (EXISTS (SELECT FROM specs.part_values WHERE part_id=a.part_id)
+        OR EXISTS (SELECT FROM enrichment.runs WHERE part_id=a.part_id AND block='specifications' AND status='completed'))
+    ), fields AS (
+      SELECT t.type_id,t.parameter_id FROM specs.type_parameters t JOIN specs.parameters f ON f.id=t.parameter_id
+      WHERE NOT f.identification
+    )
+    SELECT t.id,t.name,count(p.part_id)::int AS processed,
+      count(p.part_id) FILTER (WHERE EXISTS (SELECT FROM fields f WHERE f.type_id=t.id AND NOT EXISTS
+        (SELECT FROM specs.part_values v WHERE v.part_id=p.part_id AND v.parameter_id=f.parameter_id)))::int AS incomplete
+    FROM taxonomy.part_types t LEFT JOIN processed p ON p.type_id=t.id GROUP BY t.id
+    ORDER BY incomplete DESC,processed DESC,lower(t.name),t.id`);
+    return {types:types.rows};
+  });
   route('post','/api/specifications/rework','catalog.read',async(c,req)=>{
     await c.query('SET LOCAL jit=off');
     return rework(c,reworkQuery.parse(req.body));

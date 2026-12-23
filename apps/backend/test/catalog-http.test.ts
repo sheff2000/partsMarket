@@ -3139,11 +3139,16 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ok(await owner.request(terms+'apply','POST',{...change,command_id:randomUUID(),token,reason:'Размер корпуса'}));
     const reader=(await employee(['admin.access','catalog.read'])).browser;
     const read=async(extra:Json={})=>ok(await reader.request('/api/specifications/rework','POST',{type_id:type.id,...extra}));
+    const summary=async()=>ok(await reader.request('/api/specifications/rework/types')).types.find((t:Json)=>t.id===type.id);
+    assert.deepEqual(await summary(),{id:type.id,name:type.name,processed:7,incomplete:7});
     const first=await read();
     assert.deepEqual(first.counts,{research:1,saved:3,review:2,protected:1});
     assert.deepEqual(first.suggestions.map((s:Json)=>s.name),['Высота']);
     assert.deepEqual(first.fields.map((f:Json)=>f.name),['Ширина']);
-    assert.equal((await read({parameter_ids:[a.v.parameter_id]})).items.length,0);
+    const filtered=await read({parameter_ids:[a.v.parameter_id]});
+    assert.equal(filtered.items.length,0);
+    assert.equal(filtered.fields.length,0);
+    assert.deepEqual(filtered.available_fields.map((f:Json)=>f.id),[width]);
     assert.deepEqual((await read({parts:[empty.p.id,other.p.id]})).items[0].gaps,[{parameter_id:width,state:'research'}]);
     const paged=[];
     let after;
@@ -3200,5 +3205,6 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await planSpecs(selection)).summary.changed,0);
     ok(await owner.request(specs(empty.p),'PUT',{...newValue(empty.p),parameter_id:width,state:'na',value:''}));
     assert.equal((await read({parts:[empty.p.id]})).items.length,0);
+    assert.equal((await summary()).incomplete,4);
   });
 });

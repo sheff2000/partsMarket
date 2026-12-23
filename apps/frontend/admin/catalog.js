@@ -5,7 +5,7 @@ let catalogMutationPending = false;
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const pieces = (path || 'catalog').split('/');
-  return { kind: ['brands', 'types', 'categories', 'vehicles', 'research'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
+  return { kind: ['brands', 'types', 'categories', 'vehicles', 'research', 'rework'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
 }
 function catalogPath(kind = 'parts', id = '', params = null) {
   const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
@@ -76,6 +76,7 @@ function catalogTabs(kind) {
     catalogLink('Типы запчастей', '#catalog/types', { class: kind === 'types' ? 'active' : '' }),
     catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
     catalogLink('Автомобили', '#catalog/vehicles', { class: kind === 'vehicles' ? 'active' : '' }),
+    catalogLink('Доработка', '#catalog/rework', { class: kind === 'rework' ? 'active' : '' }),
     catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
 
@@ -129,7 +130,8 @@ async function catalogBrandPicker(selectedBrand = null, { required = false, all 
 
 async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
-  if (route.kind === 'research') area.append(await researchSettings());
+  if (route.kind === 'rework') area.append(await specificationReworkPage(route.params));
+  else if (route.kind === 'research') area.append(await researchSettings());
   else if (route.kind==='vehicles') area.append(await vehicleDirectory());
   else if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
   else if (route.kind === 'brands') area.append(route.id ? await catalogBrandPage(route.id) : await catalogBrandsPage(route.params));
