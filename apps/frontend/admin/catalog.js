@@ -5,7 +5,7 @@ let catalogMutationPending = false;
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const pieces = (path || 'catalog').split('/');
-  return { kind: ['brands', 'types', 'categories', 'vehicles', 'research', 'rework'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
+  return { kind: ['brands', 'types', 'categories', 'vehicles', 'research', 'rework', 'approvals'].includes(pieces[1]) ? pieces[1] : 'parts', id: pieces[2] || '', params: new URLSearchParams(query) };
 }
 function catalogPath(kind = 'parts', id = '', params = null) {
   const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
@@ -76,6 +76,7 @@ function catalogTabs(kind) {
     catalogLink('Типы запчастей', '#catalog/types', { class: kind === 'types' ? 'active' : '' }),
     catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
     catalogLink('Автомобили', '#catalog/vehicles', { class: kind === 'vehicles' ? 'active' : '' }),
+    has('catalog.manage') ? catalogLink('Утверждения', '#catalog/approvals', { class: kind === 'approvals' ? 'active' : '' }) : null,
     catalogLink('Доработка', '#catalog/rework', { class: kind === 'rework' ? 'active' : '' }),
     catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
@@ -130,7 +131,8 @@ async function catalogBrandPicker(selectedBrand = null, { required = false, all 
 
 async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
-  if (route.kind === 'rework') area.append(await specificationReworkPage(route.params));
+  if (route.kind === 'approvals') area.append(await specificationStages(route.params));
+  else if (route.kind === 'rework') area.append(await specificationReworkPage(route.params));
   else if (route.kind === 'research') area.append(await researchSettings());
   else if (route.kind==='vehicles') area.append(await vehicleDirectory());
   else if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
@@ -224,7 +226,9 @@ async function catalogPartsPage(rawParams) {
     batch.hidden = !chosen.size;
     count.textContent = 'Выбрано: ' + chosen.size;
   }
-  if (manage) batch.append(count, launch('Заполнить с ИИ'),
+  if (manage) batch.append(count,
+    el('button', { type:'button', onClick:() => specificationDecision(view,{kind:'stage',parts:[...chosen]}) },
+      'Проверить характеристики'), launch('Заполнить с ИИ'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
   function openPart(p, label, lang, className = '', block = '') {
     const target = block ? new URLSearchParams({block}) : lang ? new URLSearchParams({lang}) : null;

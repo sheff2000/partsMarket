@@ -21,7 +21,8 @@ const rollbackScope=z.discriminatedUnion('scope',[
 export const selection=z.discriminatedUnion('kind',[
   rematch,
   z.strictObject({kind:z.literal('stage'),parts:z.array(id).min(1).max(100)
-    .refine(a=>new Set(a).size===a.length).transform(a=>a.sort())}),
+    .refine(a=>new Set(a).size===a.length).transform(a=>a.sort()),
+    exclude:z.array(z.strictObject(field)).max(200).optional()}),
   z.strictObject({kind:z.literal('publish'),stage_id:id}),
   z.strictObject({kind:z.literal('revoke'),...field}),
   z.strictObject({kind:z.literal('restore'),...field,revision}),
@@ -154,9 +155,34 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
     (SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   if(d.kind==='rematch') return planRematch(c,d,fail);
   const decisions=new Map<string,Decision>();
+  const extra=[];
+  const excluded=new Set<string>();
+  if(d.kind==='stage') {
+    for(const f of d.exclude??[]) {
+      const key=f.part_id+f.parameter_id;
+      if(!ids.includes(f.part_id) || excluded.has(key)) fail(400,'Проверьте исключённые характеристики.');
+      excluded.add(key);
+    }
+  }
   if(d.kind==='stage'||d.kind==='publish') {
-    for(const a of await assessParts(c,ids)) for(const item of a.items)
+    const assessments=await assessParts(c,ids);
+    for(const a of assessments) for(const item of a.items)
       if(item.parameter_id) decisions.set(a.part_id+item.parameter_id,item);
+    // A conflict can prevent creation of a draft entirely. Keep these
+    // proposals visible in the preview but out of the writable selection.
+    if(d.kind==='stage') {
+      const labels=await c.query(`SELECT p.id AS part_id,b.name AS brand,n.number FROM catalog.parts p
+        JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+        WHERE p.id=ANY($1) ORDER BY p.id`,[ids]);
+      const byPart=new Map(assessments.map(a=>[a.part_id,a]));
+      for(const part of labels.rows) {
+        const assessment=byPart.get(part.part_id);
+        if(!assessment?.items.length) extra.push({...part,status:assessment?.status??'no_research'});
+        else for(const item of assessment.items) if(!item.current)
+          extra.push({...part,name:item.parameter,parameter_id:item.parameter_id,reasons:item.reasons,
+            claims:item.claims,sources:item.evidence,outcome:item.outcome});
+      }
+    }
   }
   const rows=await loadRows(c,ids,d);
   const items=[];
@@ -164,7 +190,7 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
     if(d.kind==='rollback' && ((d.target.scope==='run' && row.run_id!==d.target.run_id) ||
       (d.target.scope==='batch' && row.batch_id!==d.target.batch_id))) continue;
     const decision=decisions.get(row.part_id+row.parameter_id);
-    const skip=skipReason(d,row,decision);
+    const skip=skipReason(d,row,decision)??(excluded.has(row.part_id+row.parameter_id)?'excluded':null);
     const clear=d.kind==='rollback' && d.target.scope!=='stage';
     const target=d.kind==='restore'?row.target:row.current;
     const before=visible(row);
@@ -174,15 +200,15 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
       evidence_level:decision?.would_enter_storefront?decision.outcome:row.evidence_level,
       value_after:skip?row.current.value:clear?null:target?.value??null,
       state_after:skip?row.current.state:clear?'unknown':target?.state,
-      sources:decision?.evidence,claims:decision?.claims});
+      sources:decision?.evidence,claims:decision?.claims,reasons:decision?.reasons,outcome:decision?.outcome});
   }
   const changed=items.filter(i=>!i.skip);
   const summary={parts:ids.length,changed:changed.length,skipped:items.length-changed.length,
     exact:changed.filter(i=>i.evidence_level==='exact').length,legacy:changed.filter(i=>i.evidence_level==='legacy').length,
     shown:changed.filter(i=>!i.public_before && i.public_after).length,
     hidden:changed.filter(i=>i.public_before && !i.public_after).length};
-  const token=createHash('sha256').update(JSON.stringify([ruleVersion,d,items])).digest('hex');
-  return {kind:d.kind,rule:ruleVersion,token,summary,items};
+  const token=createHash('sha256').update(JSON.stringify([ruleVersion,d,items,extra])).digest('hex');
+  return {kind:d.kind,rule:ruleVersion,token,summary,items,extra};
 }
 
 type Plan=Awaited<ReturnType<typeof planAction>>;
@@ -228,9 +254,19 @@ export function registerActions(route:Route,fail:Fail,audit:Audit) {
     const {page}=z.strictObject({page:z.coerce.number().int().min(1).max(1000000).default(1)}).parse(req.query);
     if(!(await c.query("SELECT to_regclass('specs.actions') IS NOT NULL AS ready")).rows[0].ready)
       return {available:false,stages:[],more:false};
-    const {rows}=await c.query(`SELECT a.id,a.created_at,u.display_name AS author,a.rule,a.reason,
-      a.result->'summary' AS summary FROM specs.actions a JOIN staff.users u ON u.id=a.actor_id
-      WHERE a.kind='stage' ORDER BY a.created_at DESC,a.id DESC LIMIT 21 OFFSET $1`,[(page-1)*20]);
+    const {rows}=await c.query(`WITH stages AS (
+      SELECT a.id,a.created_at,u.display_name AS author,a.rule,a.reason,a.result->'summary' AS summary
+      FROM specs.actions a JOIN staff.users u ON u.id=a.actor_id
+      WHERE a.kind='stage' ORDER BY a.created_at DESC,a.id DESC LIMIT 21 OFFSET $1
+    )
+    SELECT s.*,counts.* FROM stages s CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE i.revision_after=v.revision)::int AS pending,
+        count(*) FILTER (WHERE published.request->'selection'->>'stage_id'=s.id::text)::int AS released
+      FROM specs.action_items i JOIN specs.part_values v USING(part_id,parameter_id)
+      LEFT JOIN specs.action_items j ON j.part_id=v.part_id AND j.parameter_id=v.parameter_id
+        AND j.kind='publish' AND j.revision_after=v.revision
+      LEFT JOIN specs.actions published ON published.id=j.action_id WHERE i.action_id=s.id
+    ) counts ORDER BY s.created_at DESC,s.id DESC`,[(page-1)*20]);
     return {available:true,stages:rows.slice(0,20),more:rows.length>20};
   });
   for(const mode of ['preview','apply']) {
@@ -240,8 +276,9 @@ export function registerActions(route:Route,fail:Fail,audit:Audit) {
         fail(409,'Операции доступны в отдельной БД v2 с миграцией 0041.');
       await c.query('SET LOCAL jit=off');
       if(mode==='preview') {
-        const {rule,token,summary,items}=await planAction(c,selection.parse(req.body),fail);
-        return {rule,token,summary,items};
+        const plan=await planAction(c,selection.parse(req.body),fail);
+        const {rule,token,summary,items}=plan;
+        return {rule,token,summary,items,extra:plan.kind==='stage'?plan.extra:undefined};
       }
       const input=command.parse(req.body);
       const {selection:d,command_id,token,reason}=input;
