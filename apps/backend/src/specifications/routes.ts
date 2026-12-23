@@ -1,8 +1,8 @@
 import { registerTerms } from './terms.js';
 import { registerActions } from './actions.js';
 import { valueHistory } from './history.js';
-import { assessPart } from './report.js';
-import { matchParameter, vocabulary } from './vocabulary.js';
+import { assessPart, definitions } from './report.js';
+import { matchParameter, termKey, vocabulary } from './vocabulary.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -36,6 +36,29 @@ async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<type
 }
 
 export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
+  async function createParameter(c:pg.PoolClient,actor:Parameters<Audit>[1],d:z.infer<typeof parameter>) {
+    const {name,kind,unit,options,common}=d;
+    if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
+    if ((kind==='choice' ? options.length<2 : options.length>0) ||
+      new Set(options.map(s=>s.toLowerCase())).size!==options.length) fail(400,'Для списка задайте минимум два разных варианта.');
+    const key=termKey(name);
+    await c.query('SELECT pg_advisory_xact_lock(742042,hashtext($1))',[key]);
+    const duplicate=matchParameter(await definitions(c),name);
+    if (duplicate) fail(409,'Выберите существующий параметр «'+duplicate.name+'» в списке.');
+    if ((await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready &&
+      (await c.query('SELECT 1 FROM specs.current_terms WHERE term_key=$1 AND parameter_id IS NOT NULL LIMIT 1',[key])).rowCount)
+      fail(409,'Название уже сопоставлено с параметром типа. Сначала проверьте правило.');
+    const def=(await c.query(`INSERT INTO specs.parameters(name,kind,unit,options,common,created_by)
+      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,[name,kind,unit,options,common,actor.id])).rows[0];
+    if (!def) fail(409,'Такой параметр уже есть в общем справочнике.');
+    await audit(c,actor,'specs.parameter.created','specs.parameters',def.id,'success',{definition:JSON.stringify(def)});
+    return def;
+  }
+  route('post','/api/specifications/parameters','catalog.manage',async(c,req,_res,actor)=>{
+    if (!actor.permissions.includes('catalog.read')) fail(403);
+    const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameter.parse(req.body));
+    return {parameter:{id,name,kind,unit,common,options}};
+  });
   registerActions(route,fail,audit);
   registerTerms(route,fail,audit);
   const path='/api/specifications/parts/:id';
@@ -73,19 +96,9 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
       if (!s || s.stale || s.decision==='rejected') fail(400,'Нужен действующий источник этой детали.');
       if (s.revision!==ref.revision) fail(409,'Сведения источника изменились. Сверьте значение.');
     }
+    if (d.recommend_for) await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.recommend_for]);
     let def=current.parameters.find(p=>p.id===d.parameter_id);
-    if (d.create) {
-      const {name,kind,unit,options,common}=d.create;
-      const duplicate=matchParameter(current.parameters,name);
-      if (duplicate) fail(409,'Выберите существующий параметр «'+duplicate.name+'» в списке.');
-      if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
-      if ((kind==='choice' ? options.length<2 : options.length>0) ||
-        new Set(options.map(s=>s.toLowerCase())).size!==options.length) fail(400,'Для списка задайте минимум два разных варианта.');
-      def=(await c.query(`INSERT INTO specs.parameters(name,kind,unit,options,common,created_by)
-        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,[name,kind,unit,options,common,actor.id])).rows[0];
-      if (!def) fail(409,'Такой параметр уже есть в общем справочнике.');
-      await audit(c,actor,'specs.parameter.created','specs.parameters',def.id,'success',{definition:JSON.stringify(def)});
-    }
+    if (d.create) def=await createParameter(c,actor,d.create);
     if (!def) fail(400,'Параметр не найден.');
     let value:string|null=d.value || null;
     if (value && def.kind==='number') {
@@ -95,7 +108,6 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     if (value && def.kind==='choice' && !def.options.includes(value)) fail(400,'Выберите вариант из списка.');
     if (value && def.kind==='boolean' && !['Да','Нет'].includes(value)) fail(400,'Выберите «Да» или «Нет».');
     if (d.recommend_for) {
-      await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.recommend_for]);
       const link=await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
         VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,[d.recommend_for,def.id,actor.id]);
       if (link.rowCount) {

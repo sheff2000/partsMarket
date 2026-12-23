@@ -3,7 +3,7 @@ import type pg from 'pg';
 
 export type Parameter = {
   id:string; name:string; kind:string; unit:string; options:string[]; common:boolean;
-  identification:boolean; recommended:boolean; related:boolean; examples:string[];
+  identification:boolean; recommended:boolean; related:boolean; examples:string[]; aliases?:string[];
 };
 type Attribute = {parameter:string;value:string;unit:string;source_urls:string[]};
 export const termKey=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase().replaceAll('ё','е');
@@ -27,14 +27,33 @@ export async function vocabulary(db:pg.Pool|pg.PoolClient,id:string,hints?:{type
     SELECT type_id FROM selected)
   ORDER BY recommended DESC,e.same_type DESC NULLS LAST,p.identification DESC,p.common DESC,lower(p.name),p.id`,[id,hints?.type,hints?.categories??[]]);
   for(const p of rows) p.examples=p.examples.filter((v,i,a)=>a.findIndex(x=>termKey(x)===termKey(v))===i);
+  // A suggested classification may prioritize the vocabulary, but only a
+  // saved assignment authorizes a manager's type-specific equivalence.
+  if((await db.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready) {
+    const terms=await db.query(`SELECT t.label,t.parameter_id FROM taxonomy.part_type_assignments a
+      JOIN specs.current_terms t ON t.type_id=a.type_id WHERE a.part_id=$1 AND t.parameter_id IS NOT NULL
+      ORDER BY t.term_key`,[id]);
+    for(const t of terms.rows) {
+      const p=rows.find(p=>p.id===t.parameter_id);
+      if(p && !matchParameter(rows,t.label)) (p.aliases??=[]).push(t.label);
+    }
+  }
   return rows;
 }
 
-export function searchVocabulary(parameters:Parameter[]) {
+export function searchVocabulary(parameters:Parameter[],drafts:{name:string;unit:string}[] = []) {
   const fields=[];
+  const draft_fields=[];
   let remaining=14000;
+  for(const item of drafts) {
+    const size=JSON.stringify(item).length+1;
+    if(remaining-size<12400) break;
+    remaining-=size;
+    draft_fields.push(item);
+  }
   for(const p of parameters) {
-    const field={name:p.name,kind:p.kind,unit:p.unit||undefined,
+    const aliases=p.aliases?.filter(s=>/^[\p{L}][\p{L}\p{M} ()\-/,]{1,79}$/u.test(s)).slice(0,5);
+    const field={name:p.name,kind:p.kind,unit:p.unit||undefined,aliases:aliases?.length?aliases:undefined,
       options:p.kind==='boolean'?['Да','Нет']:p.options.length?p.options:undefined,
       examples:p.examples.length?p.examples:undefined,priority:p.recommended||p.related||undefined};
     const size=JSON.stringify(field).length+1;
@@ -42,7 +61,7 @@ export function searchVocabulary(parameters:Parameter[]) {
     remaining-=size;
     fields.push(field);
   }
-  return {fields,partial:fields.length<parameters.length};
+  return {fields,...(draft_fields.length?{draft_fields}:{}),partial:fields.length<parameters.length||drafts.length>draft_fields.length};
 }
 
 const aliases=new Map([

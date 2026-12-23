@@ -58,6 +58,7 @@ export async function termsForParts(c:pg.PoolClient,ids:string[]) {
 async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fail) {
   const type=(await c.query('SELECT id,name,revision FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.type_id])).rows[0];
   if(!type) fail(404,'Тип не найден.');
+  await c.query('SELECT pg_advisory_xact_lock(742042,hashtext($1))',[termKey(d.label)]);
   const parameters=await definitions(c);
   const target=parameters.find(p=>p.id===d.parameter_id);
   if(d.parameter_id && (!target || target.identification)) fail(400,'Выберите технический параметр справочника.');

@@ -1,3 +1,5 @@
+import { batchHints } from '../src/specifications/hints.js';
+import { vocabulary, searchVocabulary } from '../src/specifications/vocabulary.js';
 import { specificationReport } from '../src/specifications/report.js';
 import { catalog as storefront, image as publicImage, query as storeQuery } from '../src/storefront/catalog.js';
 import { Client } from '@modelcontextprotocol/client';
@@ -3044,5 +3046,36 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await assess(first))[1].parameter_id,null);
     assert.deepEqual(ok(await owner.request(specs(first.p))).values,[first.v]);
     assert.deepEqual(await publicSpecs(first.p),[]);
+  });
+  it('shares only batch field spellings and defines a parameter without creating facts',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,false),foreign=await researched(batch,true);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Type '+randomUUID(),description:'',category_ids:[]})).type;
+    for(const item of [a,b]) ok(await classify(item.p,'0',type.id,[]));
+    const name='Высота борта',url='https://catalog.example/test';
+    const claim={parameter:name,unit:'мм',value:'99887',basis:'internal',source_urls:[url]};
+    for(const x of [a,foreign]) await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',
+      result->'attributes'||$1::jsonb) WHERE id=$2`,[JSON.stringify([{...claim,parameter:x===a?name:'Чужой тип'},
+      {...claim,parameter:'код 10023'}, {...claim,unit:'https://bad'}]),x.run]);
+    const hints=async()=>{
+      const parameters=await vocabulary(pool,b.p.id);
+      return searchVocabulary(parameters,await batchHints(pool,{id:b.run,part_id:b.p.id,batch_id:batch},parameters));
+    };
+    assert.deepEqual((await hints()).draft_fields,[{name,unit:'мм'}]);
+    const path='/api/specifications/parameters',definition={name:'Высота кромки',kind:'number',unit:'мм'};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(path,'POST',definition),403);
+    status(await owner.request(path,'POST',{...definition,kind:'text'}),400);
+    const param=ok(await owner.request(path,'POST',definition)).parameter;
+    status(await owner.request(path,'POST',definition),409);
+    const change={type_id:type.id,label:name,parameter_id:param.id},terms='/api/specifications/terms/';
+    const {token}=ok(await owner.request(terms+'preview','POST',change));
+    ok(await owner.request(terms+'apply','POST',{...change,command_id:randomUUID(),token,reason:'Название'}));
+    status(await owner.request(path,'POST',{...definition,name}),409);
+    const after=await hints();
+    assert.equal(after.draft_fields,undefined);
+    assert.deepEqual(after.fields.find(p=>p.name===param.name)?.aliases,[name]);
+    assert.equal((await vocabulary(pool,foreign.p.id)).find(p=>p.id===param.id)?.aliases,undefined);
+    assert.deepEqual(ok(await owner.request(specs(a.p))).values,[a.v]);
+    assert.deepEqual(ok(await owner.request(specs(b.p))).values,[b.v]);
   });
 });

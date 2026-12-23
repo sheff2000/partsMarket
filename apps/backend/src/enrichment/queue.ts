@@ -1,3 +1,4 @@
+import { batchHints } from '../specifications/hints.js';
 import { translationOrder } from '../preview/routes.js';
 import { sameIdentifiers } from '../preview/translations.js';
 import { vehicleVocabulary } from '../fitment/vocabulary.js';
@@ -16,7 +17,7 @@ export function secret(options: ResearchOptions, model: string) {
   const provider = providerOf(model);
   return provider === 'anthropic' ? options.anthropic : provider === 'openai' ? options.credentials : undefined;
 }
-type Run = SearchInput & { car_id:string; id: string; phrase_token:string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
+type Run = SearchInput & { batch_id:string|null; car_id:string; id: string; phrase_token:string; diagram_id:string; part_id: string; started_by: string; brand_id: string; input_revision: string; target_revision: string };
 const live = `SELECT r.*,s.enabled,
   (r.block='vehicle_copy' OR p.brand_id=r.brand_id AND catalog.strict_key(r.number)=n.strict_key AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)) AS current_part,
   (u.status='active' AND u.deleted_at IS NULL AND (SELECT count(DISTINCT gp.permission_code)=3
@@ -68,7 +69,7 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const { result, usage } = await searchPart(run,key,options.request,{
     phrases:batch?.map(({context,source},id)=>({id,context,source})),
     original,taxonomy,vision:image?await visualInput(image):undefined,
-    specification_vocabulary:parameters?searchVocabulary(parameters):undefined,vehicle_vocabulary:vehicles,
+    specification_vocabulary:parameters?searchVocabulary(parameters,await batchHints(pool,run,parameters)):undefined,vehicle_vocabulary:vehicles,
   })
     .catch((error:unknown)=>{
       if(error instanceof SearchError || (error instanceof Error && error.name==='TimeoutError')) throw error;
