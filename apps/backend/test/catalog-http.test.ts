@@ -2977,4 +2977,72 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     ok(await applySpecs(rollback,undo));
     assert.equal(await filter(),0);
   });
+  it('groups terms without a dictionary, rematches earlier rows across batches of a confirmed type and withdraws the mapping',async()=>{
+    const endpoint='/api/specifications/terms';
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Type '+randomUUID(),description:'',category_ids:[]})).type;
+    const other=ok(await owner.request(tax+'/types','POST',{name:'Other '+randomUUID(),description:'',category_ids:[]})).type;
+    const shared=await category('Shared '+randomUUID());
+    const first=await researched(randomUUID(),false),second=await researched(randomUUID(),true);
+    const third=await researched(randomUUID(),true),untyped=await researched(randomUUID(),true),outside=await researched(randomUUID(),false);
+    const path=(item:typeof first)=>specs(item.p)+'/assessment';
+    const label='Габарит по высоте';
+    const parts=[first,second,third,untyped,outside];
+    for(const [i,item] of parts.entries()) {
+      const attribute={parameter:i===1?'ГАБАРИТ  по высоте':label,unit:i===1?'см':'мм',value:String(42+i),
+        source_urls:['https://catalog.example/test'],basis:'Размер'};
+      await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',
+        result->'attributes'||$1::jsonb) WHERE id=$2`,[JSON.stringify([attribute]),item.run]);
+    }
+    const group=async()=>ok(await reader.request(endpoint,'POST',{parts:parts.slice(0,4).map(i=>i.p.id)})).groups;
+    const unclassified=await group();
+    assert.equal(unclassified[0].count,3);
+    assert.equal(unclassified[0].type_id,null);
+    assert.equal(unclassified[0].parameter_id,null);
+    assert.equal(unclassified[0].unit,'мм');
+    assert.equal(unclassified[1].unit,'см');
+    for(const item of parts) ok(await classify(item.p,'0',item===untyped?null:item===third?other.id:type.id,[shared.id],shared.id));
+    const change={type_id:type.id,label,parameter_id:first.v.parameter_id};
+    status(await reader.request(endpoint+'/preview','POST',change),403);
+    status(await owner.request(endpoint+'/preview','POST',{...change,label:'Высота'}),409);
+    const before=ok(await owner.request(endpoint+'/preview','POST',change));
+    assert.equal(before.summary.matching,3);
+    const input={...change,command_id:randomUUID(),reason:'Измерение высоты',token:before.token};
+    status(await owner.request(endpoint+'/apply','POST',input,{csrf:false}),403);
+    const saved=ok(await owner.request(endpoint+'/apply','POST',input));
+    assert.deepEqual(ok(await owner.request(endpoint+'/apply','POST',input)),saved);
+    assert.equal(saved.revision,'1');
+    const assess=async(item:typeof first)=>ok(await owner.request(path(item))).assessment.items;
+    assert.equal((await assess(first)).length,1);
+    assert.equal((await assess(first))[0].claims[1].original_parameter,label);
+    assert.ok((await assess(second))[0].reasons.includes('unit'));
+    assert.ok((await assess(outside))[0].reasons.includes('conflict'));
+    assert.equal((await assess(untyped))[1].parameter_id,null);
+    assert.equal((await assess(third))[1].parameter_id,null);
+    const rematched=await group();
+    assert.equal(rematched.filter((g:Json)=>g.parameter_id===first.v.parameter_id).length,2);
+    const width=ok(await owner.request(specs(first.p))).parameters.find((p:Json)=>p.name==='Ширина');
+    const reassign={...change,parameter_id:width.id};
+    const previewRule=ok(await owner.request(endpoint+'/preview','POST',reassign));
+    ok(await owner.request(endpoint+'/apply','POST',{...reassign,command_id:randomUUID(),
+      token:previewRule.token,reason:'Другое определение'}));
+    const oldRows=await assess(outside);
+    assert.equal(oldRows[1].parameter_id,width.id);
+    assert.equal(oldRows[1].claims[0].value,'46');
+    assert.equal((await assess(first))[1].claims[0].value,'42');
+    assert.ok(oldRows[1].reasons.includes('no_draft'));
+    assert.equal(oldRows[1].would_enter_storefront,false);
+    const undo={...change,parameter_id:null};
+    const previewUndo=async()=>ok(await owner.request(endpoint+'/preview','POST',undo));
+    const pending={...undo,reason:'Пересмотреть',command_id:randomUUID(),token:(await previewUndo()).token};
+    ok(await classify(untyped.p,'1',type.id,[shared.id],shared.id));
+    assert.equal((await assess(untyped))[1].parameter_id,width.id);
+    status(await owner.request(endpoint+'/apply','POST',pending),409);
+    const next=await previewUndo();
+    assert.equal(next.summary.matching,4);
+    ok(await owner.request(endpoint+'/apply','POST',{...pending,token:next.token}));
+    assert.equal((await assess(first))[1].parameter_id,null);
+    assert.deepEqual(ok(await owner.request(specs(first.p))).values,[first.v]);
+    assert.deepEqual(await publicSpecs(first.p),[]);
+  });
 });

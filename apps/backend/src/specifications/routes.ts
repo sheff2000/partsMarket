@@ -1,3 +1,4 @@
+import { registerTerms } from './terms.js';
 import { registerActions } from './actions.js';
 import { valueHistory } from './history.js';
 import { assessPart } from './report.js';
@@ -36,6 +37,7 @@ async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<type
 
 export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
   registerActions(route,fail,audit);
+  registerTerms(route,fail,audit);
   const path='/api/specifications/parts/:id';
   route('get',path,'catalog.read',async (c,req)=>{
     const id=uuid.parse(req.params.id);

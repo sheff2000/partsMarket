@@ -141,6 +141,8 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
   if(parts.rows.some(p=>!lockedBrands.has(p.brand_id))) fail(409,'Бренд изменился. Повторите расчёт.');
   await c.query(`SELECT id FROM enrichment.runs WHERE part_id=ANY($1) AND block='specifications'
     ORDER BY id FOR SHARE`,[ids]);
+  await c.query(`SELECT id FROM taxonomy.part_types WHERE id IN
+    (SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   const decisions=new Map<string,Decision>();
   if(d.kind==='stage'||d.kind==='publish') {
     for(const a of await assessParts(c,ids)) for(const item of a.items)

@@ -12,7 +12,7 @@ const snapshots=`WITH latest AS MATERIALIZED (
     AND ($2::uuid IS NULL OR part_id>$2)
   ORDER BY part_id,started_at DESC,id DESC LIMIT 100
 )
-SELECT r.part_id,p.revision AS part_revision,b.revision AS brand_revision,
+SELECT r.part_id,t.type_id,p.revision AS part_revision,b.revision AS brand_revision,
   r.id AS run_id,r.batch_id,r.origin,r.status,r.result->'attributes' AS attributes,
   r.dismissed_at IS NOT NULL AS dismissed,r.seen_at IS NOT NULL AS seen,
   r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
@@ -42,18 +42,36 @@ SELECT r.part_id,p.revision AS part_revision,b.revision AS brand_revision,
     FROM specs.checked_values v JOIN specs.part_values base USING(part_id,parameter_id) WHERE v.part_id=r.part_id
   ) AS current
 FROM latest r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
-JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY r.part_id`;
+JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+LEFT JOIN taxonomy.part_type_assignments t ON t.part_id=p.id ORDER BY r.part_id`;
 
-async function definitions(c:pg.PoolClient) {
+export async function definitions(c:pg.PoolClient) {
   return (await c.query<Parameter>(`SELECT id,name,kind,unit,options,identification,common,
     false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.parameters`)).rows;
+}
+
+async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]) {
+  const types=[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))];
+  const terms=new Map<string,Map<string,Parameter>>();
+  if(types.length && (await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready) {
+    const byId=new Map(parameters.map(p=>[p.id,p]));
+    const assigned=await c.query(`SELECT type_id,term_key,parameter_id FROM specs.current_terms
+      WHERE type_id=ANY($1) AND parameter_id IS NOT NULL`,[types]);
+    for(const t of assigned.rows) {
+      const target=byId.get(t.parameter_id);
+      if(!target) continue;
+      if(!terms.has(t.type_id)) terms.set(t.type_id,new Map());
+      terms.get(t.type_id)!.set(t.term_key,target);
+    }
+  }
+  return rows.map(row=>assessSpecifications(row,parameters,row.type_id?terms.get(row.type_id):undefined));
 }
 
 export async function assessParts(c:pg.PoolClient,ids:string[]) {
   if(ids.length>100) throw new RangeError('Too many parts');
   const rows=(await c.query<Snapshot>(snapshots,[ids,null])).rows;
   const parameters=await definitions(c);
-  return rows.map(row=>assessSpecifications(row,parameters));
+  return assessPage(c,rows,parameters);
 }
 
 export async function assessPart(c:pg.PoolClient,id:string) {
@@ -76,8 +94,8 @@ export async function specificationReport(pool:pg.Pool) {
     let after:string|null=null;
     for(;;) {
       const page:pg.QueryResult<Snapshot>=await c.query(snapshots,[null,after]);
-      for(const row of page.rows) {
-        const {status,items}=assessSpecifications(row,parameters);
+      for(const row of await assessPage(c,page.rows,parameters)) {
+        const {status,items}=row;
         const count=totals[row.origin];
         count.parts++;
         const exact=items.filter(i=>i.outcome==='exact').length;

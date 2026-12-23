@@ -1,15 +1,15 @@
 import { specConflicts } from './conflicts.js';
 import { z } from 'zod';
-import { canonicalAttributes, matchParameter, type Parameter } from './vocabulary.js';
+import { canonicalAttributes, matchParameter, termKey, type Parameter } from './vocabulary.js';
 
-export const ruleVersion = 'specifications-preview-1';
+export const ruleVersion = 'specifications-2';
 const attribute = z.object({
   parameter:z.string().trim().min(1).max(120), value:z.string().trim().min(1).max(500),
   unit:z.string().trim().max(24), source_urls:z.array(z.string().min(1)),
   condition:z.string().optional(), basis:z.string().optional(),
 });
 const attributes = z.array(attribute);
-type Attribute = z.infer<typeof attribute>;
+type Attribute = z.infer<typeof attribute> & {original_parameter?:string;original_unit?:string};
 type Source = {
   url:string; revision:string|null; decision:string|null; stale:boolean;
   identity:'exact'|'missing'|'mismatch';
@@ -19,7 +19,7 @@ type Current = {
   revision:string; run_id:string|null; urls:string[];
 };
 export type Snapshot = {
-  part_id:string; part_revision:string; brand_revision:string;
+  type_id?:string|null; part_id:string; part_revision:string; brand_revision:string;
   run_id:string; batch_id:string|null; origin:'api'|'codex_mcp'; status:string;
   dismissed:boolean; seen:boolean; stale:boolean; attributes:unknown;
   sources:Source[]; current:Current[]; prior_rejections:string[];
@@ -85,19 +85,28 @@ function assessGroup(run:Snapshot, p:Parameter|undefined, claims:Attribute[], re
     would_enter_storefront:outcome==='exact' || outcome==='legacy', claims, evidence, current:current??null};
 }
 
-export function assessSpecifications(run:Snapshot, parameters:Parameter[]) {
+export function assessSpecifications(run:Snapshot, parameters:Parameter[],terms?:Map<string,Parameter>) {
   const {part_id,part_revision,brand_revision,run_id,batch_id,origin}=run;
-  const context={rule:ruleVersion,part_id,part_revision,brand_revision,run_id,batch_id,origin};
+  const context={rule:ruleVersion,type_id:run.type_id??null,part_id,part_revision,brand_revision,run_id,batch_id,origin};
   if(run.status!=='completed') return {...context,status:run.status,items:[]};
   const parsed=attributes.safeParse(run.attributes);
   if(!parsed.success) return {...context,status:'invalid',items:[]};
   const groups=new Map<string,Attribute[]>();
-  for(const a of canonicalAttributes(parameters,parsed.data)) {
+  // Resolve old and new proposals at read time. Keep the source label and
+  // the stored result intact, including when a manager withdraws the rule.
+  function mapped(name:string) {
+    return terms?.size && !matchParameter(parameters,name)?terms.get(termKey(name)):undefined;
+  }
+  const input=parsed.data.map(a=>{
+    const target=mapped(a.parameter);
+    return target?{...a,original_parameter:a.parameter,original_unit:a.unit,parameter:target.name}:a;
+  });
+  for(const a of canonicalAttributes(parameters,input)) {
     const k=key(a.parameter);
     if(!groups.has(k)) groups.set(k,[]);
     groups.get(k)!.push(a);
   }
-  const rejected=new Set(run.prior_rejections.map(name=>key(matchParameter(parameters,name)?.name??name)));
+  const rejected=new Set(run.prior_rejections.map(name=>key(mapped(name)?.name??matchParameter(parameters,name)?.name??name)));
   const items=[...groups.values()].map(rows=>assessGroup(run,matchParameter(parameters,rows[0]!.parameter),rows,rejected,parsed.data));
   const status=run.stale?'stale':run.dismissed?'dismissed':run.seen?'seen':items.length?'open':'empty';
   return {...context,status,items};

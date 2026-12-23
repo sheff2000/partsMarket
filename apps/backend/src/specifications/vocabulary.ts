@@ -6,7 +6,7 @@ export type Parameter = {
   identification:boolean; recommended:boolean; related:boolean; examples:string[];
 };
 type Attribute = {parameter:string;value:string;unit:string;source_urls:string[]};
-const key=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase().replaceAll('ё','е');
+export const termKey=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase().replaceAll('ё','е');
 
 export async function vocabulary(db:pg.Pool|pg.PoolClient,id:string,hints?:{type?:string;categories:string[]}) {
   const {rows}=await db.query<Parameter>(`${relatedParts}, usage AS (
@@ -26,7 +26,7 @@ export async function vocabulary(db:pg.Pool|pg.PoolClient,id:string,hints?:{type
   LEFT JOIN specs.type_parameters tp ON tp.parameter_id=p.id AND tp.type_id=(
     SELECT type_id FROM selected)
   ORDER BY recommended DESC,e.same_type DESC NULLS LAST,p.identification DESC,p.common DESC,lower(p.name),p.id`,[id,hints?.type,hints?.categories??[]]);
-  for(const p of rows) p.examples=p.examples.filter((v,i,a)=>a.findIndex(x=>key(x)===key(v))===i);
+  for(const p of rows) p.examples=p.examples.filter((v,i,a)=>a.findIndex(x=>termKey(x)===termKey(v))===i);
   return rows;
 }
 
@@ -58,9 +58,9 @@ const directions:Record<string,Map<string,string>>={
 };
 
 export function matchParameter(parameters:Parameter[],name:string) {
-  const find=(label:string)=>parameters.filter(p=>key(p.name)===key(label));
+  const find=(label:string)=>parameters.filter(p=>termKey(p.name)===termKey(label));
   const exact=find(name);
-  const alias=aliases.get(key(name));
+  const alias=aliases.get(termKey(name));
   const matches=exact.length || !alias ? exact : find(alias);
   return matches.length===1?matches[0]:undefined;
 }
@@ -81,8 +81,8 @@ export function canonicalAttributes(parameters:Parameter[],attributes:Attribute[
         row.value=numeric.replace(/^(-?)0+(?=\d)/,'$1').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
     } else {
       const options=p.kind==='boolean'?['Да','Нет']:p.kind==='choice'?p.options:p.examples;
-      const match=options.filter(o=>key(o)===key(row.value));
-      const synonym=Object.hasOwn(directions,p.name)?directions[p.name]!.get(key(row.value)):undefined;
+      const match=options.filter(o=>termKey(o)===termKey(row.value));
+      const synonym=Object.hasOwn(directions,p.name)?directions[p.name]!.get(termKey(row.value)):undefined;
       if(match.length===1) row.value=match[0]!;
       else if(synonym && options.includes(synonym)) row.value=synonym;
     }
