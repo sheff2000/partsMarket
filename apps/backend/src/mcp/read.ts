@@ -5,7 +5,7 @@ import { assessPart } from '../specifications/report.js';
 import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { lockEvidence, readSources } from '../content/routes.js';
+import { lockEvidence, readGeneratedCopy, readSources } from '../content/routes.js';
 import { vocabulary } from '../specifications/vocabulary.js';
 import { dictionary,contextFor,recentVocabulary } from '../enrichment/drafts.js';
 import { Refusal, type Input } from './contract.js';
@@ -123,6 +123,7 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     ORDER BY block,language,started_at DESC,id DESC`,[part_id,identity.brand_id,identity.brand_name,identity.number])).rows;
   const texts=(await db.query(`SELECT language,name,aliases,short_description,description,revision,translated_from,
     reviewed_at IS NOT NULL AS reviewed FROM content.part_texts WHERE part_id=$1 ORDER BY language`,[part_id])).rows;
+  const generated=await readGeneratedCopy(db,part_id);
   const media=(await db.query(`SELECT id,source_id,revision,kind,caption,callout,decision,rights,stale
     FROM media.checked_items WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const visibility=(await db.query('SELECT source_id,revision,hidden FROM media.source_visibility WHERE part_id=$1 ORDER BY source_id',[part_id])).rows;
@@ -137,13 +138,13 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[part_id])).rows[0];
   const snapshot=digest([part_id,identity,taxonomy,values,sources.map(s=>[s.id,s.revision]),
-    runs,texts,media,visibility,fitment,relations]);
-  return {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,snapshot};
+    runs,texts,media,visibility,fitment,relations,generated]);
+  return {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,generated,snapshot};
 }
 
 export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
   const identity=await lockEvidence(fail,db,part_id);
-  const {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,snapshot}=await context(db,part_id,identity);
+  const {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,generated,snapshot}=await context(db,part_id,identity);
   const detail=(await db.query(`SELECT p.name,
     ARRAY(SELECT number FROM catalog.part_numbers WHERE part_id=p.id AND id<>p.primary_number_id ORDER BY number) AS variants,
     g.state,g.text_states,g.tax_review,g.spec_count,g.spec_review,g.spec_draft,g.spec_stale,
@@ -155,7 +156,7 @@ export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
   return {part_id,brand:identity.brand_name,number:identity.number,part_revision:identity.part_revision,
     brand_revision:identity.brand_revision,snapshot,writable,...detail,...taxonomy,
     values:values.slice(0,100), latest:runs.find(r=>r.block==='specifications') ?? null,
-    runs,texts,media:media.slice(0,50),fitment:fitment.slice(0,100),relations:relations.slice(0,50),
+    runs,texts,generated,media:media.slice(0,50),fitment:fitment.slice(0,100),relations:relations.slice(0,50),
     hidden_media_sources:visibility.filter(v=>v.hidden).map(v=>v.source_id),
     sources:current.slice(0,30).map(({id,url,source_name,decision,revision,findings})=>
       ({id,url,source_name,decision,revision,findings:findings.slice(0,500)})),

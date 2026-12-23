@@ -2,7 +2,7 @@ import { rematch, planRematch, saveRematched } from './rematch.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
-import type { Audit, Fail, Route } from '../catalog/routes.js';
+import type { Fail, Route } from '../catalog/routes.js';
 import { ruleVersion } from './assessment.js';
 import { specConflicts } from './conflicts.js';
 import { assessParts } from './report.js';
@@ -249,7 +249,33 @@ async function saveItems(c:pg.PoolClient,d:Selection,plan:Plan,actor:string,acti
     FROM input`,[data,action,d.kind]);
 }
 
-export function registerActions(route:Route,fail:Fail,audit:Audit) {
+// The HTTP editor and authorized local maintenance use identical decisions,
+// revision checks, journal entries and idempotency keys.
+export async function applySpecificationAction(c:pg.PoolClient,raw:unknown,actorId:string,fail:Fail,sessionId:string|null=null) {
+  const input=command.parse(raw);
+  const {selection:d,command_id,token,reason}=input;
+  await c.query('SELECT pg_advisory_xact_lock(742041,hashtext($1))',[command_id]);
+  const prior=(await c.query(`SELECT result,actor_id=$2 AND request=$3::jsonb AS same
+    FROM specs.actions WHERE id=$1`,[command_id,actorId,input])).rows[0];
+  if(prior) {
+    if(!prior.same) fail(409,'Этот ключ уже использован для другой операции.');
+    return prior.result;
+  }
+  const plan=await planAction(c,d,fail);
+  if(plan.token!==token) fail(409,'Данные изменились. Сверьте новый расчёт перед подтверждением.');
+  if(!plan.summary.changed) fail(409,'Нет подходящих значений для изменения.');
+  const result={command_id,kind:d.kind,summary:plan.summary,
+    skipped:plan.items.filter(i=>i.skip).map(({part_id,parameter_id,skip})=>({part_id,parameter_id,skip}))};
+  await c.query(`INSERT INTO specs.actions(id,actor_id,kind,request,result,reason,rule)
+    VALUES ($1,$2,$3,$4,$5,$6,$7)`,[command_id,actorId,d.kind,input,result,reason,plan.rule]);
+  await saveItems(c,d,plan,actorId,command_id,fail);
+  await c.query(`INSERT INTO staff.audit_events(occurred_at,actor_user_id,actor_session_id,event_code,
+    outcome,resource_type,resource_id,details) VALUES(clock_timestamp(),$1,$2,$3,'success','specs.actions',$4,$5)`,
+    [actorId,sessionId,'specs.action.'+d.kind,command_id,{reason,rule:plan.rule,summary:JSON.stringify(plan.summary)}]);
+  return result;
+}
+
+export function registerActions(route:Route,fail:Fail) {
   route('get','/api/specifications/actions/stages','catalog.read',async(c,req)=>{
     const {page}=z.strictObject({page:z.coerce.number().int().min(1).max(1000000).default(1)}).parse(req.query);
     if(!(await c.query("SELECT to_regclass('specs.actions') IS NOT NULL AS ready")).rows[0].ready)
@@ -280,26 +306,7 @@ export function registerActions(route:Route,fail:Fail,audit:Audit) {
         const {rule,token,summary,items}=plan;
         return {rule,token,summary,items,extra:plan.kind==='stage'?plan.extra:undefined};
       }
-      const input=command.parse(req.body);
-      const {selection:d,command_id,token,reason}=input;
-      await c.query('SELECT pg_advisory_xact_lock(742041,hashtext($1))',[command_id]);
-      const prior=(await c.query(`SELECT result,actor_id=$2 AND request=$3::jsonb AS same
-        FROM specs.actions WHERE id=$1`,[command_id,actor.id,input])).rows[0];
-      if(prior) {
-        if(!prior.same) fail(409,'Этот ключ уже использован для другой операции.');
-        return prior.result;
-      }
-      const plan=await planAction(c,d,fail);
-      if(plan.token!==token) fail(409,'Данные изменились. Сверьте новый расчёт перед подтверждением.');
-      if(!plan.summary.changed) fail(409,'Нет подходящих значений для изменения.');
-      const result={command_id,kind:d.kind,summary:plan.summary,
-        skipped:plan.items.filter(i=>i.skip).map(({part_id,parameter_id,skip})=>({part_id,parameter_id,skip}))};
-      await c.query(`INSERT INTO specs.actions(id,actor_id,kind,request,result,reason,rule)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)`,[command_id,actor.id,d.kind,input,result,reason,plan.rule]);
-      await saveItems(c,d,plan,actor.id,command_id,fail);
-      await audit(c,actor,'specs.action.'+d.kind,'specs.actions',command_id,'success',
-        {reason,rule:plan.rule,summary:JSON.stringify(plan.summary)});
-      return result;
+      return applySpecificationAction(c,req.body,actor.id,fail,actor.sessionId);
     });
   }
 }

@@ -38,10 +38,10 @@ async function researchOrder({title,detail,batchSize,translation=false,localizat
   const current = config.models.find(m => m.id === config.model);
   const cost = el('strong',{},'Один платный запрос');
   const blocks = batchSize ? checks('blocks',[
-    {id:'text',label:'Описание'},{id:'classification',label:'Тип и рубрики'},
+    {id:'text',label:'Описание (отдельный поиск)'},{id:'classification',label:'Тип и рубрики'},
     {id:'specifications',label:'Характеристики'},{id:'media',label:'Фото и схемы'},{id:'fitment',label:'Автомобили'},
     {id:'relations',label:'Замены и связи'},
-  ],['text','classification','specifications','media','fitment','relations']) : null;
+  ],['classification','specifications','media','fitment','relations']) : null;
   function updateOrder() {
     const count=blocks?.querySelectorAll('input:checked').length;
     if (blocks) cost.textContent=count ? 'Платных запусков — до '+batchSize*count : 'Выберите хотя бы один блок';
@@ -66,6 +66,7 @@ async function researchOrder({title,detail,batchSize,translation=false,localizat
     el('div',{class:'pm-cost'},cost,
       el('span',{},'Осталось сегодня — ',remaining,' из ',config.daily_limit)),
     batchSize ? el('p',{class:'help'},'Заполненные позиции и повторы пропускаются. Если лимита не хватит, группа не запустится.') : null,
+    batchSize ? el('p',{class:'help'},'Описание по подтверждённому типу формируется локально. Отдельный поиск текста можно выбрать при необходимости.') : null,
     localization?el('p',{class:'help'},'Провайдер получит только выбранные системой строки и названия полей. Без веб-поиска. Результат нужно утвердить.'):null,
     translation ? el('p',{class:'help'},'Провайдер получит сохранённый русский текст. Перевод выполняется без веб-поиска.') : null,
     problem);

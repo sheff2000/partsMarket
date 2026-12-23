@@ -12,7 +12,9 @@ async function partContentBlock(part, actions, requestedLanguage) {
   const host = el('div', { class: 'part-content' });
   const status = el('p', { role:'status',class:'pm-feedback' });
   const byLanguage = key => data.texts.find(t => t.language === key);
-  actions.identityText=byLanguage;
+  actions.identityText=key=>data.generated?.active && data.generated[key]?
+    {...data.generated[key],generated:true,sources:[{id:data.generated.source_id,revision:data.generated.source_revision}]}:
+    byLanguage(key);
   const pending = data.texts.filter(t => partLanguages[t.language] && t.status !== 'reviewed')
     .sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
   let lang = Object.hasOwn(partLanguages,requestedLanguage) ? requestedLanguage
@@ -21,6 +23,33 @@ async function partContentBlock(part, actions, requestedLanguage) {
   function mark(event) { event.currentTarget.dataset.dirty = 'true'; }
   const dirty = () => !!host.querySelector('[data-dirty]');
   function clearToSwitch() { return !dirty() || confirm('Отменить несохранённые изменения в редакторе?'); }
+  function checkDescriptions() {
+    if(dirty() || host.querySelector('.pm-source-form')) {
+      notice('Сначала сохраните или закройте открытую правку.','error');
+      return;
+    }
+    descriptionDecision(host,[part],async message=>{
+      data=await api(endpoint);
+      status.textContent=message;
+      render();
+    });
+  }
+  function generatedDescription(row) {
+    const generated=data.generated;
+    const copy=generated?.[lang];
+    if(!copy) return null;
+    return el('details',{class:'pm-generated-copy',open:generated.active},
+      el('summary',{},generated.active?'Описание на витрине · автоматически':'Автоматический вариант · сейчас скрыт'),
+      descriptionText(copy,lang),
+      manage && generated.active?el('div',{class:'actions'},
+        button('В ручной редактор',()=>{
+          if(!clearToSwitch()) return;
+          const source=data.sources.find(s=>s.id===generated.source_id);
+          render({...copy,aliases:row?.aliases||[],urls:source?[source.url]:[]});
+          status.textContent='Автоматический вариант перенесён в редактор. Сохраните или отмените правки.';
+          host.querySelector('[name=name]')?.focus();
+        })):null);
+  }
   function sourceForm(s = {}) {
     const form = el('form', { class:'pm-source-form', onInput:mark,onSubmit:e => {
       e.preventDefault();
@@ -43,6 +72,10 @@ async function partContentBlock(part, actions, requestedLanguage) {
     return form;
   }
   actions.reportContent=()=>{
+    if(data.generated?.active) {
+      actions.report('content',{value:'Готово RU / UA · авто',filled:true,review:null});
+      return;
+    }
     const texts=data.texts.filter(t=>partLanguages[t.language]);
     const ready=texts.filter(t=>t.status==='reviewed');
     const drafts=texts.filter(t=>t.status==='draft');
@@ -72,7 +105,11 @@ async function partContentBlock(part, actions, requestedLanguage) {
       const linked = row?.sources.some(r => r.id === s.id && r.revision === s.revision);
       const check = el('input',{ type:'checkbox', disabled:blocked || !manage,
         checked:!blocked && (suggestion ? suggestion.urls.includes(s.url) : !!linked),
-        'aria-label':'Использовать ' + s.source_name,onChange:()=>{ form.dataset.dirty='true'; } });
+        'aria-label':'Использовать ' + s.source_name,onChange:()=>{
+          form.dataset.dirty='true';
+          const manual=form.querySelector('.pm-manual-copy');
+          if(manual) manual.open=true;
+        } });
       choices.set(s.id,check);
       const entry = el('article',{},el('div',{ class:'pm-source-head' },check,sourceLink(s)),
         el('div',{ class:'help' },new URL(s.url).hostname,' · ',s.stale ? 'Нужна сверка номера' :
@@ -98,7 +135,8 @@ async function partContentBlock(part, actions, requestedLanguage) {
     }));
     const tabs = el('div',{class:'pm-views'},Object.entries(partLanguages).map(([key,label]) => {
       const text = byLanguage(key);
-      const state = !text ? 'Нет текста' : text.stale ? 'Сверить' : text.reviewed_by ? 'Готово' : 'Черновик';
+      const state = data.generated?.active?'Готово (авто)':
+        !text ? 'Нет текста' : text.stale ? 'Сверить' : text.reviewed_by ? 'Готово' : 'Черновик';
       return button(label+' · '+state,()=>{ if (lang!==key && clearToSwitch()) {lang=key; status.textContent=''; render();} },
         {class:key===lang?'chosen':''});
     }));
@@ -112,7 +150,10 @@ async function partContentBlock(part, actions, requestedLanguage) {
       if (finish && !refs.length) return notice('Отметьте хотя бы один проверенный источник рядом с текстом.','error');
       if (host.querySelector('.pm-source-form[data-dirty]')) return notice('Сохраните открытую ссылку перед сохранением текста.','error');
       const target = byLanguage('uk');
-      const approval = finish ? 'Подтвердить текст и отмеченные источники ('+refs.length+')?' : '';
+      const manualWarning=data.generated?.active?
+        'После сохранения автоматические описания RU и UA будут сняты с витрины. Для показа ручного текста его нужно утвердить.':'';
+      const approval=finish?['Подтвердить текст и отмеченные источники ('+refs.length+')?',manualWarning].filter(Boolean).join(' '):'';
+      if(!finish && manualWarning && !confirm(manualWarning)) return;
       if (!translate && approval && !confirm(approval)) return;
       catalogSubmit(form, async () => {
         const values = formValues(form);
@@ -142,7 +183,14 @@ async function partContentBlock(part, actions, requestedLanguage) {
     const field = (label,key,max,rows) => inputField(label,key,value[key] || '',{ id:'copy-'+key,maxLength:max,readOnly:!manage,
       ...(rows ? {tag:'textarea',rows} : {}) });
     if (suggestion) form.dataset.dirty='true';
-    form.append(tabs, row?.stale ? el('p',{ class:'notice' },'Данные изменились. Проверьте текст и выбранные источники.') : '',
+    form.append(tabs);
+    const generated=generatedDescription(row);
+    if(generated) form.append(generated);
+    const manual=generated?el('details',{class:'pm-manual-copy',open:!!suggestion||!data.generated.active},
+      el('summary',{},'Ручной редактор',row?row.stale?' · Сверить':row.reviewed_by?' · Утверждено':' · Черновик':' · Нет текста')):form;
+    if(generated) form.append(manual);
+    manual.append(
+      row?.stale ? el('p',{ class:'notice' },'Данные изменились. Проверьте текст и выбранные источники.') : '',
       field('Название','name',500),field('Краткое описание','short_description',1000,3),field('Подробное описание','description',6000,8),
       el('details',{},el('summary',{},'Синонимы · ',value.aliases?.length||0),
         inputField('По одному на строку','aliases',value.aliases?.join('\n'),{tag:'textarea',readOnly:!manage})),
@@ -150,7 +198,9 @@ async function partContentBlock(part, actions, requestedLanguage) {
         row.reviewer ? ' · Проверил '+row.reviewer : '') : '');
     if (manage) {
       const submit = (name,key,primary=false) => el('button',{ class:'catalog-write'+(primary?' primary':''),type:'submit',value:key },name);
-      form.append(el('div',{class:'pm-save'},el('p',{class:'help'},lang==='ru'
+      manual.append(el('div',{class:'pm-save'},data.generated?.active?
+        el('p',{class:'help'},'Ручное сохранение отменяет показ автоматических описаний RU и UA.'):null,
+        el('p',{class:'help'},lang==='ru'
         ? 'Проверьте текст и источники. После утверждения русский текст готов, перевод откроется для проверки.'
         : 'Проверьте перевод и отметьте источники. Утверждение завершает работу над украинским текстом.'),
         el('div',{ class:'actions' },submit('Сохранить черновик','draft'),
@@ -183,5 +233,5 @@ async function partContentBlock(part, actions, requestedLanguage) {
     render();
   };
   render();
-  return section('Тексты и проверка',host);
+  return section('Тексты и проверка',host,manage?button('Проверить описания',checkDescriptions):null);
 }

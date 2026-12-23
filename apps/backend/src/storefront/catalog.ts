@@ -61,10 +61,8 @@ export async function image(c:pg.PoolClient,id:string,item:string,thumb:boolean)
 // The list never loads full previews, supplier records, editorial notes or image bytes.
 const selection=`WITH RECURSIVE names AS MATERIALIZED (
     SELECT t.part_id,max(t.name) FILTER (WHERE t.language='uk') uk,max(t.name) FILTER (WHERE t.language='ru') ru
-    FROM content.part_texts t
-    JOIN LATERAL (SELECT text_states FROM enrichment.progress WHERE part_id=t.part_id LIMIT 1) s ON true
-    WHERE ($3::uuid[] IS NULL OR t.part_id=ANY($3)) AND t.reviewed_by IS NOT NULL AND s.text_states->>t.language='ready'
-      AND EXISTS(SELECT FROM content.text_sources x WHERE x.part_id=t.part_id AND x.language=t.language)
+    FROM content.published_copies t
+    WHERE ($3::uuid[] IS NULL OR t.part_id=ANY($3))
     GROUP BY t.part_id
   ), numbers AS (
     SELECT part_id,max(CASE WHEN strict_key=catalog.strict_key($1) THEN 2 ELSE 1 END) score

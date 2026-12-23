@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { previewPriceUah } from '../suppliers/preview-price.js';
 import { lockEvidence, readContent } from '../content/routes.js';
+import { copySafe, copyFormatError } from '../content/copy-quality.js';
 
 const uuid=z.uuid().transform(id=>id.toLowerCase());
 const revision=z.string().regex(/^[1-9]\d{0,18}$/);
@@ -29,25 +30,28 @@ function shorten(s:string,limit:number) {
 }
 
 async function editions(c:pg.PoolClient,id:string,key:Identity) {
-  const {texts}=await readContent(c,id,key);
+  const {texts,generated:derived}=await readContent(c,id,key);
+  const published=(await c.query('SELECT * FROM content.published_copies WHERE part_id=$1',[id])).rows;
   const rows=(await c.query('SELECT language,title,description,text_revision,revision FROM content.part_seo WHERE part_id=$1',[id])).rows;
   const slug=Array.from((key.brand_name+' '+key.number).normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu,'-')).slice(0,100).join('').replace(/^-|-$/g,'');
   return ['ru','uk'].map(language=>{
     const row=texts.find(r=>r.language===language);
-    const copy=row?.status==='reviewed' && row.sources.length ? {
-      name:row.name,summary:row.short_description,description:row.description,
+    const edition=published.find(r=>r.language===language);
+    const copy=edition ? {
+      name:edition.name,summary:edition.short_description,description:edition.description,
     }:null;
     const saved=rows.find(r=>r.language===language);
     const manual=!!(saved?.title || saved?.description);
-    const stale=manual && (!copy || saved.text_revision!==row.revision);
+    const stale=manual && (!copy || edition?.generated || saved.text_revision!==edition?.revision ||
+      !copySafe({name:saved.title,aliases:[],short_description:saved.description,description:''}));
     const name=' '+clean(copy?.name??'').toLowerCase()+' ';
     const suffix=[key.brand_name,key.number].filter(s=>!name.includes(' '+clean(s).toLowerCase()+' ')).join(' ');
     const generated=copy?{
       title:clean([copy.name,suffix].filter(Boolean).join(' — ')),description:shorten(copy.summary,160),
     }:null;
-    return {language,copy,status:copy?'reviewed':row?.status==='stale'?'stale':row?'draft':'missing',
-      text_revision:row?.revision,sources:copy?row.sources.length:0,
+    return {language,copy,generated:!!edition?.generated,status:copy?'reviewed':row?.status==='stale'?'stale':row?'draft':derived?.stored_active?'stale':'missing',
+      text_revision:edition?.revision??row?.revision,sources:edition?.source_count??0,
       seo:{generated,stale,revision:saved?.revision??'0',title:saved?.title??'',description:saved?.description??'',
         path:'/'+language+'/parts/'+(slug?slug+'-':'')+id}};
   });
@@ -107,9 +111,7 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id
     LEFT JOIN LATERAL (
       SELECT max(x.name) FILTER (WHERE x.language='ru') AS ru,max(x.name) FILTER (WHERE x.language='uk') AS uk
-      FROM content.part_texts x JOIN enrichment.progress s ON s.part_id=x.part_id
-      WHERE x.part_id=e.other AND s.text_states->>x.language='ready'
-        AND EXISTS (SELECT FROM content.text_sources l WHERE l.part_id=x.part_id AND l.language=x.language)
+      FROM content.published_copies x WHERE x.part_id=e.other
     ) labels ON true ORDER BY e.kind,b.name,n.number,e.conditions,e.quantity,e.incoming`,[id])).rows;
 
   const stats=(rows:pg.QueryResultRow[])=>({
@@ -207,8 +209,9 @@ export function registerPreview(route:Route,fail:Fail,audit:Audit) {
     const id=uuid.parse(req.params.id),language=z.enum(['ru','uk']).parse(req.params.language),d=edit.parse(req.body);
     const key=await lockEvidence(fail,c,id,d);
     const version=(await editions(c,id,key)).find(l=>l.language===language)!;
-    if(!version.copy || version.text_revision!==d.text_revision || version.seo.revision!==d.revision)
+    if(!version.copy || version.generated || version.text_revision!==d.text_revision || version.seo.revision!==d.revision)
       fail(409,'Текст, источник или SEO изменились. Откройте предпросмотр заново и сверьте данные.');
+    if(!copySafe({name:d.title,aliases:[],short_description:d.description,description:''})) fail(400,copyFormatError);
     const saved=(await c.query(`INSERT INTO content.part_seo AS s(part_id,language,title,description,text_revision,updated_by)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(part_id,language) DO UPDATE SET title=excluded.title,
       description=excluded.description,text_revision=excluded.text_revision,updated_by=excluded.updated_by,

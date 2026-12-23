@@ -75,6 +75,13 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     REVOKE ALL ON ALL TABLES IN SCHEMA evidence, content FROM partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON evidence.part_sources, content.part_texts, content.part_seo, content.card_translations TO partsmarket_app;
     GRANT SELECT, INSERT, DELETE ON content.text_sources TO partsmarket_app;
+    DO $$ BEGIN
+      IF to_regclass('content.generated_copies') IS NOT NULL THEN
+        GRANT SELECT ON content.active_generated_copies,content.manual_text_states,content.effective_text_states,content.published_copies TO partsmarket_app;
+        GRANT SELECT,INSERT,UPDATE ON content.generated_copies,content.generation_jobs TO partsmarket_app;
+        GRANT SELECT,INSERT ON content.copy_actions,content.copy_changes TO partsmarket_app;
+      END IF;
+    END $$;
     GRANT USAGE ON SCHEMA relations TO partsmarket_app;
     GRANT SELECT,INSERT,UPDATE ON relations.claims TO partsmarket_app;
     GRANT SELECT ON relations.checked_claims,relations.replacements TO partsmarket_app;

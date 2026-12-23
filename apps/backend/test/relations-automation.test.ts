@@ -123,8 +123,8 @@ it('publishes supported relations, attaches exact references, prevents cycles an
     const target=await makePart(externalNumber);
     await drain();
     assert.deepEqual(await state(external.claim),{decision:'confirmed',target_id:target.id,revision:'3'});
-    assert.equal((await storefront(owner.id,'uk')).relations[0].part_id,target.id);
-    assert.equal((await storefront(target.id,'ru')).relations[0].part_id,owner.id);
+    assert.equal((await storefront(owner.id,'uk')).relations[0]?.part_id,target.id);
+    assert.equal((await storefront(target.id,'ru')).relations[0]?.part_id,owner.id);
     const attached=(await history(owner.id))[0];
     assert.equal(attached.method,'attach');
     assert.equal(attached.result.linked,1);

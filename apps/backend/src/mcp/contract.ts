@@ -27,7 +27,7 @@ const block=z.enum(['specifications','text','classification','media','fitment','
 const blank=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0')).default('');
 const copy=z.strictObject({
   language:z.enum(['ru','uk']), name:field(500), aliases:z.array(field(200)).max(50),
-  short_description:field(1000), description:field(6000),
+  short_description:field(1000), description:z.string().trim().max(6000).refine(s=>!s.includes('\0')),
 });
 const classification=z.strictObject({
   part_type:field(200), category_paths:z.array(z.array(field(200)).min(1).max(12)).min(1).max(8),

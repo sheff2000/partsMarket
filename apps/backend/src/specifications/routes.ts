@@ -81,7 +81,7 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     await c.query('SET LOCAL jit=off');
     return rework(c,reworkQuery.parse(req.body));
   });
-  registerActions(route,fail,audit);
+  registerActions(route,fail);
   registerTerms(route,fail,audit);
   const path='/api/specifications/parts/:id';
   route('get',path,'catalog.read',async (c,req)=>{

@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
+import { applyGeneratedCopies, planGeneratedCopies, undoGeneratedCopies, generatedHistory } from './generated.js';
+import { copySafe, copyFormatError } from './copy-quality.js';
 
 const uuid = z.uuid().transform(v => v.toLowerCase());
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
@@ -57,24 +59,46 @@ export async function readSources(c: pg.PoolClient, id: string, identity: Identi
 
 export async function readContent(c: pg.PoolClient, id: string, identity: Identity) {
   const sources = await readSources(c,id,identity);
-  const texts = (await c.query(`SELECT t.*, author.display_name AS author, reviewer.display_name AS reviewer,
+  const texts = (await c.query(`SELECT t.*, state.stale,state.unsafe,author.display_name AS author, reviewer.display_name AS reviewer,
     COALESCE((SELECT json_agg(json_build_object('id',r.source_id,'revision',r.source_revision::text) ORDER BY r.source_id)
       FROM content.text_sources r WHERE r.part_id=t.part_id AND r.language=t.language),'[]') AS sources
-    FROM content.part_texts t JOIN staff.users author ON author.id=t.updated_by
+    FROM content.part_texts t JOIN content.manual_text_states state USING(part_id,language)
+    JOIN staff.users author ON author.id=t.updated_by
     LEFT JOIN staff.users reviewer ON reviewer.id=t.reviewed_by WHERE t.part_id=$1 ORDER BY t.language`, [id])).rows;
-  const byId = new Map(sources.map(s => [s.id, s]));
   for (const row of texts) {
-    row.stale = (row.language === 'uk' && row.translated_from && row.translated_from !== texts.find(t => t.language === 'ru')?.revision) || row.sources.some((ref: Reference) => {
-      const s = byId.get(ref.id);
-      return !s || s.stale || s.revision !== ref.revision || s.decision === 'rejected' || (row.reviewed_by && s.decision !== 'accepted');
-    });
     row.status = row.stale ? 'stale' : row.reviewed_by ? 'reviewed' : 'draft';
   }
-  return { sources, texts };
+  return { sources, texts, generated:await readGeneratedCopy(c,id) };
+}
+
+export async function readGeneratedCopy(c:pg.PoolClient,id:string) {
+  return (await c.query(`SELECT g.revision,g.type_name,g.ru,g.uk,g.source_id,g.source_revision,g.updated_at,
+    active.part_id IS NOT NULL AS active,g.active AS stored_active
+    FROM content.generated_copies g LEFT JOIN content.active_generated_copies active USING(part_id)
+    WHERE g.part_id=$1`,[id])).rows[0]??null;
 }
 
 export function registerContent(route: Route, fail: Fail, audit: Audit) {
   const base = '/api/content/parts/:id';
+  const operations='/api/content/actions';
+  const selection=z.array(uuid).min(1).max(100).refine(ids=>new Set(ids).size===ids.length);
+  const command=z.strictObject({command_id:uuid,reason:z.string().trim().min(1).max(500)});
+  route('post',operations+'/preview','catalog.read',async(c,req)=>{
+    const {parts}=z.strictObject({parts:selection}).parse(req.body);
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    return planGeneratedCopies(c,parts);
+  });
+  route('get',operations,'catalog.read',async(c,req)=>
+    generatedHistory(c,z.strictObject({part_id:uuid}).parse(req.query).part_id));
+  route('post',operations+'/apply','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const input=command.extend({parts:selection,token:z.string().regex(/^[0-9a-f]{64}$/)}).parse(req.body);
+    return applyGeneratedCopies(c,input,actor.id,fail);
+  });
+  route('post',operations+'/rollback','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    return undoGeneratedCopies(c,command.extend({action_id:uuid}).parse(req.body),actor.id,fail);
+  });
   function check(actual: string, expected: string) {
     if (actual !== expected) fail(409, 'Запись изменилась. Сверьте данные перед повторным сохранением.');
   }
@@ -139,6 +163,7 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
     if (new Set(d.aliases.map(alias => alias.toLowerCase())).size !== d.aliases.length) fail(400, 'Синонимы повторяются.');
     if (d.finish && (!d.name || !d.short_description || !d.sources.length))
       fail(400, 'Для готового текста нужны название, краткое описание и хотя бы один проверенный источник.');
+    if (d.finish && !copySafe(d)) fail(400,copyFormatError);
     for (const ref of d.sources) {
       const source = state.sources.find(row => row.id === ref.id);
       if (!source) fail(400, 'Источник не принадлежит этой детали.');
@@ -176,6 +201,7 @@ export function registerContent(route: Route, fail: Fail, audit: Audit) {
     const row = state.texts.find(t => t.language === lang);
     if (!row) fail(404, 'Текст не найден.');
     check(row.revision, d.revision);
+    if (!copySafe(row)) fail(400,copyFormatError);
     if (row.stale) fail(409, 'Источники изменились. Сверьте и сохраните текст заново.');
     if (!row.name || !row.short_description || !row.sources.length ||
         row.sources.some((ref: Reference) => state.sources.find(s => s.id===ref.id)?.decision !== 'accepted')) fail(400, 'Нужны название, краткое описание и проверенный источник.');

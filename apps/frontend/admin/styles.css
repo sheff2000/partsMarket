@@ -961,3 +961,26 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .scheme-review-tools select{min-height:44px}
   .scheme-review-evidence>summary{min-height:32px}
 }
+
+/* Проверка и предварительный просмотр описаний */
+.copy-report-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 16px;padding:10px 0;border-top:1px solid #dce2e7;overflow-wrap:anywhere}
+.copy-report-row a{font-weight:600}
+.copy-report-row small{display:block}
+.copy-result{font-size:14px;color:#225b57}
+.copy-report-text{grid-column:1/-1}
+.copy-report-text>summary{font-size:14px}
+.copy-versions{margin-top:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.copy-language{min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.55}
+.copy-language p{margin:6px 0;white-space:pre-line}
+.copy-language .copy-summary{font-weight:500}
+.pm-generated-copy{border-block:1px solid #dce2e7;padding:10px 0}
+.pm-generated-copy>summary{color:#225b57;cursor:pointer;font-weight:600}
+.pm-generated-copy .copy-language{margin:12px 0}
+.pm-generated-copy .actions{margin-top:12px}
+.pm-manual-copy>summary{margin-bottom:12px;color:#254456;cursor:pointer;font-size:15px;font-weight:600}
+@media(max-width:700px){
+  .copy-report-row,.copy-versions{grid-template-columns:minmax(0,1fr);gap:5px}
+  .copy-versions>div+div{border-top:1px solid #dce2e7;padding-top:8px}
+  .copy-decision .actions button.danger{flex-basis:100%}
+  .copy-decision .spec-report button,.pm-generated-copy .actions button{min-height:44px}
+}

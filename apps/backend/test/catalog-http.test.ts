@@ -56,7 +56,9 @@ const mockResearch = {
       if(Array.isArray(claudeRequests.at(-1)?.messages[0].content))
         return Response.json({stop_reason:'end_turn',usage:{input_tokens:100,output_tokens:50},content:[{type:'text',text:JSON.stringify({
           found:true,label:'1A',certainty:'high',reason:'Метка без нуля',left:100,top:200,right:500,bottom:600})}]});
-      const source={source_name:'Каталог',original_name:'Filter',findings:'Фильтр',url:'https://example.org/filter'};
+      const {brand,part_number}=JSON.parse(claudeRequests.at(-1)!.messages[0].content);
+      const source={source_name:'Каталог',original_name:'Filter',findings:'Фильтр',url:'https://example.org/filter',
+        brand,number:part_number,origin:'catalog'};
       const result={name:'Фильтр',aliases:[],short_description:'Описание',description:'',uncertainty:'',
         sources:[source,{...source,url:'https://invented.example/'}]};
       return Response.json({stop_reason:'end_turn',usage:{input_tokens:100,output_tokens:50},content:[
@@ -159,6 +161,10 @@ const mockResearch = {
       const {brand,part_number}=JSON.parse(body.input);
       for(const source of result.sources!) Object.assign(source,{brand,number:part_number,origin:'catalog'});
       Object.assign(result,{basis:'Для точного номера указан фильтр',source_url:pages[0],certainty:'confirmed'});
+    }
+    if(body.text.format.name==='part_text' && body.text.format.schema.properties.sources.items.required.includes('brand')) {
+      const {brand,part_number}=JSON.parse(body.input);
+      for(const source of result.sources!) Object.assign(source,{brand,number:part_number,origin:'catalog'});
     }
     return Response.json({ status: 'completed', usage: { input_tokens: 120, output_tokens: 60 }, output: [
       { type: 'web_search_call', status: 'completed', action: { sources: (specs || body.text.format.name==='part_fitment'?pages:pages.slice(0,1)).map(url=>({url})) } },
@@ -711,7 +717,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await unrelated.request(endpoint, 'POST', observation(p)), 403);
     status(await reader.request(endpoint, 'POST', observation(p)), 403);
     status(await owner.request(endpoint, 'POST', observation(p), { csrf: false }), 403);
-    assert.deepEqual(ok(await reader.request(path)), { sources: [], texts: [] });
+    assert.deepEqual(ok(await reader.request(path)), { sources: [], texts: [], generated:null });
     for (const url of ['javascript:alert(1)', 'file:///tmp/x', 'https://foo:bar@example.org/', 'ftp://example.org', 'bad']) {
       status(await owner.request(endpoint, 'POST', observation(p, url)), 400);
     }

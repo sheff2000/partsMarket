@@ -1,4 +1,5 @@
 import { translationOrder } from '../preview/routes.js';
+import { copySafe, copyFormatError } from '../content/copy-quality.js';
 import { latestFailures } from './failures.js';
 import {diagram} from './location.js';
 import type pg from 'pg';
@@ -168,15 +169,17 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           fail(409,'Нужна актуальная сохранённая схема с номером позиции. Сверьте её и повторите запрос.');
         if(target==='localization') await translationOrder(c,part.id,single!.phrase_token!,fail);
         if (target === 'translation') {
-          const revisions = (await c.query(`SELECT language,revision FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
+          const revisions = (await c.query(`SELECT language,revision,name,aliases,short_description,description FROM content.part_texts WHERE part_id=$1`,[part.id])).rows;
           const ru = revisions.find(t => t.language === 'ru'), uk = revisions.find(t => t.language === 'uk');
           if (!ru || ru.revision !== single?.input_revision || (uk?.revision ?? '0') !== single?.target_revision)
             fail(409,'Тексты изменились. Сверьте версии перед переводом.');
+          if (!copySafe(ru)) fail(400,copyFormatError);
         }
         if (bulk && (await c.query(`SELECT FROM enrichment.runs WHERE part_id=$1 AND block=$2 AND status='completed'
             AND dismissed_at IS NULL AND brand_id=$3 AND catalog.strict_key(number)=catalog.strict_key($4)
             AND catalog.strict_key(brand)=catalog.strict_key($5)
           UNION ALL SELECT FROM content.part_texts WHERE part_id=$1 AND language='ru' AND $2='text'
+          UNION ALL SELECT FROM content.active_generated_copies WHERE part_id=$1 AND $2='text'
           UNION ALL SELECT FROM taxonomy.part_type_assignments WHERE part_id=$1 AND type_id IS NOT NULL AND $2='classification'
           UNION ALL SELECT FROM specs.checked_values WHERE part_id=$1 AND state<>'unknown' AND NOT stale AND $2='specifications'
           UNION ALL SELECT FROM relations.checked_claims WHERE part_id=$1 AND decision<>'rejected' AND NOT stale AND $2='relations'
@@ -186,7 +189,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
         const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN $14::int WHEN $5='classification' THEN 11 WHEN $5='relations' THEN $15::int WHEN $5 IN ('locate','specifications') THEN 4 WHEN $5='media' THEN 13 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN $14::int WHEN $5='classification' THEN 11 WHEN $5='relations' THEN $15::int WHEN $5 IN ('locate','specifications') THEN 4 WHEN $5='media' THEN 13 WHEN $5 IN ('text','translation') THEN 14 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
           [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token,fitmentVersion,relationVersion])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');

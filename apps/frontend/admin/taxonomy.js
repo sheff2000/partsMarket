@@ -267,6 +267,7 @@ async function taxonomyPartBlock(part, actions) {
         delete host.dataset.dirty;
         actions.reportTaxonomy();
         actions.refreshSpecifications?.();
+        if(actions.reloadContent) actions.reloadContent().catch(catalogError);
         if (location.hash === hash) message.textContent = 'Классификация сохранена.';
       } finally { host.inert = false; }
     }) }, 'Сохранить классификацию');
@@ -503,6 +504,7 @@ async function taxonomyPartBlock(part, actions) {
             data=await api('/api/taxonomy');
             render();
             actions.refreshSpecifications?.();
+            if(actions.reloadContent) actions.reloadContent().catch(catalogError);
             host.querySelector('[role=status]').textContent='Классификация сохранена.';
           } finally {host.inert=false;}
         });

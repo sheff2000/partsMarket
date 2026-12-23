@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence } from '../content/routes.js';
+import { copySafe, copyTranslationSafe, copyFormatError, translationFormatError } from '../content/copy-quality.js';
 import { canonical } from '../enrichment/search.js';
 import { researchClaim, saveLeads } from '../fitment/claims.js';
 import { normalizeRelationGuidance, saveRelations } from '../relations/claims.js';
@@ -81,8 +82,11 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     apply=r=>draftValues(db,r,attributes.filter(a=>!conditional.has(a.parameter)));
   } else if(input.text) {
     const {language,...copy}=input.text;
-    const from=language==='uk' ? current.texts.find(t=>t.language==='ru')?.revision : null;
-    if(language==='uk' && !from) throw new Refusal('Сначала сохраните русский текст.');
+    if(!copySafe(copy)) throw new Refusal(copyFormatError);
+    const original=language==='uk'?current.texts.find(t=>t.language==='ru'):undefined;
+    const from=original?.revision??null;
+    if(language==='uk' && !original) throw new Refusal('Сначала сохраните русский текст.');
+    if(original && (!copySafe(original)||!copyTranslationSafe(original,copy))) throw new Refusal(translationFormatError);
     result=copy;
     apply=r=>draftText(db,r,copy,[...urls],language,from);
   } else if(input.classification) {

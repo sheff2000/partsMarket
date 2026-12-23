@@ -116,7 +116,7 @@ function partPreview(id,editor,actions) {
         ()=>missing && has('catalog.manage')?host.querySelector('.pv-translate')?.click():back(block),'pv-check '+status));
     }
     const status={missing:'Добавьте название и описание',draft:'Утвердите текст',stale:'Сверьте текст и источники',reviewed:'Утверждено · источников '+edition.sources};
-    row('text','Текст · '+(lang==='uk'?'UA':'RU'),status[edition.status],!edition.copy);
+    row('text','Текст · '+(lang==='uk'?'UA':'RU'),edition.generated?'Готово · автоматически':status[edition.status],!edition.copy);
     row('classification','Тип детали',card.type||'Укажите тип',!card.type,'type');
     row('classification','Рубрики',card.paths.length?card.paths.map(r=>r.path.join(' › ')).join(' · '):'Выберите рубрику',!card.paths.length,'paths');
     row('specifications','Характеристики',card.specifications.length?'Проверено · '+card.specifications.length:'Подтвердите хотя бы одну',!card.specifications.length);
@@ -136,7 +136,12 @@ function partPreview(id,editor,actions) {
     const title=el('strong'),description=el('div');
     box.append(el('div',{class:'pv-snippet'},el('small',{},s.path),title,description));
     const sample=(a,b)=>{title.textContent=a||g.title;description.textContent=b||g.description;};
-    sample(s.stale?'':s.title,s.stale?'':s.description);
+    sample(edition.generated||s.stale?'':s.title,edition.generated||s.stale?'':s.description);
+    if(edition.generated) {
+      if(has('catalog.manage')) box.append(el('p',{class:'help'},'SEO рассчитано по автоматическому описанию. Редактирование доступно после утверждения ручного текста.'),
+        button('Открыть описание',()=>back('text')));
+      return box;
+    }
     if(s.stale) box.append(el('p',{class:'notice'},'Текст изменился. Показан автоматический вариант. Сверьте прежние правки или сбросьте их.'));
     if(saved) box.append(el('p',{role:'status'},'Настройки SEO сохранены.'));
     if(!has('catalog.manage')) return box;
@@ -175,7 +180,7 @@ function partPreview(id,editor,actions) {
     const content=el('div',{},el('div',{class:'pv-heading'},'Предпросмотр для покупателя'),
       buyerCard(edition.card||data.card,edition),metadata(edition,saved));
     host.replaceChildren(controls,el('div',{class:'pv-layout'},content,assessment(edition)));
-    if(edition.seo.stale) controls.after(el('p',{class:'notice'},'Проверьте сохранённые настройки SEO под карточкой.'));
+    if(edition.seo.stale && !edition.generated) controls.after(el('p',{class:'notice'},'Проверьте сохранённые настройки SEO под карточкой.'));
     const tr=data.translations;
     const done=tr.items.filter(t=>t.value).length;
     if(tr.items.length) {

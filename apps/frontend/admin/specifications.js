@@ -68,8 +68,10 @@ function specificationBlock(part,actions) {
     for(const lang of ['ru','uk']) {
       const t=actions.identityText(lang);
       line(lang==='ru'?'Название · RU':'Название · UA',t?.name,t?evidence(t.sources.map(sourceFor).filter(Boolean)):'Тексты',
-        !t?.name?'Нет данных':t.stale?badge('Сверить','stale'):t.reviewed_by?badge('Подтверждено','ready'):badge('Черновик','draft'),
-        t?.name?'Изменить':'Указать',()=>{if(actions.editLanguage(lang)) actions.openField('content','name');});
+        !t?.name?'Нет данных':t.generated?badge('Готово · авто','ready'):t.stale?badge('Сверить','stale'):
+          t.reviewed_by?badge('Подтверждено','ready'):badge('Черновик','draft'),
+        t?.generated?'Открыть':t?.name?'Изменить':'Указать',
+        ()=>{if(actions.editLanguage(lang)) actions.openField('content',t?.generated?undefined:'name');});
     }
     const paths=actions.identityPaths();
     for(const [name,value] of [['Тип детали',data.type?.name],['Категории',paths.length?paths.map(path=>el('div',{},path)):null]]) {
