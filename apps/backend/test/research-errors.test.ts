@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { searchPart, SearchError } from '../src/enrichment/search.js';
 import { conditions, researchClaim, saveLeads } from '../src/fitment/claims.js';
+import { normalizeRelationGuidance, researchRelation, saveRelations } from '../src/relations/claims.js';
 import { inputs } from '../src/mcp/contract.js';
 import { contextFor,matchDraft } from '../src/enrichment/drafts.js';
 import type pg from 'pg';
@@ -203,6 +204,92 @@ it('requires direct classification evidence in v11 and preserves proposals with 
   assert.ok('certainty' in unknown.result && unknown.result.certainty==='uncertain');
   await assert.rejects(classify(11,proposal,[source]),SearchError);
   await assert.rejects(classify(11,{...proposal,...evidence},[oldSource]),SearchError);
+});
+
+const related={kind:'original',brand:'OE Example',number:'000-03',name:'Фильтр',conditions:'',
+  quantity:'',reason:'Оба точных номера сопоставлены в таблице OE',source_url:url};
+const relationGuidance={certainty:'confirmed',basis_kind:'oe_cross'};
+async function relationsResearch(prompt_version:number,relations:object[],sources:object[]) {
+  const input={brand:'Example',number:'01',block:'relations',model:'gpt-5.4-mini',prompt_version} as const;
+  let schema:{properties:{relations:{items:{required:string[]}};sources:{items:{required:string[]}}}}|undefined;
+  let instructions='';
+  const {result}=await searchPart(input,'unused',async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    schema=body.text.format.schema;
+    instructions=body.instructions;
+    return Response.json({status:'completed',output:[
+      {type:'web_search_call',status:'completed',action:{url}},
+      {type:'message',content:[{type:'output_text',text:JSON.stringify({relations,sources,uncertainty:''})}]},
+    ]});
+  });
+  assert.ok(schema);
+  assert.ok('relations' in result);
+  return {schema,instructions,result};
+}
+
+it('preserves v4 relation research and requires direct page identity and role evidence in v12',async()=>{
+  const {brand,number,origin,...oldSource}=source;
+  const old=await relationsResearch(4,[related],[oldSource]);
+  assert.deepEqual(old.result.relations,[related]);
+  const row={...related,...relationGuidance};
+  const current=await relationsResearch(12,[row],[source]);
+  assert.deepEqual(current.result,{relations:[row],sources:[source],uncertainty:''});
+  assert.match(current.instructions,/Из совпадения двух позиций на схеме следует только same_assembly/);
+  for(const key of ['certainty','basis_kind']) {
+    assert.ok(!old.schema.properties.relations.items.required.includes(key));
+    assert.ok(current.schema.properties.relations.items.required.includes(key));
+    await assert.rejects(relationsResearch(12,[{...row,[key]:undefined}],[source]),SearchError);
+  }
+  for(const key of ['brand','number','origin']) assert.ok(current.schema.properties.sources.items.required.includes(key));
+  await assert.rejects(relationsResearch(12,[row],[oldSource]),SearchError);
+  await assert.rejects(relationsResearch(12,[{...row,basis_kind:'similar_number'}],[source]),SearchError);
+});
+
+it('downgrades unsupported relation roles and keeps evidence for review when direct identity is absent',async()=>{
+  const row={...related,...relationGuidance};
+  const wrong={...row,kind:'required_with',basis_kind:'same_scheme'};
+  const {result}=await relationsResearch(12,[row,wrong,{...row,number:''},
+    {...row,source_url:'https://invented.example/'}],[source]);
+  assert.deepEqual(result.relations,[row,{...wrong,certainty:'uncertain'}]);
+  assert.ok('relations_incomplete' in result && result.relations_incomplete);
+  for(const page of [{...source,brand:''},{...source,number:''}]) {
+    const reviewed=await relationsResearch(12,[row],[page]);
+    assert.deepEqual(reviewed.result.relations,[{...row,certainty:'uncertain'}]);
+  }
+});
+
+it('accepts old and guided MCP relations and leaves previous decisions and proposal keys intact on replay',async()=>{
+  const draft={part_id:'00000000-0000-4000-8000-000000000001',brand:'Example',number:'01',
+    part_revision:'1',brand_revision:'1',snapshot:'a'.repeat(64),block:'relations',unknown:[],
+    sources:[{...source,accessed_on:'2025-01-01'}]};
+  const parse=(extra:object)=>inputs.save_research_draft.parse({...draft,relations:[{...related,...extra}]}).relations![0]!;
+  assert.throws(()=>parse({basis_kind:'same_part_type'}));
+  assert.throws(()=>parse({certainty:'likely'}));
+  const rows=[{},relationGuidance,{certainty:'confirmed'},{basis_kind:'oe_cross'},
+    {certainty:'confirmed',basis_kind:'same_scheme'}].map(extra=>{
+      const {source_url,...fields}=parse(extra);
+      return {...normalizeRelationGuidance(researchRelation.parse(fields)),source_url};
+    });
+  const calls:{sql:string;params:unknown[]}[]=[];
+  const client={query:async(sql:string,params:unknown[])=>{
+    calls.push({sql,params});
+    return {rows:[{drafted:1,prior:[]}]};
+  }} as unknown as pg.PoolClient;
+  const run={...draft,id:'run',brand_id:'brand',started_by:'actor'};
+  assert.deepEqual(await saveRelations(client,run,rows),{drafted:rows.length,guidanceConflict:false});
+  assert.doesNotMatch(calls[0]!.sql,/updated_by,guidance/);
+  assert.equal(new Set(calls.map(c=>c.params[3])).size,1);
+  for(const call of calls) assert.deepEqual(call.params.slice(8,10),['',related.reason]);
+  assert.deepEqual(calls.map(c=>c.params[15]),[undefined,relationGuidance,
+    {certainty:'uncertain',basis_kind:'unknown'},{certainty:'uncertain',basis_kind:'oe_cross'},
+    {certainty:'uncertain',basis_kind:'same_scheme'}]);
+  for(const [row,prior,guidanceConflict] of [
+    [rows[1]!,relationGuidance,false], [rows[1]!,{},true],
+    [rows[1]!,{certainty:'uncertain',basis_kind:'oe_cross'},true], [rows[0]!,relationGuidance,false],
+  ] as const) {
+    const replay={query:async()=>({rows:[{drafted:0,prior:[prior]}]})} as unknown as pg.PoolClient;
+    assert.deepEqual(await saveRelations(replay,run,[row]),{drafted:0,guidanceConflict});
+  }
 });
 
 it('provides bounded draft terms and pins current names and revisions while retaining new evidence',()=>{

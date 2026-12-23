@@ -1,4 +1,4 @@
-import { relation } from '../relations/claims.js';
+import { relation, relationGuidance } from '../relations/claims.js';
 import { optionalGuidance, proposed } from '../fitment/claims.js';
 import { z } from 'zod';
 import { dirname, resolve } from 'node:path';
@@ -47,7 +47,7 @@ const vehicle=proposed.extend({
   market:blank(100),production_from:blank(10),production_to:blank(10),engine:blank(160),
   body:blank(120),trim:blank(160),transmission:blank(100),drive:blank(100),equipment:blank(400),
 });
-const related=relation.extend({source_url:field(2048),reason:field(1000)});
+const related=relation.extend({...relationGuidance,source_url:field(2048),reason:field(1000)});
 const payloads={
   attributes:z.array(attribute).max(30).optional(), text:copy.optional(), classification:classification.optional(),
   materials:z.array(material).min(1).max(16).optional(), vehicles:z.array(vehicle).min(1).max(64).optional(),

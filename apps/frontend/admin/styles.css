@@ -854,6 +854,9 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .spec-report :is(td,th){padding:10px 6px}
 .spec-report th{color:#506472;white-space:normal}
 .spec-report th:nth-child(3){width:30%}
+.relation-decision .spec-report td small{display:block;margin-top:4px}
+.relation-decision .spec-report th:nth-child(3){width:21%}
+.relation-decision .spec-report th:nth-child(4){width:34%}
 .spec-choice{display:flex;align-items:flex-start;gap:8px}
 .spec-choice input{flex:none;accent-color:#14644b;width:18px;height:18px;margin:2px;cursor:pointer}
 .spec-claim{font-size:13px;margin-top:6px;border-left:2px solid #bcddd0;padding-left:8px}
@@ -879,6 +882,8 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .spec-confirm .actions button,.spec-stage .actions button{min-height:44px;flex:1}
   .fit-decision .actions button.danger{flex-basis:100%}
   .fit-decision .spec-report button{min-height:44px}
+  .relation-decision .actions button.danger{flex-basis:100%}
+  .relation-decision .spec-report button,.pm-relations .actions button{min-height:44px}
   .spec-report details>summary{padding-block:10px}
   .spec-report .spec-choice{align-items:center}
   .spec-choice input{width:22px;height:22px}
@@ -920,4 +925,39 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .taxonomy-group-rule{padding:12px}
   .taxonomy-group-rule .fields{grid-template-columns:minmax(0,1fr);gap:10px}
   .taxonomy-proposal-group>.actions button,.taxonomy-group-rule .actions button{min-height:44px;flex:1}
+}
+
+/* Проверка схем */
+.scheme-review .spec-report{overflow-wrap:anywhere}
+.scheme-review-guide{margin:0 0 10px;color:#506472}
+.scheme-review-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 6px;font-size:14px}
+.scheme-review-tools select{width:auto;max-width:100%}
+.scheme-review-totals,.scheme-review-origin{color:#506472;font-size:13px;margin:4px 0 14px}
+.scheme-review h3{font-size:15px;margin:14px 0 6px}
+.scheme-review-group{border-bottom:1px solid #dce2e7}
+.scheme-review-group>summary{padding:12px 3px;color:#225b57;font-weight:600}
+.scheme-review-group .taxonomy-group-path{font-weight:400}
+.scheme-review-origin{margin:0 0 8px 1.1em}
+.scheme-review-position{display:grid;grid-template-columns:105px minmax(0,1fr);gap:12px;padding:10px 0 10px 1.1em;border-top:1px solid #e5e9ed}
+.scheme-review-callout strong{display:block;font-size:18px;color:#204b45}
+.scheme-review-callout small,.scheme-review-item small,.scheme-review-neighbors small{display:block;color:#506472;font-size:13px}
+.scheme-review-items,.scheme-review-neighbors ul{list-style:none;margin:0;padding:0}
+.scheme-review-group> .scheme-review-items{padding-left:1.1em}
+.scheme-review-item{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:8px 0;font-size:14px}
+.scheme-review-item+.scheme-review-item{border-top:1px solid #e5e9ed}
+.scheme-review-item>div>a,.scheme-review-neighbors a{font-weight:600}
+.scheme-review-item .pm-state{white-space:normal;max-width:100%}
+.scheme-review-source,.scheme-review-facts{margin-top:4px;color:#506472;font-size:13px}
+.scheme-review-evidence{font-size:13px;margin-top:4px}
+.scheme-review-evidence>p{margin:4px 0 0;color:#506472}
+.scheme-review-neighbors{border-top:1px solid #e5e9ed;padding-top:6px;margin-top:6px;font-size:14px}
+.scheme-review-neighbors ul{display:flex;flex-wrap:wrap;gap:4px 14px}
+.scheme-review-neighbors ul li{overflow-wrap:anywhere}
+@media(max-width:700px){
+  .scheme-review-position,.scheme-review-item{grid-template-columns:minmax(0,1fr);gap:5px}
+  .scheme-review-position{padding-left:6px}
+  .scheme-review-callout{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .scheme-review-group .taxonomy-group-title{flex-wrap:wrap;gap:4px}
+  .scheme-review-tools select{min-height:44px}
+  .scheme-review-evidence>summary{min-height:32px}
 }

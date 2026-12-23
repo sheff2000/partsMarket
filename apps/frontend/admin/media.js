@@ -12,7 +12,7 @@ function mediaBlock(part,actions) {
   const origin=row=>sourceLink({url:row.url,source_name:row.search_name||row.source_name||new URL(row.url).hostname});
   const panel=el('section',{class:'panel pm-media','aria-label':'Фото и схемы'},
     el('div',{class:'toolbar'},el('div',{class:'actions'},manage?button('Загрузить изображения',()=>files.upload(),'primary'):null,
-      launch,manage?button('+ Добавить ссылку',addLink):null),count),
+      launch,manage?button('+ Добавить ссылку',addLink):null,button('Проверить схемы',()=>schemeReview([part.id]))),count),
     progress,status,list);
   let data,version=0;
   const groupId=row=>row.source_id||row.id;

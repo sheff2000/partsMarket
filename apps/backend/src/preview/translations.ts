@@ -14,7 +14,7 @@ export function sameIdentifiers(source:string,text:string) {
 
 // Enumerate only fields already cleared for the buyer. A missing translation drops the
 // complete assertion, so an applicability restriction cannot disappear from a positive claim.
-function project<T extends Card>(card:T,ukNames:string[],translate:(block:string,context:string,source:string,shared:boolean)=>string) {
+function project<T extends Card>(card:T,ukNames:string[],translate:(block:string,context:string,source:string,shared:boolean)=>string,ukConditions:(string|undefined)[]=[]) {
   const copy=structuredClone(card);
   const rows=(items:Row[],block:string,apply:(row:Row,field:(obj:Row,key:string,label:string,shared?:boolean)=>void,index:number)=>void)=>{
     return items.filter((row,index)=>{
@@ -67,8 +67,10 @@ function project<T extends Card>(card:T,ukNames:string[],translate:(block:string
   if(copy.fitment.length!==card.fitment.length) copy.fitment=[];
   copy.relations=rows(copy.relations,'relations',(row,field,index)=>{
     if(ukNames[index]) row.name=ukNames[index];
+    else if(ukConditions[index]!==undefined) delete row.name;
     else field(row,'name','Название связанной детали');
-    field(row,'conditions','Условия связи');
+    if(ukConditions[index]!==undefined) row.conditions=ukConditions[index];
+    else field(row,'conditions','Условия связи');
   });
   return copy;
 }
@@ -96,14 +98,14 @@ export async function localizeSpecs(c:pg.PoolClient,groups:Map<string,Row[]>) {
   return untranslated;
 }
 
-export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,ukNames:string[]) {
+export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,ukNames:string[],ukConditions:(string|undefined)[]=[]) {
   const fields=new Map<string,Phrase>();
   function phrase(block:string,context:string,source:string,shared:boolean) {
     const key=digest([shared?null:id,context,source]);
     if(!fields.has(key)) fields.set(key,{key,block,context,source,shared,value:'',revision:'0',draft:''});
     return fields.get(key)!;
   }
-  project(card,ukNames,(...args)=>phrase(...args).source);
+  project(card,ukNames,(...args)=>phrase(...args).source,ukConditions);
   const items=[...fields.values()];
   if(items.length) {
     const saved=await c.query('SELECT phrase_key,value,revision FROM content.card_translations WHERE phrase_key=ANY($1::text[])',[[...fields.keys()]]);
@@ -132,5 +134,5 @@ export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,
   const token=batch.length?digest(batch.map(t=>[t.key,t.revision])):null;
   const translations={items,token,count:batch.length,running:latest?.status==='running' && !latest.expired,
     error:latest?.status==='failed'?latest.error:latest?.status==='running' && latest.expired?'Время ожидания истекло.':''};
-  return {uk:project(card,ukNames,(...args)=>phrase(...args).value),translations};
+  return {uk:project(card,ukNames,(...args)=>phrase(...args).value,ukConditions),translations};
 }

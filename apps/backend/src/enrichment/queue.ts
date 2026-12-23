@@ -100,7 +100,12 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       ? result.sources.map(s=>s.url) : await recordSources(db,run,result.sources);
     if('part_type' in result && run.prompt_version>=11)
       Object.assign(output,{source_revisions:await classificationSourceRevisions(db,run.part_id,urls)});
-    if ('relations' in result) Object.assign(output,{drafted:await saveRelations(db,run,result.relations)});
+    if ('relations' in result) {
+      const {drafted,guidanceConflict}=await saveRelations(db,run,result.relations);
+      Object.assign(output,{drafted});
+      if(guidanceConflict) Object.assign(output,{relations_incomplete:true,
+        uncertainty:result.uncertainty+' Для одной связи на той же странице указаны разные основания. Сверьте сохранённые строки.'});
+    }
     if ('vehicles' in result) {
       const {drafted,guidanceConflict}=await saveLeads(db,run,result.vehicles);
       Object.assign(output,{drafted});
@@ -137,7 +142,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10,11)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10,11,12,13)
         AND (q.block NOT IN ('specifications','fitment') OR NOT EXISTS (
           SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
             AND t.block='classification' AND t.status='running'))

@@ -3,14 +3,16 @@ import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { insertPart } from '../catalog/store.js';
 import { lockEvidence, webUrl } from '../content/routes.js';
+import { checkDirection } from './graph.js';
 import { relation } from './claims.js';
+import { applyRelations, planRelations, relationHistory, undoRelations } from './automation.js';
 
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const uuid=z.uuid().transform(id=>id.toLowerCase());
 const change=z.strictObject({
   part_revision:revision,brand_revision:revision,revision:z.union([revision,z.literal('0')]),id:uuid.optional(),
   url:webUrl,source_revision:revision.optional(),decision:z.enum(['pending','confirmed','rejected']),relation,
-  target_id:uuid.optional(),create_target:z.boolean().default(false),
+  target_id:uuid.optional(),create_target:z.boolean().default(false),reference_only:z.boolean().default(false),
 });
 const lookup=z.strictObject({brand:relation.shape.brand,number:relation.shape.number});
 const matchSql=`SELECT p.id,p.name,p.brand_id,b.name AS brand,n.number,a.number AS matched_number
@@ -18,25 +20,13 @@ const matchSql=`SELECT p.id,p.name,p.brand_id,b.name AS brand,n.number,a.number 
   JOIN catalog.parts p ON p.id=a.part_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
   WHERE catalog.strict_key(b.name)=catalog.strict_key($1) AND a.strict_key=catalog.strict_key($2)`;
 
-async function checkDirection(c:pg.PoolClient,fail:Fail,from:string,to:string,original:boolean,except?:string) {
-  // UNION visits each reachable part once, including when several sources describe the same edge.
-  // Include stale confirmations here. Restoring an old article number must not reintroduce a cycle.
-  const cycle=await c.query(`WITH RECURSIVE edges AS (
-    SELECT id,CASE kind WHEN 'replaces' THEN target_id ELSE part_id END AS origin,
-      CASE kind WHEN 'replaces' THEN part_id ELSE target_id END AS destination
-    FROM relations.claims WHERE decision='confirmed' AND ${original?"kind='original'":"kind IN ('replaced_by','replaces')"}
-  ), reachable(id) AS (
-    SELECT $1::uuid UNION SELECT e.destination FROM reachable r JOIN edges e ON e.origin=r.id
-    WHERE e.id IS DISTINCT FROM $3::uuid
-  ) SELECT FROM reachable WHERE id=$2 LIMIT 1`,[to,from,except]);
-  if(cycle.rowCount) fail(409,original?'Связь замыкает цепочку оригиналов. Сверьте роли деталей и прежние связи.':'Замена замыкает цепочку. Сверьте направление, включая устаревшие связи.');
-}
 
 async function read(c:pg.PoolClient,id:string) {
-  const claims=(await c.query(`SELECT r.*,u.display_name AS author,
+  const claims=(await c.query(`SELECT r.*,u.display_name AS author,change.action_id,change.public_text,
     a.part_id AS match_id,t.name AS match_name,n.number AS match_number,
     page.item->>'findings' AS findings,page.item->>'source_name' AS search_name
     FROM relations.checked_claims r JOIN staff.users u ON u.id=r.updated_by
+    LEFT JOIN relations.changes change ON change.claim_id=r.id AND change.revision_after=r.revision
     LEFT JOIN catalog.brands b ON catalog.strict_key(b.name)=catalog.strict_key(r.brand)
     LEFT JOIN catalog.part_numbers a ON a.brand_id=b.id AND a.strict_key=catalog.strict_key(r.number)
     LEFT JOIN catalog.parts t ON t.id=a.part_id LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id
@@ -73,6 +63,25 @@ async function read(c:pg.PoolClient,id:string) {
 }
 
 export function registerRelations(route:Route,fail:Fail,audit:Audit) {
+  const actions='/api/relations/actions';
+  const selection=z.array(uuid).min(1).max(100).refine(ids=>new Set(ids).size===ids.length);
+  const command=z.strictObject({command_id:uuid,reason:z.string().trim().min(1).max(500)});
+  route('post',actions+'/preview','catalog.read',async(c,req)=>{
+    const {parts}=z.strictObject({parts:selection}).parse(req.body);
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,19)');
+    return planRelations(c,parts);
+  });
+  route('get',actions,'catalog.read',async(c,req)=>
+    relationHistory(c,z.strictObject({part_id:uuid}).parse(req.query).part_id));
+  route('post',actions+'/apply','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const input=command.extend({parts:selection,token:z.string().regex(/^[0-9a-f]{64}$/)}).parse(req.body);
+    return applyRelations(c,input,actor.id,fail);
+  });
+  route('post',actions+'/rollback','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    return undoRelations(c,command.extend({action_id:uuid}).parse(req.body),actor.id,fail);
+  });
   const path='/api/relations/parts/:id';
   route('get','/api/relations/match','catalog.read',async(c,req)=>{
     const d=lookup.parse(req.query);
@@ -94,8 +103,9 @@ export function registerRelations(route:Route,fail:Fail,audit:Audit) {
     if(!actor.permissions.includes('catalog.read')) fail(403);
     const id=uuid.parse(req.params.id),d=change.parse(req.body),v=d.relation;
     const confirmed=d.decision==='confirmed';
-    if(confirmed!==Boolean(d.target_id || d.create_target) || (d.target_id && d.create_target))
-      fail(400,'Подтверждение требует выбора одной карточки или создания новой.');
+    const modes=[!!d.target_id,d.create_target,d.reference_only].filter(Boolean).length;
+    if(modes!==(confirmed?1:0))
+      fail(400,'Выберите карточку, создание новой или подтверждение справочного номера.');
     if(d.decision!=='pending' && !v.reason) fail(400,'Укажите основание для решения.');
     if(d.create_target && !v.name) fail(400,'Для новой карточки нужно название.');
     // Serialize graph edits before taking either endpoint lock, including opposite submissions.
@@ -132,7 +142,14 @@ export function registerRelations(route:Route,fail:Fail,audit:Audit) {
         const targetId=await insertPart(c,input,actor.id);
         await audit(c,actor,'catalog.part.created','catalog.parts',targetId,'success',{...input,variants:'[]',related_to:id});
         target={...input,id:targetId};
-      } else if(confirmed) target=match;
+      } else if(confirmed && !d.reference_only) target=match;
+      if(d.reference_only && match) fail(409,'Карточка уже существует. Подтвердите точную связь.');
+      if(d.reference_only && ['replaced_by','replaces'].includes(v.kind)) {
+        const opposite=(await c.query(`SELECT FROM relations.claims WHERE part_id=$1 AND decision='confirmed'
+          AND kind=$2 AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
+          AND id IS DISTINCT FROM $5::uuid`,[id,v.kind==='replaces'?'replaced_by':'replaces',v.brand,v.number,d.id??null])).rowCount;
+        if(opposite) fail(409,'У номера уже есть противоположное направление замены.');
+      }
     }
     if(target && ['original','replaces','replaced_by'].includes(v.kind)) {
       const [from,to]=v.kind==='replaces'?[target.id,id]:[id,target.id];

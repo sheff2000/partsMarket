@@ -231,6 +231,8 @@ async function catalogPartsPage(rawParams) {
       'Проверить характеристики'),
     el('button',{type:'button',onClick:()=>taxonomyDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить типы и рубрики'),
     el('button',{type:'button',onClick:()=>fitmentDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить авто'),
+    el('button',{type:'button',onClick:()=>relationDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить связи'),
+    el('button',{type:'button',onClick:()=>schemeReview([...chosen])},'Проверить схемы'),
     launch('Заполнить с ИИ'),
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'));
   function openPart(p, label, lang, className = '', block = '') {

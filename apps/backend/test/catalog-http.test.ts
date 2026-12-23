@@ -120,7 +120,8 @@ const mockResearch = {
       ] : [car,{...car,verdict:'excluded',source_url:pages[1],year_from:'2023'},car,
         {...car,source_url:'https://invented.example/'},{...car,year_to:'2019'}],
     } : body.text.format.name==='part_media' ? {
-      sources:[{url:pages[0],source_name:'Test',original_name:'Filter',findings:'Две позиции'}],uncertainty:'',
+      sources:[{url:pages[0],source_name:'Test',original_name:'Filter',findings:'Две позиции',
+        brand:JSON.parse(body.input).brand,number:JSON.parse(body.input).part_number,origin:'catalog'}],uncertainty:'',
       materials:[material,{...material,callout:'04'},material,{...material,source_url:'https://fabricated.example/'}],
     } : specs ? {
       sources:pages.map((url,i)=>({url,source_name:'Source '+i,original_name:'Lamp',findings:'Voltage '+(i?24:12)})),
@@ -147,6 +148,12 @@ const mockResearch = {
         const period=year_basis==='range'?from+'–'+to:from||to;
         Object.assign(row,{year_basis,basis:'Таблица по полному номеру '+period});
       }
+    }
+    if(result.relations && body.text.format.schema.properties.relations.items.required.includes('certainty')) {
+      const {brand,part_number}=JSON.parse(body.input);
+      for(const source of result.sources!) Object.assign(source,{brand,number:part_number,origin:'catalog'});
+      for(const row of result.relations) Object.assign(row,{certainty:'confirmed',basis_kind:
+        row.kind==='original'?'oe_cross':row.kind==='hardware'?'explicit_installation':'manufacturer_replacement'});
     }
     if(body.text.format.name==='part_classification' && body.text.format.schema.required.includes('certainty')) {
       const {brand,part_number}=JSON.parse(body.input);

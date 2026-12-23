@@ -47,8 +47,8 @@ async function project(c:pg.PoolClient,key:Row,lang:string) {
         ...(compatibility?{compatibility:compatibility[lang]}:{}),
         details:{trim,body,engine,drive,transmission,equipment,production_from,production_to}};
     }),
-    relations:block('relations').map(({kind,brand,number,incoming,conditions,quantity,part_id})=>
-      ({kind,brand,number,incoming,conditions,quantity,part_id})),
+    relations:block('relations').map(({kind,brand,number,incoming,conditions,conditions_uk,quantity,part_id})=>
+      ({kind,brand,number,incoming,conditions:lang==='uk'?(conditions_uk??conditions):conditions,quantity,part_id})),
   };
 }
 

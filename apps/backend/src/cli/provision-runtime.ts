@@ -78,6 +78,13 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT USAGE ON SCHEMA relations TO partsmarket_app;
     GRANT SELECT,INSERT,UPDATE ON relations.claims TO partsmarket_app;
     GRANT SELECT ON relations.checked_claims,relations.replacements TO partsmarket_app;
+    DO $$ BEGIN
+      IF to_regclass('relations.jobs') IS NOT NULL THEN
+        GRANT SELECT ON relations.resolved_claims,relations.active_claims TO partsmarket_app;
+        GRANT SELECT,INSERT,UPDATE ON relations.jobs,relations.match_jobs TO partsmarket_app;
+        GRANT SELECT,INSERT ON relations.actions,relations.changes TO partsmarket_app;
+      END IF;
+    END $$;
     GRANT USAGE ON SCHEMA fitment,vehicles TO partsmarket_app;
     GRANT SELECT,INSERT ON vehicles.makes,vehicles.make_names,vehicles.models,vehicles.model_names,vehicles.cars TO partsmarket_app;
     GRANT SELECT,INSERT,UPDATE ON vehicles.pages TO partsmarket_app;

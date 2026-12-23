@@ -1,3 +1,4 @@
+import { assessSchemeParts } from './scheme-review.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -67,6 +68,13 @@ async function read(c:pg.PoolClient,id:string) {
 }
 
 export function registerMedia(route:Route,fail:Fail,audit:Audit) {
+  route('post','/api/media/schemes/preview','catalog.read',async(c,req)=>{
+    const {parts}=z.strictObject({parts:z.array(z.uuid()).min(1).max(100)
+      .refine(ids=>new Set(ids.map(id=>id.toLowerCase())).size===ids.length)}).parse(req.body);
+    await c.query('SET LOCAL jit=off');
+    return assessSchemeParts(c,parts.map(id=>id.toLowerCase()));
+  });
+
   const path='/api/media/parts/:id';
   route('get',path,'catalog.read',async(c,req)=>{
     const id=z.uuid().parse(req.params.id);

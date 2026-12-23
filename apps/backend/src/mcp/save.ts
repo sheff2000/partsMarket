@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { lockEvidence } from '../content/routes.js';
 import { canonical } from '../enrichment/search.js';
 import { researchClaim, saveLeads } from '../fitment/claims.js';
-import { saveRelations } from '../relations/claims.js';
+import { normalizeRelationGuidance, saveRelations } from '../relations/claims.js';
 import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources,
   classificationSourceRevisions } from '../enrichment/drafts.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
@@ -113,14 +113,18 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
       return drafted;
     };
   } else if(input.relations) {
-    const relations=input.relations.map(row=>({...row,source_url:checked(row.source_url)}));
+    const relations=input.relations.map(row=>({...normalizeRelationGuidance(row),source_url:checked(row.source_url)}));
     const self=await db.query(`SELECT FROM unnest($1::text[],$2::text[]) s(brand,number)
       JOIN catalog.part_numbers n ON n.part_id=$3 AND n.strict_key=catalog.strict_key(s.number)
       WHERE catalog.strict_key(s.brand)=catalog.strict_key($4)`,
       [relations.map(r=>r.brand),relations.map(r=>r.number),part_id,brand]);
     if(self.rowCount) throw new Refusal('Связь с собственным номером недопустима.');
     result={relations};
-    apply=r=>saveRelations(db,r,relations);
+    apply=async r=>{
+      const {drafted,guidanceConflict}=await saveRelations(db,r,relations);
+      if(guidanceConflict) throw new Refusal('Для одной связи на той же странице указаны разные основания. Сверьте новые и сохранённые строки.');
+      return drafted;
+    };
   } else throw new Refusal('Не указан блок.');
   const output={...result,sources,unknown:input.unknown,uncertainty:notes.filter(Boolean).join('\n')};
   const started_by=await author(db);

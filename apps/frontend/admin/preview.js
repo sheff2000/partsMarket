@@ -21,8 +21,9 @@ function buyerCard(card,edition) {
   function oeLine(r) {
     const params=new URLSearchParams({block:'preview',lang:language});
     return el('div',{class:'pv-line'},
-      catalogLink(r.brand+' '+r.number,catalogPath('parts',r.part_id,params),
-        {target:'_blank',rel:'noopener',title:t('Открыть карточку в новой вкладке','Відкрити картку в новій вкладці')}),
+      r.part_id?catalogLink(r.brand+' '+r.number,catalogPath('parts',r.part_id,params),
+        {target:'_blank',rel:'noopener',title:t('Открыть карточку в новой вкладке','Відкрити картку в новій вкладці')}):
+        el('strong',{},r.brand+' '+r.number),
       el('div',{},join([r.name,r.conditions,r.quantity && r.quantity+' шт.'])));
   }
   section(t('Оригинальные детали','Оригінальні деталі'),oe.filter(r=>!r.incoming).map(oeLine));

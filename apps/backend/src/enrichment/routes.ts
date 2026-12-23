@@ -151,6 +151,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     // Choose before dispatch so a paid result can be stored on either schema.
     const fitmentVersion=blocks.includes('fitment') && (await c.query(`SELECT FROM pg_attribute
       WHERE attrelid='fitment.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 10 : 8;
+    const relationVersion=blocks.includes('relations') && (await c.query(`SELECT FROM pg_attribute
+      WHERE attrelid='relations.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 12 : 4;
     const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {
@@ -184,8 +186,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
         const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN $14::int WHEN $5='classification' THEN 11 WHEN $5 IN ('relations','locate','specifications') THEN 4 WHEN $5='media' THEN 3 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
-          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token,fitmentVersion])).rows[0];
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN $14::int WHEN $5='classification' THEN 11 WHEN $5='relations' THEN $15::int WHEN $5 IN ('locate','specifications') THEN 4 WHEN $5='media' THEN 13 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
+          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token,fitmentVersion,relationVersion])).rows[0];
         if (!run) {
           if (!bulk) fail(409,'Блок уже в работе.');
           skipped.push({ id:part.id,block:target,reason:'Уже в очереди' }); continue;

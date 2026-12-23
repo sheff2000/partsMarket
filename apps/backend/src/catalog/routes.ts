@@ -120,8 +120,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
         original:"r.kind='original' AND r.part_id=p.id",
         other:"r.kind NOT IN ('replaces','replaced_by','alternative','original')",pending:"r.decision='pending' OR r.stale",
       }[q.related];
-      const state=q.related==='pending' ? "r.decision<>'rejected'" : "r.decision='confirmed' AND NOT r.stale";
-      conditions.push(`EXISTS(SELECT FROM relations.checked_claims r WHERE (r.part_id=p.id OR r.target_id=p.id)
+      const state=q.related==='pending' ? "r.decision<>'rejected'" : 'true';
+      const relationView=q.related==='pending'?'relations.checked_claims':'relations.active_claims';
+      conditions.push(`EXISTS(SELECT FROM ${relationView} r WHERE (r.part_id=p.id OR r.target_id=p.id)
         AND ${state} AND (${scope}))`);
     }
     if (q.type_id) conditions.push(`EXISTS(SELECT FROM taxonomy.part_type_assignments a WHERE a.part_id=p.id AND a.type_id=${bind(q.type_id)})`);

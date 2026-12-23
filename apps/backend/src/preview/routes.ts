@@ -96,18 +96,13 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
   const links=(await c.query(`WITH edges AS (
     SELECT r.kind,r.conditions,r.quantity,r.stale,r.decision='pending' AS pending,r.part_id<>$1 AS incoming,
       CASE WHEN r.part_id=$1 THEN r.target_id ELSE r.part_id END AS other,
-      CASE r.kind WHEN 'replaced_by' THEN r.part_id WHEN 'replaces' THEN r.target_id END AS older
-    FROM relations.checked_claims r WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
-  ) SELECT e.*,b.name AS brand,n.number,labels.ru,labels.uk,
-    (e.older IS NOT NULL OR e.kind='original') AND NOT e.pending AND EXISTS (
-      SELECT FROM relations.checked_claims x JOIN catalog.brands xb ON catalog.strict_key(xb.name)=catalog.strict_key(x.brand)
-      JOIN catalog.part_numbers xn ON xn.brand_id=xb.id AND xn.strict_key=catalog.strict_key(x.number)
-      WHERE x.decision='pending' AND NOT x.stale
-        AND ((x.part_id=$1 AND xn.part_id=e.other) OR (x.part_id=e.other AND xn.part_id=$1))
-        AND ((e.kind='original' AND x.kind='original' AND x.part_id=CASE WHEN e.incoming THEN $1 ELSE e.other END)
-          OR (x.kind IN ('replaces','replaced_by') AND
-            (CASE x.kind WHEN 'replaced_by' THEN x.part_id ELSE xn.part_id END)<>e.older))
-    ) AS conflict
+      CASE WHEN r.part_id=$1 THEN r.other_key ELSE r.owner_key END AS identity_key,
+      r.brand AS reference_brand,r.number AS reference_number,
+      r.decision='confirmed' AND (r.opposed OR r.owner_key=r.other_key) AS conflict,change.public_text
+    FROM relations.resolved_claims r LEFT JOIN relations.changes change ON change.claim_id=r.id AND change.revision_after=r.revision
+    WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
+  ) SELECT e.*,coalesce(b.name,e.reference_brand) AS brand,coalesce(n.number,e.reference_number) AS number,
+    labels.ru,labels.uk
     FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
     LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id
     LEFT JOIN LATERAL (
@@ -124,15 +119,18 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
   // Whitelist buyer-facing fields. No supplier prices, staff, evidence, internal notes or draft values.
   const allowed=media.filter(r=>current(r) && r.eligible);
   const main=allowed.find(r=>r.is_main && r.file_digest)??allowed.find(r=>r.file_digest);
-  // Multiple sources can corroborate the same OE number. Keep distinct conditions, not duplicate rows.
-  const originals=new Set(links.filter(r=>current(r) && r.kind==='original').map(r=>r.other));
-  const seenOriginals=new Set<string>();
+  // Collapse equivalent observations on the buyer's card. Distinct
+  // directions and conditions remain separate. The underlying evidence is retained.
+  const originals=new Set(links.filter(r=>current(r) && r.kind==='original').map(r=>r.identity_key));
+  const seenRelations=new Set<string>();
   const related=links.filter(current).filter(r=>{
-    if(r.kind==='alternative' && originals.has(r.other)) return false;
-    if(r.kind!=='original') return true;
-    const key=JSON.stringify([r.other,r.conditions,r.quantity]);
-    if(seenOriginals.has(key)) return false;
-    seenOriginals.add(key);
+    if(r.kind==='alternative' && originals.has(r.identity_key)) return false;
+    const direction=r.kind==='replaced_by'||r.kind==='replaces'
+      ? ((r.kind==='replaced_by')!==r.incoming?'newer':'older')
+      : ['pair','same_assembly'].includes(r.kind)?r.kind:r.kind+':'+r.incoming;
+    const key=JSON.stringify([r.identity_key,direction,r.public_text?.ru??r.conditions,r.public_text?.uk??null,r.quantity]);
+    if(seenRelations.has(key)) return false;
+    seenRelations.add(key);
     return true;
   });
   const reviewedFields=(identification:boolean)=>specs.filter(r=>r.identification===identification &&
@@ -151,15 +149,16 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
       public_text ? {make,model,year_from,year_to,verdict,certainty,details:{},generation:'',modification:'',market:'',note:'',
         compatibility:{ru:public_text.ru,uk:public_text.uk}} :
         {make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty}),
-    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru})=>
-      ({kind,brand,number,incoming,conditions,quantity,...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
+    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru,public_text})=>
+      ({kind,brand,number,incoming,conditions:public_text?.ru??conditions,quantity,...(public_text?{conditions_uk:public_text.uk}:{}),
+        ...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
     media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
-  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk));
+  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk),related.map(r=>r.public_text?.uk));
   return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,translations,
     languages:languages.map(l=>{
       const ua=l.language==='uk',localized=ua?uk:card;

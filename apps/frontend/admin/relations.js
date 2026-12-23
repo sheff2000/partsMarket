@@ -23,17 +23,27 @@ function relationBlock(part,actions) {
   const button=(label,onClick,cls='')=>el('button',{type:'button',class:cls,onClick},label);
   const panel=el('section',{class:'panel pm-spec-panel pm-relations'},
     el('h2',{},'Замены, аналоги и связанные детали',count),
-    el('div',{class:'actions'},launch,manage?button('+ Связь',()=>edit()):null),status,editor,list);
+    el('div',{class:'actions'},launch,manage?button('+ Связь',()=>edit()):null,
+      manage?button('Проверить связи',()=>{
+        if(editor.childElementCount) {status.textContent='Сначала сохраните или отмените открытую правку.';return;}
+        relationDecision(panel,[part],async message=>{
+          status.textContent=message;
+          await refresh();
+        });
+      }):null),status,editor,list);
   const current=part.brand_name+' '+part.numbers.find(n=>n.is_primary).number;
   const link=(id,text)=>id && id!==part.id ? catalogLink(text,catalogPath('parts',id,new URLSearchParams({block:'relations'}))) : el('strong',{},text);
   const replacement=kind=>kind==='replaced_by'||kind==='replaces';
   const direction=(kind,other)=>kind==='replaced_by'?current+' → '+other:other+' → '+current;
   let data,version=0;
   function entry(r) {
-    const incoming=r.part_id!==part.id, target=incoming?r.part_id:r.target_id||r.match_id;
+    const incoming=r.part_id!==part.id,reference=!incoming&&r.decision==='confirmed'&&!r.target_id;
+    const target=incoming?r.part_id:reference?null:r.target_id||r.match_id;
+    const available=reference&&r.match_id&&r.match_id!==part.id;
     const label=incoming?r.owner_brand+' '+r.owner_number:r.brand+' '+r.number;
-    const name=incoming?r.owner_name:r.target_id && r.target_id!==r.match_id?r.name:r.match_name||r.name;
-    const state=r.decision==='rejected'?'Отклонено':r.stale?'Сверить заново':r.decision==='pending'?'Нужно проверить':'Подтверждено';
+    const name=incoming?r.owner_name:(reference||r.target_id&&r.target_id!==r.match_id)?r.name:r.match_name||r.name;
+    const state=r.decision==='rejected'?'Отклонено':r.stale?'Сверить заново':r.decision==='pending'?'Нужно проверить':
+      reference?'Подтверждённый номер':'Подтверждено';
     const warning=r.decision==='pending' || r.stale;
     return el('article',{class:'pm-material'},
       el('div',{},el('div',{class:'help'},(incoming?incomingLabels:relationLabels)[r.kind]),
@@ -44,16 +54,17 @@ function relationBlock(part,actions) {
         sourceLink({url:r.url,source_name:r.search_name||r.source_name})),
       el('div',{},el('span',{class:'pm-state '+(warning?'review':'done')},state),
         !target && r.decision==='pending'?el('div',{class:'help'},'Нет точного совпадения в каталоге'):null,
+        available?el('div',{class:'help'},'Найдена карточка с точным номером. Можно оформить связь.'):null,
         el('div',{class:'help'},r.run_id && r.revision==='1'?'Поиск ИИ':r.author,' · ',date(r.updated_at))),
       incoming?link(r.part_id,'К исходной записи'):manage?el('div',{class:'pm-rel-actions'},
-        button(r.decision==='rejected'?'Вернуть в работу':warning?'Проверить':'Изменить',()=>edit(r),'pm-spec-link'),
+        button(r.decision==='rejected'?'Вернуть в работу':warning?'Проверить':available?'Связать с карточкой':'Изменить',()=>edit(r),'pm-spec-link'),
         r.kind==='alternative' && r.decision!=='rejected'?button('Указать как оригинал',()=>edit({...r,kind:'original'}),'pm-spec-link'):null):null);
   }
   function render() {
     const visible=data.claims.filter(r=>r.decision!=='rejected'),rejected=data.claims.filter(r=>r.decision==='rejected');
     const pending=visible.filter(r=>r.stale||r.decision==='pending').length;
     const verified=visible.length-pending;
-    actions.report('relations',{value:'Связей · '+verified,filled:verified>0,review:pending?'Проверить · '+pending:null});
+    actions.report('relations',{value:'Подтверждено · '+verified,filled:verified>0,review:pending?'Проверить · '+pending:null});
     count.textContent=visible.length?' · '+visible.length+(pending?' · Проверить '+pending:''):'';
     list.replaceChildren();
     if(data.latest?.uncertainty) list.append(el('details',{open:pending>0},el('summary',{},'Примечание последнего поиска'),
@@ -102,6 +113,7 @@ function relationBlock(part,actions) {
     const field=(label,key,maxLength,props={})=>inputField(label,key,row[key]??'',{id:'rel-'+key,maxLength,...props});
     const hint=el('p',{class:'help'}),result=el('div',{class:'pm-rel-match',role:'status'});
     const approve=el('button',{type:'submit',class:'primary',value:'confirmed',disabled:true},'Подтвердить связь');
+    const create=el('button',{type:'submit',value:'create_target',hidden:true,disabled:true},'Создать карточку и связать');
     const cancel=button('Закрыть без сохранения',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';});
     const role=catalogSelect('Роль другой детали','kind',Object.entries(relationLabels),row.kind||'original');
     role.querySelector('select').id=role.querySelector('label').htmlFor='rel-kind';
@@ -114,7 +126,7 @@ function relationBlock(part,actions) {
       field('Основание связи или причина отклонения','reason',1000,{tag:'textarea',rows:2}),
       row.id?el('div',{class:'help'},row.decision==='rejected'?'Проверьте сведения и сохраните черновик или подтвердите связь.':
         (row.target_id?'При отклонении связь между деталями снимется. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
-      el('div',{class:'actions'},approve,el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
+      el('div',{class:'actions'},approve,create,el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
         row.id && row.decision!=='rejected'?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,cancel));
     const f=form.elements;
     let timer,seq=0,match,checked;
@@ -135,7 +147,9 @@ function relationBlock(part,actions) {
     function setAction() {
       const original=f.kind.value==='original';
       approve.textContent=match?(original?'Связать с оригиналом':'Подтвердить связь'):
-        (original?'Создать оригинал и связать':'Создать карточку и связать');
+        'Подтвердить номер';
+      create.hidden=create.disabled=!!match||checked!==address();
+      create.textContent=original?'Создать оригинал и связать':'Создать карточку и связать';
     }
     function explain() {
       const kind=f.kind.value,other=[f.brand.value.trim(),f.number.value.trim()].filter(Boolean).join(' ')||(kind==='original'?'с указанным ниже номером':'Другая деталь');
@@ -144,7 +158,7 @@ function relationBlock(part,actions) {
       form.querySelector('[for=rel-number]').textContent=original?'Артикул оригинала':'Другой артикул';
       form.querySelector('[for=rel-name]').textContent=original?'Название оригинала':'Название другой детали';
       setAction();
-      hint.textContent=original?current+' — аналог детали '+other+'. После подтверждения связь будет видна в обеих карточках.':
+      hint.textContent=original?current+' — аналог детали '+other+'.':
         replacement(kind)?'Старый → новый · '+direction(kind,other):
         kind==='alternative'?'Проверьте ограничения замены. Совместимость с автомобилями не переносится.':
         'Связь с другой деталью сама по себе не означает, что она входит в комплект.';
@@ -165,7 +179,7 @@ function relationBlock(part,actions) {
           if(match) {
             result.append('Найдено · ',link(match.id,match.brand+' '+match.number),' · ',match.name);
           } else {
-            result.append('Точного совпадения нет. Для создания карточки укажите название и проверьте бренд.');
+            result.append('Точного совпадения нет. Можно подтвердить номер для справки. Для создания карточки укажите название и проверьте бренд.');
             if(found.candidates.length) result.append(el('div',{},'Похожие номера · ',found.candidates.map(c=>
               button(c.brand+' '+c.number+' · '+c.name,()=>{f.number.value=c.number;lookup(0);},'pm-spec-link'))));
           }
@@ -180,27 +194,31 @@ function relationBlock(part,actions) {
     };
     form.onsubmit=e=>{
       e.preventDefault();
-      const decision=e.submitter?.value||'pending',confirmed=decision==='confirmed';
+      const createTarget=e.submitter?.value==='create_target';
+      const decision=createTarget?'confirmed':e.submitter?.value||'pending',confirmed=decision==='confirmed';
+      const referenceOnly=confirmed&&!match&&!createTarget;
       const {url,...relation}=formValues(form);
       clearError();
       if(decision!=='pending'&&!relation.reason.trim()) return invalid(f.reason,'Укажите основание для решения.');
       if(confirmed && (checked!==address() || match?.id===part.id)) {lookup(0);return;}
-      if(confirmed && !match && !relation.name.trim()) return invalid(f.name,'Укажите название для новой карточки.');
-      if(confirmed && !match && !confirm('Создать отдельную карточку '+relation.brand+' '+relation.number+' и связать с '+current+'? Если бренда нет, он будет добавлен.')) return;
+      if(createTarget && match) return lookup(0);
+      if(createTarget && !relation.name.trim()) return invalid(f.name,'Укажите название для новой карточки.');
+      if(createTarget && !confirm('Создать отдельную карточку '+relation.brand+' '+relation.number+' и связать с '+current+'? Если бренда нет, он будет добавлен.')) return;
       const body={part_revision:part.revision,brand_revision:part.brand_revision,id:row.id,revision:row.revision||'0',
         url:row.url||url,source_revision:row.current_revision,decision,relation,
-        ...(confirmed?(match?{target_id:match.id}:{create_target:true}):{})};
+        ...(confirmed?(match?{target_id:match.id}:createTarget?{create_target:true}:{reference_only:true}):{})};
       catalogSubmit(form,async()=>{
         form.inert=true;
         try {
           data=await api(path,{method:'PUT',body});
           version++;clearTimeout(timer);editor.replaceChildren();render();
-          status.textContent=confirmed?'Связь подтверждена.':decision==='pending'?'Черновик сохранён.':'Запись перенесена в «Отклонено». Её можно вернуть через «Вернуть в работу».';
+          status.textContent=referenceOnly?'Номер подтверждён.':confirmed?'Связь подтверждена.':
+            decision==='pending'?'Черновик сохранён.':'Запись перенесена в «Отклонено». Её можно вернуть через «Вернуть в работу».';
           if(confirmed && relation.kind==='original') {
             const saved=data.claims.find(r=>r.part_id===part.id && r.kind==='original' && r.url===body.url &&
               r.decision==='confirmed' && r.brand===relation.brand.trim() && r.number===relation.number.trim());
             if(saved) status.replaceChildren('Оригинал ',link(saved.target_id,saved.brand+' '+saved.number),
-              match?' связан с этой деталью.':' создан и связан с этой деталью.');
+              referenceOnly?' подтверждён как справочный номер.':createTarget?' создан и связан с этой деталью.':' связан с этой деталью.');
           }
           status.scrollIntoView({block:'nearest'});
           if(!row.id) await Promise.all([actions.reloadContent('relations'),actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment()]);
