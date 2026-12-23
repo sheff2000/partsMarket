@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence } from '../content/routes.js';
 import { canonical } from '../enrichment/search.js';
-import { claim, saveLeads } from '../fitment/claims.js';
+import { researchClaim, saveLeads } from '../fitment/claims.js';
 import { saveRelations } from '../relations/claims.js';
 import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources } from '../enrichment/drafts.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
@@ -95,9 +95,15 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     result={materials};
     apply=r=>draftMedia(db,r,materials);
   } else if(input.vehicles) {
-    const vehicles=input.vehicles.map(({source_url,...data})=>({...claim.parse(data),source_url:checked(source_url)}));
+    const vehicles=input.vehicles.map(({source_url,...data})=>({
+      ...researchClaim.parse(data),restriction:data.restriction??'',source_url:checked(source_url),
+    }));
     result={vehicles};
-    apply=r=>saveLeads(db,r,vehicles);
+    apply=async r=>{
+      const {drafted,guidanceConflict}=await saveLeads(db,r,vehicles);
+      if(guidanceConflict) throw new Refusal('Для одной применяемости на той же странице указаны разные оговорки. Сверьте новые и сохранённые строки.');
+      return drafted;
+    };
   } else if(input.relations) {
     const relations=input.relations.map(row=>({...row,source_url:checked(row.source_url)}));
     const self=await db.query(`SELECT FROM unnest($1::text[],$2::text[]) s(brand,number)

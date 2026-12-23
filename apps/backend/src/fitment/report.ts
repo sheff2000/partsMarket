@@ -21,6 +21,7 @@ const evidence=`WITH pages AS MATERIALIZED (
   WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
 )
 SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
+  coalesce(to_jsonb(original)->'guidance','{}'::jsonb) AS guidance,
   f.run_id,f.revision,f.source_revision,f.current_revision,f.url,s.page_brand,s.page_number,s.origin,s.findings,
   f.make,f.model,coalesce(s.incomplete,false) AS incomplete,
   coalesce('id:'||old_make.make_id,'name:'||(f.proposal_key::jsonb->>0)) AS original_make,
@@ -38,7 +39,7 @@ SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_
       THEN 'mismatch'
     WHEN s.origin IN ('manufacturer','catalog','dealer') AND length(trim(s.findings))>0 THEN 'exact'
     ELSE 'weak' END AS page
-FROM fitment.review_claims f
+FROM fitment.review_claims f JOIN fitment.claims original ON original.id=f.id
 JOIN catalog.parts p ON p.id=f.part_id JOIN catalog.brands b ON b.id=p.brand_id
 JOIN catalog.part_numbers n ON n.id=p.primary_number_id
 LEFT JOIN pages s ON s.part_id=f.part_id AND s.id=f.run_id AND s.url=f.url
@@ -53,7 +54,7 @@ export async function fitmentPage(c:pg.PoolClient,ids:string[],suspect?:(row:Evi
   if(ids.length>100) throw new RangeError('Too many parts');
   suspect??=spellingCheck((await c.query<Spelling>(names)).rows);
   const rows=(await c.query<Observation>(evidence,[ids])).rows;
-  return {rows,groups:assessFitment(rows,suspect)};
+  return {rows,groups:assessFitment(rows,suspect),suspect};
 }
 
 export async function fitmentReport(pool:pg.Pool) {

@@ -89,7 +89,9 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     FROM media.checked_items WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const visibility=(await db.query('SELECT source_id,revision,hidden FROM media.source_visibility WHERE part_id=$1 ORDER BY source_id',[part_id])).rows;
   const fitment=(await db.query(`SELECT id,source_id,revision,make,model,model_year,details,verdict,note,decision,
-    stale,conflict,reference_reason FROM fitment.review_claims WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
+    stale,conflict,reference_reason,
+    (SELECT to_jsonb(original)->'guidance' FROM fitment.claims original WHERE original.id=f.id) AS guidance
+    FROM fitment.review_claims f WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const relations=(await db.query(`SELECT id,source_id,revision,kind,brand,number,name,conditions,quantity,
     decision,target_id,stale FROM relations.checked_claims WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const taxonomy=(await db.query(`SELECT t.id AS type_id,t.name AS part_type,
@@ -167,17 +169,17 @@ export async function fitmentNotes(db:pg.PoolClient,q:Input<'get_fitment_notes'>
     outcome:string;reasons:string[];years:number[]};
   const notes=new Map<string,{first:Row;cases:Map<string,Case>}>();
   for(const row of rows) {
-    if(!row.note.trim() || row.decision!=='pending' || row.protected || !row.run_id ||
+    if((!row.note.trim() && !Object.keys(row.guidance??{}).length) || row.decision!=='pending' || row.protected || !row.run_id ||
       row.reference_reason || row.model_year===null) continue;
     const g=annual.get(JSON.stringify([row.part_id,row.make_key,row.model_key,row.model_year]));
     if(!g) continue;
     const kind=classifyNote(row);
-    if(q.unresolved_only && kind!=='unresolved') continue;
+    if(q.unresolved_only && kind!=='unresolved' && !g.reasons.includes('findings')) continue;
     const key=noteKey(row);
     if(!notes.has(key)) notes.set(key,{first:row,cases:new Map()});
     const {cases}=notes.get(key)!;
     const item={make:row.display_make,model:row.display_model,details:row.details,verdict:row.verdict,
-      note_kind:kind,outcome:g.outcome,reasons:g.reasons};
+      guidance:row.guidance,note_kind:kind,outcome:g.outcome,reasons:g.reasons};
     const match=JSON.stringify(item);
     if(!cases.has(match)) cases.set(match,{...item,years:[]});
     cases.get(match)!.years.push(row.model_year);

@@ -8,6 +8,8 @@ import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
+import { planFitment } from '../src/fitment/plan.js';
+import { applyReviewedNotes } from '../src/fitment/actions.js';
 import { fitmentReport } from '../src/fitment/report.js';
 import { processFitmentJob } from '../src/fitment/worker.js';
 import assert from 'node:assert/strict';
@@ -78,6 +80,7 @@ const mockResearch = {
     const material={kind:'diagram',source_url:pages[0]+'#position',caption:'Фильтр',view:'',group_name:'Масляная система',
       title:'Узел фильтра',code:'A1',configuration:'F1',callout:'03A',note:'Сверить на схеме'};
     const car={make:'Example',model:'Delta',generation:'II',modification:'Hybrid',year_from:'2021',year_to:'2023',
+      basis:'Таблица по полному номеру и модельным годам',checks:['trim'],restriction:'',
       market:'EU',verdict:'fits',note:'Тест',production_from:'2020-09',production_to:'2023-06-30',engine:'ABC',body:'',
       trim:'',transmission:'',drive:'',equipment:'',source_url:pages[0]};
     const knownCar={...car,make:'hONda',model:'ACCORD',generation:'ii',market:'USA',trim:'EXL',year_from:'2025',year_to:'2025',
@@ -1489,7 +1492,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       run=ok(await owner.request(history)).runs[0];
     }
     assert.equal(run.status,'completed');
-    assert.equal(run.prompt_version,8);
+    assert.equal(run.prompt_version,9);
     const job=async()=> (await db.query('SELECT * FROM fitment.jobs WHERE run_id=$1',[run.id])).rows[0];
     assert.equal((await job()).attempts,0);
     await db.query("UPDATE fitment.jobs SET retry_at=now()+interval '1 day' WHERE run_id<>$1",[run.id]);
@@ -1513,7 +1516,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     try {
       const card=(await storefront(c,storeQuery.parse({part:p.id,lang:'uk'})))!.card!;
       assert.ok(card.fitment.every(r=>r.compatibility.includes('уточніть обмеження')));
-      assert.doesNotMatch(JSON.stringify(card.fitment),/особым|ограничением|конструкции|needs_review/);
+      assert.ok(card.fitment.every(r=>r.compatibility.includes('Звірте комплектацію')));
+      assert.ok(result.claims.every((r:Json)=>r.guidance.basis.includes('Таблица')));
+      assert.doesNotMatch(JSON.stringify(card.fitment),/Таблица|особым|ограничением|конструкции|needs_review/);
       const selected=await storefront(c,storeQuery.parse({car:existing.id}));
       assert.ok(selected!.items!.some((r:Json)=>r.id===p.id));
     } finally {c.release();}
@@ -2893,7 +2898,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await saveBlock('fitment',{vehicles:[{...car,model:'Summit'},
         {...car,model:'Summit',year_from:'2024',year_to:'2024'},
         {...car,model:'Summit',engine:'XYZ'},
-        {...car,model:'Rapids',note:'Сведения каталога о применяемости. Проверить год и исполнение по VIN.'}]},7);
+        {...car,model:'Rapids',basis:'Каталог. МКПП исключена.',restriction:'no_manual',
+          checks:['position'],note:'Сведения каталога о применяемости. Проверить год и исполнение по VIN.'}]},7);
+      const guided={...car,model:'Highland',note:'',basis:'Таблица. МКПП исключена.',
+        checks:['market'],restriction:'no_manual'};
+      await submit(await input('fitment',{vehicles:[guided,{...guided,restriction:'no_automatic',basis:'АКПП исключена.'}]}),true);
       await new Promise<void>(resolve=>bridge.close(()=>resolve()));
       assert.equal((await read()).writable,false);
       const page=await call(notes,{parts:[p.id],limit:1});
@@ -2908,6 +2917,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(unresolved.items[0].configurations[0].note_kind,'unresolved');
       await call(notes,{parts:[p.id],unresolved_only:true,after:page.next},true);
       assert.equal(both.find(n=>n.note!==car.note).configurations[0].outcome,'ready');
+      assert.equal(both.find(n=>n.note!==car.note).configurations[0].guidance.restriction,'no_manual');
       const revised=await plan();
       assert.notEqual(annual.token,revised.token);
       assert.equal(revised.summary.ready,4);
@@ -2928,6 +2938,28 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const other=randomUUID();
       assert.deepEqual((await call(notes,{parts:[other]})).items,[]);
       await call(notes,{parts:[p.id,other],after:page.next},true);
+      // A scoped review is bound to the exact evidence, even when the
+      // same note appears in other years and ready siblings exist.
+      const connection=await pool.connect();
+      try {
+        await connection.query('BEGIN');
+        const key=(await connection.query("SELECT id FROM fitment.claims WHERE part_id=$1 AND model_year=2024",[p.id])).rows[0].id;
+        const decisions=new Map([[key,{category:'version' as const,checks:['trim' as const]}]]);
+        const result=await planFitment(connection,[p.id],()=>{throw new Error('scope');},undefined,decisions);
+        assert.deepEqual(result.preview.items.map(v=>v.model_year),[2024]);
+        await assert.rejects(applyReviewedNotes(connection,[p.id],decisions,'stale'),/changed/);
+        const applied=await applyReviewedNotes(connection,[p.id],decisions,result.preview.token);
+        assert.equal(applied.linked,1);
+        const saved=(await connection.query('SELECT snapshot,public_text FROM fitment.changes WHERE action_id=$1',[applied.action_id])).rows;
+        assert.equal(saved.length,1);
+        assert.equal(saved[0].snapshot.note,car.note);
+        assert.match(saved[0].public_text.uk,/Звірте комплектацію/);
+        assert.doesNotMatch(saved[0].public_text.ru,/опцией/);
+        await assert.rejects(applyReviewedNotes(connection,[p.id],decisions,result.preview.token),/changed/);
+      } finally {
+        await connection.query('ROLLBACK');
+        connection.release();
+      }
       await db.query("UPDATE fitment.claims SET revision=revision+1 WHERE part_id=$1 AND model='Summit'",[p.id]);
       await call(notes,{parts:[p.id],after:page.next},true);
       assert.equal((await call(notes,{parts:[p.id]})).items.length,1);
@@ -2961,6 +2993,8 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const ru=await visible('ru');
       assert.equal(ru.length,4);
       assert.ok(ru.some((r:Json)=>r.compatibility.includes('Сверьте модельный год')));
+      assert.equal(ru.filter((r:Json)=>r.compatibility.includes('Не подходит для автомобилей с механической коробкой передач. Сверьте место установки.')).length,2);
+      assert.doesNotMatch(JSON.stringify(ru),/МКПП исключена|Каталог|basis|guidance/);
       assert.doesNotMatch(JSON.stringify(ru),/Сведения каталога|источник|Только с опцией/);
       const editor=ok(await owner.request('/api/fitment/parts/'+p.id));
       assert.ok(editor.claims.some((r:Json)=>r.note.includes('Сведения каталога') && r.public_text.uk));

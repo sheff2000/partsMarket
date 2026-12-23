@@ -3,7 +3,7 @@ import {locate,locateInstructions} from './location.js';
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
 import { relation, proposal as relationProposal } from '../relations/claims.js';
-import { claim, proposed } from '../fitment/claims.js';
+import { guidedProposal, proposed, researchClaim, restrictionInstructions } from '../fitment/claims.js';
 import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
 
@@ -32,6 +32,7 @@ const fitment = z.strictObject({ ...common,vehicles:z.array(proposed) });
 const documentedFitment=fitment.extend({sources:z.array(source.extend({
   brand:z.string(),number:z.string(),origin:z.enum(['manufacturer','catalog','dealer','other']),
 }))});
+const guidedFitment=documentedFitment.extend({vehicles:z.array(guidedProposal)});
 const media = z.strictObject({ ...common, materials:z.array(z.strictObject({
   kind:mediaKind, source_url:z.string(), caption:z.string(), view:z.string(), group_name:z.string(),
   title:z.string(), code:z.string(), configuration:z.string(), callout:z.string(), note:z.string(),
@@ -103,6 +104,14 @@ const fitmentInstructions=[
   'Обоснование по странице запиши в sources.findings. Ограничения передай в полях условий, без ссылок и комментариев о поиске. Оставь note пустым. Если ограничение не помещается в эти поля или требует разбора, сохрани его в note для сверки. Отсутствие данных по другой версии не является исключением.',
   'Не переноси совместимость с аналогов, соседей по схеме, моделей того же поколения или платформы. Не делай вывод по VIN, не возвращай VIN и персональные сведения.',
 ].join('\n');
+const fitmentGuidance=[
+  'Для каждой строки заполни basis и checks. В basis кратко укажи, что именно на этой странице подтверждает вывод для данного артикула, автомобиля и модельных лет. Это обязательное внутреннее обоснование до 600 символов. Не прячь в нём ограничения.',
+  'В checks укажи только уместные коды того, что покупателю стоит дополнительно сверить. Если таких уточнений нет, верни []. Не добавляй общий список на всякий случай. Коды не подтверждают фактов и не заменяют поля условий.',
+  'Коды engine, transmission, body, trim, market, drive, equipment соответствуют одноимённым полям. production — дата выпуска, assembly — место сборки, cooling — система охлаждения, position — место установки, quantity — количество, dimensions — размеры, kit — состав комплекта, oe — оригинальный номер.',
+  'Например, при прямом подтверждении для двигателя 2.0 Hybrid запиши его в engine. Если стоит дополнительно сверить комплектацию, укажи checks=["trim"]. Отсутствие сведений о 1.5 Turbo не доказывает несовместимость.',
+  restrictionInstructions,
+  'Отдельные исключения передавай строками excluded с собственными условиями и основанием. Сомнения в марке, модели, модельном годе или артикуле обозначь uncertain. Не переноси годы между вариантами. Неразобранную оговорку сохрани в note для проверки, даже если в checks есть связанный код.',
+].join('\n');
 const mediaInstructions = [
   'Найди до 16 страниц с фотографиями конкретной детали, маркировкой и каталожными схемами. Для каждого материала укажи source_url страницы из sources. Не сочиняй адрес изображения. Не делай выводов о правах.',
   'kind: photo — деталь, marking — маркировка, installed — на машине, packaging — упаковка, diagram — схема, crop — фрагмент схемы, outline — контурный рисунок отдельной детали, location — ориентир. В caption дай короткую предметную подпись, в view — ракурс.',
@@ -139,7 +148,9 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const isClaude = providerOf(input.model) === 'anthropic';
   if (input.block==='translation' && !original) throw new SearchError('Нет русского текста для перевода.');
   const pageIdentity=input.block==='fitment' && input.prompt_version>=8;
-  const schema = { vehicle_copy, localization, translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment:pageIdentity?documentedFitment:fitment, relations, locate }[input.block];
+  const guided=pageIdentity && input.prompt_version>=9;
+  const fitmentSchema=guided?guidedFitment:pageIdentity?documentedFitment:fitment;
+  const schema = { vehicle_copy, localization, translation, text:copy, classification:taxonomy?guidedClassification:classification, specifications, media, fitment:fitmentSchema, relations, locate }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
   const classify = taxonomy ? typeInstructions + '\n' + [
     'Сначала сравни найденное назначение с taxonomy.types и taxonomy.category_paths. Используй существующий тип, его подходящие рекомендованные пути и точное написание рубрик. Не дублируй синонимом. Новую ветку предлагай только при необходимости, под ближайшим подходящим родителем.',
@@ -150,7 +161,8 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   ].join('\n') : input.prompt_version >= 3 ? typeInstructions : classificationInstructions;
   const task = { vehicle_copy:vehicleInstructions, localization:localizationInstructions, translation:translationInstructions, text:textInstructions, classification:classify, specifications:specificationInstructions, media:mediaInstructions, fitment:fitmentInstructions, relations:relationInstructions,locate:locateInstructions }[input.block];
   const instructions = translating || vision || input.block==='vehicle_copy' ? task : guidance + '\n' + task +
-    (pageIdentity?'\nДля каждой страницы укажи в sources бренд детали и полный артикул с ведущими нулями (brand, number) именно как на странице. Не подставляй из запроса. Если не видны, оставь пустыми. origin — manufacturer для изготовителя, catalog для каталога деталей, dealer для дилера, other для остальных и при сомнении.':'');
+    (pageIdentity?'\nДля каждой страницы укажи в sources бренд детали и полный артикул с ведущими нулями (brand, number) именно как на странице. Не подставляй из запроса. Если не видны, оставь пустыми. origin — manufacturer для изготовителя, catalog для каталога деталей, dealer для дилера, other для остальных и при сомнении.':'')+
+    (guided?'\n'+fitmentGuidance:'');
   const payload = JSON.stringify(input.block==='vehicle_copy'?
     {make:input.brand,model:input.number,model_year:input.model_year}:input.block==='localization'?context.phrases:translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, vehicle_vocabulary, callout:vision?.callout });
   const limit = vision ? 1800 : translating ? 5000 : 8500;
@@ -268,7 +280,7 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     if ('vehicles' in result) {
       const allowed=new Set(result.sources.map(s=>s.url)), count=result.vehicles.length;
       result.vehicles=result.vehicles.flatMap(({source_url,...data})=>{
-        const url=canonical(source_url), checked=claim.safeParse(data);
+        const url=canonical(source_url), checked=researchClaim.safeParse(data);
         if (!url || !allowed.has(url) || !checked.success) return [];
         return [{...checked.data,source_url:url}];
       }).slice(0,64);

@@ -1,9 +1,10 @@
-import { needsEvidenceCheck, noteKind, reminder } from './notes.js';
+import { checkedGuidance, conflictingGuidance, type ReviewedNote } from './guidance.js';
+import { noteKind, reminder } from './notes.js';
 import { fitmentWording } from './wording.js';
 
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v3';
+export const fitmentRule='annual-fitment-v4';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
@@ -12,7 +13,7 @@ export type Evidence={
   protected:boolean; stale:boolean; conflict:boolean; page:'exact'|'missing'|'mismatch'|'weak';
   run_id?:string|null; findings?:string|null; incomplete?:boolean;
   original_make?:string;original_model?:string;original_year?:number|null;
-  make?:string;model?:string;
+  make?:string;model?:string;guidance?:unknown;
 };
 export type Spelling={scope:string;key:string};
 
@@ -58,7 +59,7 @@ type Reason='protected'|'stale'|'conflict'|'excluded'|'undated_exclusion'|'uncer
 export const classifyNote=(row:Evidence)=>noteKind(row.note,row.make??row.display_make,row.model??row.display_model);
 export const noteKey=(row:Evidence)=>JSON.stringify([row.part_id,row.run_id,row.source_id,row.note]);
 const detailsKey=(row:Evidence)=>JSON.stringify(Object.entries(row.details).sort(([a],[b])=>a<b?-1:a>b?1:0));
-export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
+export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean,reviewed?:ReadonlyMap<string,ReviewedNote>) {
   const groups=new Map<string,Evidence[]>();
   const undated=new Set<string>(),protectedKeys=new Set<string>();
   for(const row of rows) {
@@ -78,15 +79,19 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
     if(protectedKeys.has(JSON.stringify([first.part_id,first.make_key,first.model_key,first.model_year]))) reasons.add('protected');
     if(undated.has(JSON.stringify([first.part_id,first.make_key,first.model_key]))) reasons.add('undated_exclusion');
     const bundles=new Map<string,Evidence[]>();
+    const hints=[];
     for(const row of group) {
       if(row.protected || row.decision!=='pending') reasons.add('protected');
       if(row.stale) reasons.add('stale');
       if(row.conflict) reasons.add('conflict');
       if(row.decision!=='pending') continue;
       if(row.verdict!=='fits') reasons.add(row.verdict);
-      if(classifyNote(row)==='unresolved') reasons.add('note');
+      const reviewedNote=reviewed?.get(row.id);
+      if(classifyNote(row)==='unresolved' && !reviewedNote) reasons.add('note');
       if(row.incomplete) reasons.add('incomplete');
-      if(row.findings && needsEvidenceCheck(row.findings,row.details)) reasons.add('findings');
+      const hint=checkedGuidance(row);
+      if(!hint || (hint.restriction && row.page!=='exact')) reasons.add('findings');
+      else hints.push({details:row.details,hint:reviewedNote??hint});
       if(suspect(row)) reasons.add('name');
       if(Object.values(row.details).some(value=>typeof value!=='string' || /https?:|www\.|[<>@]/i.test(value))) reasons.add('unsafe_details');
       if(row.page==='mismatch') reasons.add('mismatch');
@@ -95,6 +100,7 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean) {
       if(!bundles.has(key)) bundles.set(key,[]);
       bundles.get(key)!.push(row);
     }
+    if(conflictingGuidance(hints)) reasons.add('conflict');
     // Each configuration needs its own evidence. A second, weaker page does
     // not disqualify direct evidence for exactly the same conditions.
     const conditions=[...bundles.values()].map(bundle=>{

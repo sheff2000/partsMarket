@@ -98,7 +98,12 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     const urls = !('sources' in result) ? [] : run.block==='vehicle_copy'
       ? result.sources.map(s=>s.url) : await recordSources(db,run,result.sources);
     if ('relations' in result) Object.assign(output,{drafted:await saveRelations(db,run,result.relations)});
-    if ('vehicles' in result) Object.assign(output,{drafted:await saveLeads(db,run,result.vehicles)});
+    if ('vehicles' in result) {
+      const {drafted,guidanceConflict}=await saveLeads(db,run,result.vehicles);
+      Object.assign(output,{drafted});
+      if(guidanceConflict) Object.assign(output,{fitment_incomplete:true,
+        uncertainty:result.uncertainty+' Для одной применяемости на той же странице указаны разные оговорки. Сверьте строки перед привязкой.'});
+    }
     if ('attributes' in result) Object.assign(output,{drafted:await draftValues(db,run,result.attributes)});
     if ('materials' in result) await draftMedia(db,run,result.materials);
     if ('name' in result && (result.name.trim() || result.short_description.trim())) {
@@ -129,7 +134,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9)
         AND (q.block NOT IN ('specifications','fitment') OR NOT EXISTS (
           SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
             AND t.block='classification' AND t.status='running'))

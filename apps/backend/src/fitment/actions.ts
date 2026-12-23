@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Fail, Route } from '../catalog/routes.js';
+import { reviewedNote, type ReviewedNote } from './guidance.js';
 import { fitmentRule } from './assessment.js';
 import { fitmentSelection, planFitment } from './plan.js';
 
@@ -53,6 +54,25 @@ async function commitLinks(c:Client,id:string,actor:string,method:string,request
     if(saved.rowCount!==item.claims.length) throw new Error('Claim changed');
   }
   return result;
+}
+
+// Local maintenance on an explicitly reviewed set of old Codex observations.
+// The caller supplies a transaction and the token from a read-only plan.
+// No draft, MCP tool or HTTP request accepts reviewed notes.
+export async function applyReviewedNotes(c:Client,ids:string[],notes:ReadonlyMap<string,ReviewedNote>,token:string) {
+  const {parts}=fitmentSelection.parse({parts:ids});
+  const reviewed=new Map([...notes].map(([id,n])=>[uuid.parse(id),reviewedNote.parse(n)]));
+  await lock(c,parts);
+  const {preview,candidates}=await planFitment(c,parts,()=>{throw new Error('Review scope changed');},undefined,reviewed);
+  if(!candidates.length || token!==preview.token) throw new Error('Reviewed batch changed');
+  const claims=candidates.flatMap(item=>item.claims.map(r=>r.id));
+  const owners=await c.query(`SELECT r.started_by,count(*)::int AS n FROM fitment.claims f
+    JOIN enrichment.runs r ON r.id=f.run_id JOIN staff.users u ON u.id=r.started_by
+    WHERE f.id=ANY($1::uuid[]) AND r.origin='codex_mcp' AND u.is_codex AND u.status='disabled'
+    GROUP BY r.started_by`,[claims]);
+  if(owners.rowCount!==1 || owners.rows[0].n!==claims.length) throw new Error('Unexpected observation origin');
+  return commitLinks(c,randomUUID(),owners.rows[0].started_by,'batch',
+    {selection:{parts},token,reviewed:Object.fromEntries(reviewed)},candidates);
 }
 
 // Invoked only by the local worker after the draft transaction has committed.

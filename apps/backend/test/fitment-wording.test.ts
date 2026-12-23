@@ -84,3 +84,16 @@ it('replaces the entire incomplete wording with a safe warning and flags it for 
   assert.doesNotMatch(text.ru+text.uk,/VIN|2\.0|https|год|рік|сверить/);
   assert.deepEqual(buyerFitment({note:'Служебные данные'},null),text);
 });
+
+it('keeps version names, engine power and check templates when a code cannot be translated',()=>{
+  const copy=fitmentWording({trim:'Pure, Luxe, Rock Creek, Premium Select',engine:'1.2 A12B1 53 kW',market:'MEX/LAM'})!;
+  assert.match(copy.uk,/1.2 A12B1, 53 kW/);
+  assert.match(copy.ru,/Pure, Luxe, Rock Creek, Premium Select/);
+  assert.match(fitmentWording({engine:'2.0 и 2.5 бензин, 2.2 дизель'})!.uk,/2.0, 2.5 \(бензин\), 2.2 \(дизель\)/);
+  assert.equal(fitmentWording({engine:'unknown 123 kW'}),null);
+  assert.match(fitmentWording({engine:'3.3 G6DB 173 kW'})!.uk,/3.3 G6DB, 173 kW/);
+  assert.equal(fitmentWording({engine:'DB 123 kW'}),null);
+  const warning=buyerFitment({equipment:'неизвестный код'},null,{ru:'МКПП исключена.',uk:'МКПП виключена.'});
+  assert.match(warning.uk,/МКПП виключена/);
+  assert.equal(warning.needs_review,true);
+});

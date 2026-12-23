@@ -50,10 +50,10 @@ function annualGroups(claims:pg.QueryResultRow[]) {
 
 async function read(c:pg.PoolClient,id:string) {
   const automatic=(await c.query("SELECT to_regclass('fitment.changes') IS NOT NULL AS ready")).rows[0].ready;
-  const claims=(await c.query(`SELECT f.*,a.certainty${automatic?',x.action_id,x.public_text':''}
-    FROM fitment.review_claims f LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
+  const claims=(await c.query(`SELECT f.*,to_jsonb(original)->'guidance' AS guidance,a.certainty${automatic?',x.action_id,x.public_text':''}
+    FROM fitment.review_claims f JOIN fitment.claims original ON original.id=f.id LEFT JOIN fitment.active_links a ON a.part_id=f.part_id AND a.vehicle_id=f.vehicle_id
     ${automatic?'LEFT JOIN fitment.changes x ON x.claim_id=f.id AND x.revision_after=f.revision':''}
-    WHERE f.part_id=$1 ORDER BY vehicles.name_key(display_make),vehicles.name_key(display_model),f.model_year,f.updated_at,f.id`,[id])).rows;
+    WHERE f.part_id=$1 ORDER BY vehicles.name_key(f.display_make),vehicles.name_key(f.display_model),f.model_year,f.updated_at,f.id`,[id])).rows;
   const latest=(await c.query(`SELECT r.result->>'uncertainty' AS uncertainty,jsonb_array_length(r.result->'vehicles') AS total
     FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
     JOIN catalog.part_numbers n ON n.id=p.primary_number_id WHERE r.part_id=$1 AND r.block='fitment' AND r.status='completed'

@@ -88,3 +88,28 @@ it('respects the original key of a manager correction and flags cross-script loo
   assert.equal(pendingText.outcome,'ready');
   assert.equal(pendingText.conditions[0]!.wording,null);
 });
+
+it('accepts structured reminders without clearing residual doubt or a contradictory source',()=>{
+  const guidance={basis:'Страница с полным номером и перечнем моделей.',checks:['trim']};
+  assert.equal(group({guidance})[0]!.outcome,'ready');
+  assert.equal(group({guidance,note:'Кроме версий с АКПП'})[0]!.outcome,'check_notes');
+  for(const basis of ['Только для версии GT','Не подходит','Год не подтверждён','Предположительно аналог'])
+    assert.equal(group({guidance:{...guidance,basis}})[0]!.outcome,'review');
+  assert.equal(group({guidance:{...guidance,checks:['other']}})[0]!.outcome,'review');
+  assert.equal(group({guidance:{...guidance,restriction:'tow_hook'}})[0]!.outcome,'review');
+});
+
+it('guards gearbox exclusions across the entire annual pair and requires explicit corroboration',()=>{
+  const guidance={basis:'Строка по артикулу. МКПП исключена.',restriction:'no_manual',checks:[]};
+  assert.equal(group({guidance})[0]!.outcome,'ready');
+  for(const basis of ['','Таблица.  Прямое совпадение.','МКПП не указана.','Не подтверждено, что МКПП исключена.',
+    'МКПП исключена для седана.','МКПП исключена. Кроме версии GT.'])
+    assert.equal(group({guidance:{...guidance,basis}})[0]!.outcome,'review',basis);
+  assert.equal(group({guidance,findings:'Только для другой модели'})[0]!.outcome,'review');
+  for(const transmission of ['МКПП','6MT','АКПП / МКПП'])
+    assert.equal(group({guidance},{id:'2',details:{transmission}})[0]!.outcome,'review');
+  const other={basis:'Подтверждена МКПП, по АКПП нет данных.',restriction:'manual_only_evidence',checks:[]};
+  assert.equal(group({guidance:other})[0]!.outcome,'ready');
+  assert.equal(group({guidance},{id:'2',guidance:other})[0]!.outcome,'review');
+  assert.equal(group({guidance},{id:'2',guidance:other,model_year:2024})[0]!.outcome,'ready');
+});

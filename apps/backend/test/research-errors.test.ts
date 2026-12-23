@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { searchPart, SearchError } from '../src/enrichment/search.js';
+import { conditions, researchClaim, saveLeads } from '../src/fitment/claims.js';
+import { inputs } from '../src/mcp/contract.js';
+import type pg from 'pg';
 
 it('explains provider and structured output failures without returning response bodies or credentials',async()=>{
   const input={brand:'Example',number:'01',block:'specifications',model:'claude-haiku-5-5',prompt_version:3} as const;
@@ -32,4 +35,93 @@ it('sends the same fitment vocabulary to Claude and still requires web evidence'
   };
   await assert.rejects(searchPart(input,'secret',request,{vehicle_vocabulary}),/Нет подтверждения веб-поиска/);
   assert.deepEqual(sent,vehicle_vocabulary);
+});
+
+const url='https://example.org/catalog/01';
+const source={url,source_name:'Catalog',original_name:'Filter',findings:'Применяемость',
+  origin:'catalog',brand:'Example',number:'01'};
+const vehicle={make:'Example',model:'Delta',year_from:'2022',year_to:'2023',verdict:'fits',
+  engine:'2.0',generation:'',modification:'',market:'',body:'',trim:'',transmission:'',drive:'',
+  production_from:'',production_to:'',equipment:'',note:'',source_url:url};
+const guidance={basis:'Таблица по полному номеру. МКПП исключена.',checks:['trim','oe'],restriction:'no_manual'};
+async function research(prompt_version:number,vehicles:object[]) {
+  const input={brand:'Example',number:'01',block:'fitment',model:'gpt-5.4-mini',prompt_version} as const;
+  let required:string[]=[];
+  const {result}=await searchPart(input,'unused',async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    required=body.text.format.schema.properties.vehicles.items.required;
+    return Response.json({status:'completed',output:[
+      {type:'web_search_call',status:'completed',action:{url}},
+      {type:'message',content:[{type:'output_text',text:JSON.stringify({vehicles,sources:[source],uncertainty:''})}]},
+    ]});
+  });
+  assert.ok('vehicles' in result);
+  return {required,result};
+}
+
+it('keeps the v8 vehicle contract and requires per-row guidance for v9',async()=>{
+  const old=await research(8,[vehicle]);
+  assert.deepEqual(old.result.vehicles,[vehicle]);
+  const row={...vehicle,...guidance};
+  const current=await research(9,[row]);
+  assert.deepEqual(current.result.vehicles,[row]);
+  for(const key of Object.keys(guidance)) {
+    assert.ok(!old.required.includes(key));
+    assert.ok(current.required.includes(key));
+    await assert.rejects(research(9,[{...row,[key]:undefined}]),SearchError);
+  }
+  for(const invalid of [{checks:['VIN']},{restriction:'tow_hook'}])
+    await assert.rejects(research(9,[{...row,...invalid}]),SearchError);
+  const {result}=await research(9,[row,{...row,basis:' '},{...row,basis:'x'.repeat(601)},
+    {...row,verdict:'excluded'},{...row,verdict:'uncertain'}]);
+  assert.deepEqual(result.vehicles,[row]);
+  assert.ok('fitment_incomplete' in result && result.fitment_incomplete);
+});
+
+it('accepts old and new MCP vehicles and keeps guidance outside conditions and proposal identity',async()=>{
+  const draft={part_id:'00000000-0000-4000-8000-000000000001',brand:'Example',number:'01',
+    part_revision:'1',brand_revision:'1',snapshot:'a'.repeat(64),block:'fitment',unknown:[],
+    sources:[{...source,accessed_on:'2025-01-01'}]};
+  const parse=(extra:object)=>inputs.save_research_draft.parse({...draft,vehicles:[{...vehicle,...extra}]});
+  assert.throws(()=>parse({checks:['other']}));
+  assert.throws(()=>parse({basis:'x'.repeat(601)}));
+  const rows=[{},guidance,{checks:['body']},{basis:'Подтверждена АКПП, по МКПП нет данных.',restriction:'auto_only_evidence'}]
+    .map(extra=>{
+      const {source_url,...fields}=parse(extra).vehicles![0]!;
+      const row=researchClaim.parse(fields);
+      assert.deepEqual(conditions(row),{engine:'2.0'});
+      return {...row,source_url};
+    });
+  const {source_url,...base}=rows[0]!;
+  assert.equal(researchClaim.safeParse({...base,restriction:'no_manual'}).success,false);
+  const calls:{sql:string;params:unknown[]}[]=[];
+  const client={query:async(sql:string,params:unknown[])=>{
+    calls.push({sql,params});
+    return {rows:[{drafted:1,prior:[]}]};
+  }} as unknown as pg.PoolClient;
+  await saveLeads(client,{...draft,id:'run',brand_id:'brand',started_by:'actor'},rows);
+  assert.doesNotMatch(calls[0]!.sql,/updated_by,guidance/);
+  assert.equal(new Set(calls.map(c=>c.params[10])).size,1);
+  for(const call of calls) assert.deepEqual(call.params[8],{engine:'2.0'});
+  assert.deepEqual(calls[1]!.params[15],guidance);
+  assert.deepEqual(calls[2]!.params[15],{basis:'',checks:['body']});
+  assert.deepEqual(calls[3]!.params[15],{basis:rows[3]!.basis,checks:[],restriction:'auto_only_evidence'});
+});
+
+it('does not silently discard changed guidance on overlapping years of one source',async()=>{
+  const {source_url,...data}=vehicle;
+  const row={source_url,...researchClaim.parse({...data,...guidance})};
+  const run={id:'run',part_id:'part',brand_id:'brand',brand:'Example',number:'01',started_by:'actor'};
+  async function repeat(same_run:boolean,old:object) {
+    const client={query:async()=>({rows:[{drafted:0,prior:[{same_run,guidance:old}]}]})} as unknown as pg.PoolClient;
+    return (await saveLeads(client,run,[row])).guidanceConflict;
+  }
+  assert.equal(await repeat(true,{...guidance,checks:['oe','trim']}),false);
+  assert.equal(await repeat(true,{...guidance,basis:'Другая строка каталога'}),true);
+  assert.equal(await repeat(false,{...guidance,basis:'Иная формулировка'}),false);
+  for(const current of [true,false]) {
+    assert.equal(await repeat(current,{...guidance,restriction:'auto_only_evidence'}),true);
+    assert.equal(await repeat(current,{...guidance,checks:['trim']}),true);
+    assert.equal(await repeat(current,{}),true);
+  }
 });

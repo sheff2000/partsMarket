@@ -1,5 +1,5 @@
 import { relation } from '../relations/claims.js';
-import { proposed } from '../fitment/claims.js';
+import { optionalGuidance, proposed } from '../fitment/claims.js';
 import { z } from 'zod';
 import { dirname, resolve } from 'node:path';
 
@@ -38,6 +38,7 @@ const material=z.strictObject({
   code:blank(100),configuration:blank(300),callout:blank(60),note:blank(1000),
 }).refine(m=>['diagram','crop'].includes(m.kind) || !(m.group_name || m.title || m.code || m.callout));
 const vehicle=proposed.extend({
+  ...optionalGuidance,
   source_url:field(2048),make:field(100),model:field(100),note:blank(1200),
   generation:blank(100),modification:blank(160),year_from:blank(4),year_to:blank(4),
   market:blank(100),production_from:blank(10),production_to:blank(10),engine:blank(160),
