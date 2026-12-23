@@ -72,7 +72,7 @@ function descriptionDecision(host,parts,onComplete=renderPage) {
       const copy=item.copy;
       return el('div',{class:'copy-report-row'},
         el('div',{},link,el('small',{class:'help'},item.type_name||'Тип не определён')),
-        ready?el('strong',{class:'copy-result'},'Готово к публикации'):
+        ready?el('strong',{class:'copy-result'},item.refresh?'Обновить автоописание':'Готово к публикации'):
           el('div',{},explanation(item)||'Сохранённые данные без изменений'),
         ready && copy?el('details',{class:'copy-report-text'},
           el('summary',{},'Описания на двух языках'),
@@ -83,7 +83,8 @@ function descriptionDecision(host,parts,onComplete=renderPage) {
   }
   function report() {
     const {summary,items}=plan;
-    status('Деталей — '+summary.parts+' · Готово к публикации — '+summary.ready+' · На сверку — '+summary.review);
+    status('Деталей — '+summary.parts+' · Готово к публикации — '+summary.ready+
+      (summary.refresh?' (обновлений — '+summary.refresh+')':'')+' · На сверку — '+summary.review);
     if(summary.ready) body.append(el('p',{},'Подготовленные описания появятся на витрине. Ручные тексты сохраняются. Платный поиск не запускается.'));
     const ready=items.filter(item=>item.outcome==='ready');
     const review=items.filter(item=>item.outcome==='review');

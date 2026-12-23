@@ -12,7 +12,7 @@ import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
 import { context, digest, fail } from './read.js';
 
-async function author(db:pg.PoolClient):Promise<string> {
+export async function author(db:pg.PoolClient):Promise<string> {
   const lookup = "SELECT id FROM staff.users WHERE is_codex AND status='disabled'";
   const existing=(await db.query(lookup)).rows[0];
   if(existing) return existing.id;

@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
+import { typeSocket } from '../src/mcp/contract.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
 import { planFitment } from '../src/fitment/plan.js';
@@ -2668,7 +2669,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await client.connect(new StdioClientTransport({command:process.execPath,
         args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
       const {tools}=await client.listTools();
-      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_fitment_notes','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','save_research_draft','search_parts']);
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_fitment_notes','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','get_type_template','save_research_draft','save_type_template_draft','search_parts']);
       const call=async(name:string,args:Json,error=false)=>{
         const r=await client.callTool({name,arguments:args});
         const first=r.content[0];
@@ -2809,6 +2810,85 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     } finally {
       await client.close();
       await new Promise<void>(resolve=>bridge.close(()=>resolve()));
+      await rmdir(dir);
+    }
+  });
+  it('limits MCP template editing to one explicitly scoped type and saves only drafts',async()=>{
+    const name='Тестовый тип шаблона '+randomUUID();
+    const type=ok(await owner.request(tax+'/types','POST',{name,category_ids:[]})).type;
+    const other=ok(await owner.request(tax+'/types','POST',{name:name+' другой',category_ids:[]})).type;
+    const p=await part(undefined,'MCP-TEMPLATE');
+    ok(await classify(p,'0',type.id,[]));
+    const queue=async()=> (await db.query('SELECT * FROM content.generation_jobs WHERE part_id=$1',[p.id])).rows;
+    const queuedBefore=await queue();
+    const openaiBefore=researchRequests.length,claudeBefore=claudeRequests.length;
+    const dir=await mkdtemp('/tmp/pm-type-');
+    const path=dir+'/test.sock';
+    await assert.rejects(startBridge(pool,path,['--type',name+' неизвестный']));
+    const reader=await startBridge(pool,path,[]);
+    let bridge:Server|undefined;
+    const client=new Client({name:'partsmarket-template-test',version:'1'});
+    const scopedClient=new Client({name:'partsmarket-scoped-template-test',version:'1'});
+    try {
+      await client.connect(new StdioClientTransport({command:process.execPath,
+        args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
+      const call=async(name:string,args:Json,error=false,connection=client)=>{
+        const result=await connection.callTool({name,arguments:args});
+        const first=result.content[0];
+        assert.ok(first?.type==='text');
+        assert.equal(!!result.isError,error,first.text);
+        return error ? first.text : JSON.parse(first.text);
+      };
+      const tools=(await client.listTools()).tools;
+      assert.equal(tools.find(t=>t.name==='get_type_template')?.annotations?.readOnlyHint,true);
+      assert.equal(tools.find(t=>t.name==='save_type_template_draft')?.annotations?.readOnlyHint,false);
+      const read=(type_id:string)=>call('get_type_template',{type_id});
+      const initial=await read(type.id);
+      assert.equal(initial.writable,false);
+      assert.equal(initial.revision,'0');
+      assert.equal(initial.draft,null);
+      const ru={name:'Тестовая деталь',short_description:'Элемент узла.',purpose:'Служит частью узла.',features:'',checks:''};
+      const uk={name:'Тестова деталь',short_description:'Елемент вузла.',purpose:'Слугує частиною вузла.',features:'',checks:''};
+      const payload={type_id:type.id,type_revision:initial.type.revision,revision:initial.revision,ru,uk};
+      const draft=(args:Json,error=false)=>call('save_type_template_draft',args,error);
+      await draft(payload,true);
+      bridge=await startBridge(pool,path,['--type',name]);
+      await scopedClient.connect(new StdioClientTransport({command:process.execPath,
+        args:['--import','tsx','apps/backend/src/mcp/stdio.ts',typeSocket(path,type.id)]}));
+      assert.equal((await read(type.id)).writable,true);
+      assert.equal((await read(other.id)).writable,false);
+      assert.equal((await call('get_part',{part_id:p.id},false,scopedClient)).writable,false);
+      const unrelated=await read(other.id);
+      await draft({...payload,type_id:other.id,type_revision:unrelated.type.revision},true);
+      await draft({...payload,publish:true},true);
+      await draft({...payload,ru:{...ru,checks:'https://example.org/'}},true);
+      const saved=await draft(payload);
+      assert.equal(saved.writable,true);
+      assert.equal(saved.revision,'1');
+      assert.deepEqual(saved.draft,{ru,uk});
+      assert.equal(saved.approved,null);
+      assert.deepEqual(await read(type.id),saved);
+      assert.deepEqual((await db.query(`SELECT v.revision,v.method,u.is_codex
+        FROM content.type_template_versions v JOIN staff.users u ON u.id=v.actor_id WHERE v.type_id=$1`,[type.id])).rows,
+        [{revision:'1',method:'codex_mcp',is_codex:true}]);
+      await draft(payload,true);
+      assert.equal((await read(other.id)).draft,null);
+      assert.deepEqual(await queue(),queuedBefore);
+      assert.equal(researchRequests.length,openaiBefore);
+      assert.equal(claudeRequests.length,claudeBefore);
+      ok(await owner.request(tax+'/types/'+type.id,'PUT',{name,description:'Изменение типа.',category_ids:[],revision:type.revision}));
+      const changed=await read(type.id);
+      assert.equal(changed.writable,false);
+      await draft({...payload,type_revision:changed.type.revision,revision:changed.revision},true);
+      await scopedClient.close();
+      await new Promise<void>(resolve=>bridge!.close(()=>resolve()));
+      bridge=undefined;
+      assert.equal((await read(type.id)).writable,false);
+    } finally {
+      await scopedClient.close();
+      await client.close();
+      if(bridge) await new Promise<void>(resolve=>bridge!.close(()=>resolve()));
+      await new Promise<void>(resolve=>reader.close(()=>resolve()));
       await rmdir(dir);
     }
   });

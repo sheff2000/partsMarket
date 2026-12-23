@@ -31,16 +31,30 @@ async function taxonomyDirectory({ kind, id, params }) {
   const listPath = catalogPath(kind);
   if (!categories && !id && params.get('groups')==='1') return taxonomyGroupsPage(data);
   if (id) {
-    if (!manage) throw new Error('Нет разрешения на редактирование каталога.');
     const entry = data[kind].find(item => item.id === id);
     if (!entry && id !== 'new') throw new Error('Запись не найдена.');
+    if (!categories && entry && params.get('template')==='1') return typeTemplateEditor(entry);
+    if (!manage) throw new Error('Нет разрешения на редактирование каталога.');
     return section(entry ? 'Изменить · ' + (entry.path || entry.name) : add,
-      taxonomyEditor(kind, data, entry, params.get('parent_id'), null, catalogLink('Отмена', listPath)));
+      taxonomyEditor(kind, data, entry, params.get('parent_id'), null, catalogLink('Отмена', listPath)),
+      !categories && entry ? catalogLink('Шаблон RU / UA', typeTemplatePath(entry.id)) : null);
   }
   const results = el('div', { class: 'tax-list' });
   const paths = new Map(data.categories.map(c => [c.id, c.path]));
-  function render(query) {
-    const items = data[kind].filter(item => taxonomyMatches([item.path||item.name,...(item.aliases||[])].join(' '), query));
+  let templates = null, templateError = '';
+  if (!categories) {
+    try {
+      const response = await api('/api/content/type-templates');
+      templates = new Map(response.items.map(item => [item.type_id, item]));
+    } catch (error) { templateError = errorText(error); }
+  }
+  let query='', templateFilter='';
+  const filterStatus = !categories && templates ? catalogSelect('Состояние шаблона', 'template_status',
+    [['','Все шаблоны'],['missing','Без шаблона'],['draft','Черновик'],['approved','Утверждён'],
+      ['draft_with_approved','Действует, есть новый черновик'],['withdrawn','Отозван'],['type_changed','Тип изменён']]) : null;
+  function render() {
+    const items = data[kind].filter(item => taxonomyMatches([item.path||item.name,...(item.aliases||[])].join(' '), query) &&
+      (!templateFilter || (templates.get(item.id)?.status||'missing')===templateFilter));
     results.replaceChildren(...items.map(item => {
       const url = catalogPath(kind, item.id);
       const filter = new URLSearchParams({ [categories ? 'category_id' : 'type_id']: item.id });
@@ -50,23 +64,31 @@ async function taxonomyDirectory({ kind, id, params }) {
         manage ? catalogLink(name, url) : el('strong', {}, name),
         item.description ? el('div', { class: 'muted' }, item.description) : null,
         !categories&&item.aliases?.length?el('div',{class:'help'},'Варианты названия — '+item.aliases.join(' · ')):null,
+        !categories && templates ? typeTemplateStatus(templates.get(item.id) || {status:'missing'}) : null,
         categories ? el('div', { class: 'help' }, 'Порядок: ', item.sort_order)
           : el('div', { class: 'help' }, item.category_ids.length ? item.category_ids.map(key => paths.get(key)).join(' · ') : 'Без рекомендаций'));
       if (categories && !query.trim()) label.style.paddingInlineStart = Math.min(item.depth, 8) * 0.9 + 'rem';
       return el('div', { class: 'tax-row' }, label, el('div', { class: 'actions' },
         catalogLink('Запчасти', catalogPath('parts', '', filter)),
+        !categories ? catalogLink('Шаблон RU / UA', typeTemplatePath(item.id)) : null,
         manage && categories ? catalogLink('+ Подкатегория', catalogPath(kind, 'new', new URLSearchParams({ parent_id: item.id }))) : null,
         manage ? catalogLink('Изменить', url) : null,
         manage && categories && data.categories.length>1 ? el('button',{type:'button',class:'tax-merge-link',
           'aria-label':'Объединить ветку '+item.path,onClick:()=>taxonomyMerge(item,data.categories)},'Объединить') : null));
     }));
-    if (!items.length) results.append(el('p', { class: 'muted' }, query ? 'Ничего не найдено.' : 'Справочник пока пуст.'));
+    if (!items.length) results.append(el('p', { class: 'muted' }, query || templateFilter ? 'Ничего не найдено.' : 'Справочник пока пуст.'));
   }
-  render('');
+  const search = taxonomySearch(categories ? 'Поиск по названию и пути' : 'Поиск по названию типа', value => {query=value; render();});
+  if(filterStatus) search.id='type-template-search';
+  if(filterStatus) filterStatus.querySelector('select').addEventListener('change',event=>{templateFilter=event.target.value;render();});
+  render();
   return section(title, el('div', {}, el('p', { class: 'muted' }, categories
     ? 'Перенос категории меняет путь всей ветки. Привязки запчастей сохраняются.'
     : 'Тип определяет характеристики детали и рекомендованные категории.'),
-    taxonomySearch(categories ? 'Поиск по названию и пути' : 'Поиск по названию типа', render), results),
+    templateError ? el('div',{class:'notice error',role:'alert'},'Состояния шаблонов недоступны. ',templateError,' ',
+      el('button',{type:'button',onClick:()=>renderPage()},'Обновить')) : null,
+    filterStatus ? el('div',{class:'fields type-template-filter'},
+      el('div',{class:'field'},el('label',{htmlFor:'type-template-search'},'Поиск по названию типа'),search),filterStatus) : search, results),
     el('div',{class:'actions'},!categories ? catalogLink('Группы предложений ИИ',catalogPath('types','',new URLSearchParams({groups:'1'})),{class:'catalog-action-link'}) : null,
       manage ? catalogLink(add, catalogPath(kind, 'new'), {class:'catalog-action-link primary'}) : null));
 }

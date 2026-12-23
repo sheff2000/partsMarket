@@ -2,61 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { Fail } from '../catalog/routes.js';
 import { fingerprint } from '../taxonomy/tree.js';
+import { renderTypeTemplate, type GeneratedCopy, type TemplatePayload } from './template-copy.js';
+export type { LocalizedCopy, GeneratedCopy } from './template-copy.js';
 
-export const generatedCopyRule='generated-copy-v1';
-export type LocalizedCopy={name:string;short_description:string;description:string};
-export type GeneratedCopy={ru:LocalizedCopy;uk:LocalizedCopy};
-type TemplateWords=[name:string,summary:string,purpose:string,check:string,feature?:string];
-type Template={ru:TemplateWords;uk:TemplateWords};
-
-const templates:Record<string,Template>={
-  'Радиатор охлаждения двигателя':{
-    ru:['Радиатор охлаждения двигателя','Радиатор для контура охлаждения двигателя.','Отводит тепло из системы охлаждения двигателя.','Сверьте размеры, расположение патрубков и креплений.'],
-    uk:['Радіатор охолодження двигуна','Радіатор для контуру охолодження двигуна.','Відводить тепло із системи охолодження двигуна.','Звірте розміри, розташування патрубків і кріплень.'],
-  },
-  'Радиатор охлаждения инвертора':{
-    ru:['Радиатор охлаждения инвертора','Радиатор для контура охлаждения инвертора.','Отводит тепло из системы охлаждения инвертора.','Сверьте контур охлаждения, размеры, расположение патрубков и креплений.'],
-    uk:['Радіатор охолодження інвертора','Радіатор для контуру охолодження інвертора.','Відводить тепло із системи охолодження інвертора.','Звірте контур охолодження, розміри, розташування патрубків і кріплень.'],
-  },
-  'Усилитель бампера переднего':{
-    ru:['Усилитель переднего бампера','Элемент конструкции переднего бампера.','Предназначен для усиления конструкции переднего бампера.','Сверьте исполнение кузова и конструкцию креплений усилителя.'],
-    uk:['Підсилювач переднього бампера','Елемент конструкції переднього бампера.','Призначений для підсилення конструкції переднього бампера.','Звірте виконання кузова та конструкцію кріплень підсилювача.'],
-  },
-  'Крыло переднее':{
-    ru:['Переднее крыло','Передняя наружная панель кузова.','Формирует внешнюю поверхность кузова.','Сверьте сторону установки, исполнение кузова и расположение креплений.','Расположено возле передней колесной арки.'],
-    uk:['Переднє крило','Передня зовнішня панель кузова.','Формує зовнішню поверхню кузова.','Звірте бік встановлення, виконання кузова та розташування кріплень.','Розташоване біля передньої колісної арки.'],
-  },
-  'Облицовка бампера':{
-    ru:['Облицовка бампера','Наружная панель бампера.','Оформляет внешнюю поверхность бампера.','Сверьте место установки, исполнение бампера и расположение креплений.'],
-    uk:['Облицювання бампера','Зовнішня панель бампера.','Оформлює зовнішню поверхню бампера.','Звірте місце встановлення, виконання бампера та розташування кріплень.'],
-  },
-  'Накладка переднего бампера':{
-    ru:['Накладка переднего бампера','Элемент облицовки переднего бампера.','Устанавливается на переднем бампере как часть его наружного оформления.','Сверьте исполнение бампера, форму и расположение креплений.'],
-    uk:['Накладка переднього бампера','Елемент облицювання переднього бампера.','Встановлюється на передньому бампері як частина його зовнішнього оформлення.','Звірте виконання бампера, форму та розташування кріплень.'],
-  },
-};
-
-// All text is written by the application, exclusively from a recognized type.
-// Individual specifications and applicability are shown by their own current
-// public projections, so revoking them cannot leave a contradictory description.
-export function copyForType(type:string):GeneratedCopy|null {
-  if(!Object.hasOwn(templates,type)) return null;
-  const item=templates[type]!;
-  function localize(language:'ru'|'uk'):LocalizedCopy {
-    const [name,summary,purpose,check,feature]=item[language];
-    const heading=language==='ru'?'Назначение':'Призначення';
-    const features=language==='ru'?'Особенности':'Особливості';
-    const before=language==='ru'?'Перед заказом':'Перед замовленням';
-    const vin=language==='ru'?'Сверьте полный артикул и применимость к вашему автомобилю по VIN.'
-      :'Звірте повний артикул і застосовність до вашого автомобіля за VIN.';
-    const sections=[heading+'\n'+purpose];
-    if(feature) sections.push(features+'\n'+feature);
-    sections.push(before+'\n'+check+' '+vin);
-    return {name,short_description:summary,description:sections.join('\n\n')};
-  }
-  return {ru:localize('ru'),uk:localize('uk')};
-}
-
+export const generatedCopyRule='generated-copy-v2';
 type Client=pg.PoolClient;
 type Outcome='ready'|'review'|'none';
 type Row={
@@ -66,10 +15,12 @@ type Row={
   evidence_current:boolean;classification_conflict:boolean;running_text:boolean;dismissed_text:boolean;
   manual_ru_revision:string|null;manual_uk_revision:string|null;
   manual_ru_safe:boolean;manual_uk_safe:boolean;
+  template_revision:string|null;template_actor_id:string|null;template_payload:TemplatePayload|null;
   generated_revision:string|null;generated_active:boolean|null;generated_visible:boolean;
+  generated_template_revision:string|null;generated_pins_current:boolean;
 };
-export type GeneratedAssessment=Omit<Row,'manual_ru_safe'|'manual_uk_safe'|'evidence_current'|'classification_conflict'|'running_text'|'dismissed_text'> & {
-  token:string;outcome:Outcome;reasons:string[];copy:GeneratedCopy|null;
+export type GeneratedAssessment=Omit<Row,'manual_ru_safe'|'manual_uk_safe'|'evidence_current'|'classification_conflict'|'running_text'|'dismissed_text'|'generated_pins_current'|'template_payload'> & {
+  token:string;outcome:Outcome;reasons:string[];copy:GeneratedCopy|null;refresh:boolean;
 };
 
 // An editorial row remains an automatic draft only when it can still be tied
@@ -141,10 +92,20 @@ SELECT p.part_id,p.part_revision,p.brand_id,p.brand,p.brand_revision,p.number,
       AND catalog.strict_key(newer.number)=p.strict_key AND newer.started_at>past.started_at)) AS dismissed_text,
   ru.revision AS manual_ru_revision,uk.revision AS manual_uk_revision,
   coalesce(ru.safe,ru.part_id IS NULL) AS manual_ru_safe,coalesce(uk.safe,uk.part_id IS NULL) AS manual_uk_safe,
-  gc.revision AS generated_revision,gc.active AS generated_active,
-  active.part_id IS NOT NULL AS generated_visible
+  CASE WHEN tpl.approved_type_name=t.name THEN tpl.approved_revision END AS template_revision,
+  CASE WHEN tpl.approved_type_name=t.name THEN tpl.approved_by END AS template_actor_id,
+  CASE WHEN tpl.approved_type_name=t.name THEN tpl.approved END AS template_payload,
+  gc.revision AS generated_revision,gc.active AS generated_active,gc.template_revision AS generated_template_revision,
+  active.part_id IS NOT NULL AS generated_visible,
+  coalesce(gc.type_id=a.type_id AND gc.type_name=t.name AND gc.type_revision=t.revision
+    AND gc.assignment_revision=a.revision AND gc.classification_run_id=r.id
+    AND gc.part_revision=p.part_revision AND gc.brand_id=p.brand_id AND gc.brand_revision=p.brand_revision
+    AND gc.brand=p.brand AND gc.number=p.number AND gc.source_id=s.id AND gc.source_revision=s.revision
+    AND gc.manual_ru_revision IS NOT DISTINCT FROM ru.revision
+    AND gc.manual_uk_revision IS NOT DISTINCT FROM uk.revision,false) AS generated_pins_current
 FROM selected p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.part_id
 LEFT JOIN taxonomy.part_types t ON t.id=a.type_id
+LEFT JOIN content.type_templates tpl ON tpl.type_id=t.id
 LEFT JOIN taxonomy.changes tc ON tc.part_id=p.part_id AND tc.revision_after=a.revision
 LEFT JOIN taxonomy.actions ca ON ca.id=tc.action_id
 LEFT JOIN enrichment.runs r ON r.id=tc.run_id AND r.part_id=p.part_id
@@ -154,33 +115,54 @@ LEFT JOIN drafts uk ON uk.part_id=p.part_id AND uk.language='uk'
 LEFT JOIN content.generated_copies gc ON gc.part_id=p.part_id
 LEFT JOIN content.active_generated_copies active ON active.part_id=p.part_id ORDER BY p.part_id`;
 
+// A refresh is a new journalled generation using already checked identity,
+// classification and source pins. A manual edit or explicit cancellation can
+// never be reversed by approving new wording for a type.
 function assess(row:Row):GeneratedAssessment {
-  const {manual_ru_safe,manual_uk_safe,evidence_current,classification_conflict,running_text,dismissed_text,...facts}=row;
-  const item:GeneratedAssessment={...facts,token:'',outcome:'review',reasons:[],copy:null};
-  if(row.generated_revision!==null) {
-    item.outcome=row.generated_active && !row.generated_visible?'review':'none';
-    item.reasons.push(row.generated_visible?'generated':row.generated_active?'generated_stale':'rolled_back');
+  const {manual_ru_safe,manual_uk_safe,evidence_current,classification_conflict,running_text,dismissed_text,
+    generated_pins_current,template_payload,...facts}=row;
+  const item:GeneratedAssessment={...facts,token:'',outcome:'review',reasons:[],copy:null,refresh:false};
+  const generated=row.generated_revision!==null;
+  const hasNewTemplate=row.template_revision!==null &&
+    (row.generated_template_revision===null || BigInt(row.template_revision)>BigInt(row.generated_template_revision));
+  if(generated && !row.generated_active) {
+    item.outcome='none';
+    item.reasons.push('rolled_back');
+  } else if(generated && !hasNewTemplate) {
+    item.outcome=row.generated_visible?'none':'review';
+    item.reasons.push(row.generated_visible?'generated':row.template_revision===null?'template':'generated_stale');
   } else {
     if(!row.type_id) item.reasons.push('type');
     if(!evidence_current) item.reasons.push('evidence');
     if(classification_conflict) item.reasons.push('classification_conflict');
     if(!manual_ru_safe || !manual_uk_safe || dismissed_text) item.reasons.push('protected');
     if(running_text) item.reasons.push('running');
-    item.copy=row.type_name?copyForType(row.type_name):null;
-    if(row.type_name && !item.copy) item.reasons.push('template');
-    if(!item.reasons.length) item.outcome='ready';
+    if(generated && !generated_pins_current) item.reasons.push('generated_stale');
+    item.copy=row.template_revision && template_payload?renderTypeTemplate(template_payload):null;
+    if(row.type_id && !item.copy) item.reasons.push('template');
+    if(!item.reasons.length) {
+      item.outcome='ready';
+      item.refresh=generated;
+    }
   }
   item.token=fingerprint([generatedCopyRule,row,item]);
   return item;
 }
 
-export async function planGeneratedCopies(c:Client,parts:string[]) {
+export type TemplateOverride={type_id:string;revision:string;payload:TemplatePayload;actor_id:string};
+
+export async function planGeneratedCopies(c:Client,parts:string[],override?:TemplateOverride) {
   await c.query('SET LOCAL jit=off');
   const selection=[...new Set(parts)].sort();
   const rows=(await c.query<Row>(observations,[selection])).rows;
-  const items=rows.map(assess);
-  const summary={parts:selection.length,ready:0,review:0,none:selection.length-items.length};
-  for(const item of items) summary[item.outcome]++;
+  const items=rows.map(row=>assess(override && row.type_id===override.type_id?{
+    ...row,template_revision:override.revision,template_payload:override.payload,template_actor_id:override.actor_id,
+  }:row));
+  const summary={parts:selection.length,ready:0,review:0,none:selection.length-items.length,refresh:0};
+  for(const item of items) {
+    summary[item.outcome]++;
+    if(item.refresh) summary.refresh++;
+  }
   return {rule:generatedCopyRule,token:fingerprint([generatedCopyRule,selection,items]),summary,items};
 }
 
@@ -229,6 +211,7 @@ const snapshot=`to_jsonb(g)||jsonb_build_object('revision',g.revision::text,
   'part_revision',g.part_revision::text,'brand_revision',g.brand_revision::text,
   'type_revision',g.type_revision::text,'assignment_revision',g.assignment_revision::text,
   'source_revision',g.source_revision::text,'manual_ru_revision',g.manual_ru_revision::text,
+  'template_revision',g.template_revision::text,
   'manual_uk_revision',g.manual_uk_revision::text)`;
 async function commit(c:Client,id:string,actor:string,method:string,request:object,items:GeneratedAssessment[]) {
   const ready=items.filter(item=>item.outcome==='ready');
@@ -236,16 +219,30 @@ async function commit(c:Client,id:string,actor:string,method:string,request:obje
   await record(c,id,actor,method,request,result);
   for(const item of ready) {
     if(!item.type_id||!item.type_name||!item.assignment_revision||!item.type_revision||!item.source_id||!item.source_revision||
-      !item.classification_run_id||!item.copy) throw new Error('Incomplete generated copy assessment');
+      !item.classification_run_id||!item.copy||!item.template_revision) throw new Error('Incomplete generated copy assessment');
+    if(item.refresh) {
+      const updated=await c.query(`WITH before_row AS MATERIALIZED (
+        SELECT * FROM content.generated_copies WHERE part_id=$1 AND active AND revision=$2
+          AND template_revision IS NOT DISTINCT FROM $3::bigint FOR UPDATE
+      ), changed AS (
+        UPDATE content.generated_copies g SET template_revision=$4,ru=$5,uk=$6,revision=g.revision+1,
+          action_id=$7,updated_by=$8,updated_at=clock_timestamp() FROM before_row b
+        WHERE g.part_id=b.part_id RETURNING g.*
+      ) INSERT INTO content.copy_changes(action_id,part_id,revision_after,before_state,after_state)
+        SELECT $7,g.part_id,g.revision,(SELECT ${snapshot} FROM before_row g),${snapshot} FROM changed g`,
+      [item.part_id,item.generated_revision,item.generated_template_revision,item.template_revision,item.copy.ru,item.copy.uk,id,actor]);
+      if(updated.rowCount!==1) throw new Error('Generated copy refresh failed');
+      continue;
+    }
     const inserted=await c.query(`WITH saved AS (
       INSERT INTO content.generated_copies(part_id,revision,active,type_id,type_name,type_revision,assignment_revision,
         classification_run_id,part_revision,brand_id,brand_revision,brand,number,source_id,source_revision,
-        manual_ru_revision,manual_uk_revision,ru,uk,action_id,updated_by)
-      VALUES($1,1,true,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *
+        manual_ru_revision,manual_uk_revision,ru,uk,action_id,updated_by,template_revision)
+      VALUES($1,1,true,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *
     ) INSERT INTO content.copy_changes(action_id,part_id,revision_after,before_state,after_state)
       SELECT $18,part_id,revision,NULL,${snapshot} FROM saved g`,[item.part_id,item.type_id,item.type_name,item.type_revision,
       item.assignment_revision,item.classification_run_id,item.part_revision,item.brand_id,item.brand_revision,item.brand,item.number,
-      item.source_id,item.source_revision,item.manual_ru_revision,item.manual_uk_revision,item.copy.ru,item.copy.uk,id,actor]);
+      item.source_id,item.source_revision,item.manual_ru_revision,item.manual_uk_revision,item.copy.ru,item.copy.uk,id,actor,item.template_revision]);
     if(inserted.rowCount!==1) throw new Error('Generated copy insertion failed');
   }
   return result;
@@ -271,8 +268,10 @@ export async function applyGeneratedJob(c:Client,partId:string,generation:string
   if(!job || job.generation!==generation) return null;
   const plan=await planGeneratedCopies(c,[partId]);
   const item=plan.items[0];
-  if(!item || item.outcome!=='ready' || !item.classification_actor_id) return 0;
-  return (await commit(c,randomUUID(),item.classification_actor_id,'auto',{part_id:partId,generation,token:plan.token},[item])).applied;
+  if(!item || item.outcome!=='ready') return 0;
+  const actor=item.template_actor_id??item.classification_actor_id;
+  if(!actor) return 0;
+  return (await commit(c,randomUUID(),actor,'auto',{part_id:partId,generation,token:plan.token},[item])).applied;
 }
 
 export async function undoGeneratedCopies(c:Client,input:Rollback,actor:string,fail:Fail):Promise<Restored> {

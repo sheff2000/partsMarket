@@ -18,6 +18,7 @@ import { processFitmentJob } from '../src/fitment/worker.js';
 import { processRelationJob } from '../src/relations/worker.js';
 import { processGeneratedJob } from '../src/content/generated-worker.js';
 import { catalog, query } from '../src/storefront/catalog.js';
+import { radiatorTemplate, seedTypeTemplate } from './type-template-fixture.js';
 
 type Json=Record<string,any>;
 
@@ -49,6 +50,7 @@ it('fills a catalog card across all research blocks, publishes verified facts an
     const category=(await db.query("INSERT INTO taxonomy.categories(name,created_by) VALUES('Радиаторы',$1) RETURNING id",[actor])).rows[0].id;
     const type=(await db.query('INSERT INTO taxonomy.part_types(name,created_by) VALUES($1,$2) RETURNING id',[typeName,actor])).rows[0].id;
     await db.query('INSERT INTO taxonomy.type_categories(type_id,category_id) VALUES($1,$2)',[type,category]);
+    await seedTypeTemplate(db,type,typeName,actor,radiatorTemplate);
 
     server=(await createApp(runtime)).listen(0,'127.0.0.1');
     await once(server,'listening');

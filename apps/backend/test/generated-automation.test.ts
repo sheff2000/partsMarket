@@ -8,10 +8,13 @@ import { runtimeDatabaseConfig } from '../src/db/runtime.js';
 import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { applyClassification, planClassification } from '../src/taxonomy/automation.js';
-import { applyGeneratedCopies, copyForType, generatedHistory, planGeneratedCopies, undoGeneratedCopies } from '../src/content/generated.js';
+import { applyGeneratedCopies, generatedHistory, planGeneratedCopies, undoGeneratedCopies } from '../src/content/generated.js';
 import { processGeneratedJob } from '../src/content/generated-worker.js';
 import { draftText } from '../src/enrichment/drafts.js';
 import { catalog, query } from '../src/storefront/catalog.js';
+import { renderTypeTemplate, type TemplatePayload } from '../src/content/template-copy.js';
+import { readTypeTemplate, saveTypeTemplateDraft, previewTypeTemplate, approveTypeTemplate, withdrawTypeTemplate } from '../src/content/type-templates.js';
+import { seedTypeTemplate, wingTemplate } from './type-template-fixture.js';
 
 const fail=(status:number,message?:string):never=>{throw Object.assign(new Error(message),{status});};
 type Part={id:string;number:string;source:string;url:string};
@@ -42,9 +45,10 @@ it('generates only verified descriptions in both languages, protects editorial s
     const codex=(await db.query(`INSERT INTO staff.users(login,display_name,password_hash,status,is_codex)
       SELECT 'partsmarket.codex','Codex (MCP)',password_hash,'disabled',true FROM staff.users WHERE id=$1 RETURNING id`,[actor])).rows[0].id;
     const brandName='Synthetic brand',typeName='Крыло переднее';
-    const expected=copyForType(typeName)!;
+    const expected=renderTypeTemplate(wingTemplate);
     const brand=(await db.query('INSERT INTO catalog.brands(name) VALUES($1) RETURNING id',[brandName])).rows[0].id;
     const type=(await db.query('INSERT INTO taxonomy.part_types(name,created_by) VALUES($1,$2) RETURNING id',[typeName,actor])).rows[0].id;
+    await seedTypeTemplate(db,type,typeName,actor,wingTemplate);
     const category=(await db.query("INSERT INTO taxonomy.categories(name,created_by) VALUES('Кузов',$1) RETURNING id",[actor])).rows[0].id;
     await db.query('INSERT INTO taxonomy.type_categories(type_id,category_id) VALUES($1,$2)',[type,category]);
     const transaction=async<T>(fn:(c:pg.PoolClient)=>Promise<T>)=>{
@@ -60,7 +64,7 @@ it('generates only verified descriptions in both languages, protects editorial s
       } finally {c.release();}
     };
     let count=0;
-    const makePart=async():Promise<Part>=>{
+    const makePart=async(partType=typeName):Promise<Part>=>{
       const id=randomUUID(),numberId=randomUUID(),number=String(++count).padStart(5,'0');
       await db.query('BEGIN');
       try {
@@ -77,7 +81,7 @@ it('generates only verified descriptions in both languages, protects editorial s
       const s=(await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,
         original_name,findings,recorded_by,run_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id,revision`,
         [id,brand,brandName,number,url,page.source_name,page.original_name,page.findings,actor,run])).rows[0];
-      const result={part_type:typeName,category_paths:[['Кузов']],changes:[],uncertainty:'',basis:'Front fender for '+number,
+      const result={part_type:partType,category_paths:[['Кузов']],changes:[],uncertainty:'',basis:'Front fender for '+number,
         certainty:'confirmed',source_url:url,sources:[page],source_revisions:[{id:s.id,revision:s.revision,url}]};
       await db.query("UPDATE enrichment.runs SET status='completed',result=$2,finished_at=clock_timestamp() WHERE id=$1",[run,result]);
       const plan=await transaction(c=>planClassification(c,[id]));
@@ -132,10 +136,10 @@ it('generates only verified descriptions in both languages, protects editorial s
     assert.equal((await transaction(c=>generatedHistory(c,auto.id))).items[0].method,'auto');
     assert.deepEqual(await sourceState(auto),{revision:'1',decision:'pending'});
 
-    const visible=async(part:Part)=>{
+    const visible=async(part:Part,copy=expected)=>{
       for(const lang of ['ru','uk'] as const) {
         const card=await storefront(part,lang);
-        assert.deepEqual(card.copy,{name:expected[lang].name,summary:expected[lang].short_description,description:expected[lang].description});
+        assert.deepEqual(card.copy,{name:copy[lang].name,summary:copy[lang].short_description,description:copy[lang].description});
         assert.equal(card.copyLanguage,lang);
       }
     };
@@ -193,15 +197,133 @@ it('generates only verified descriptions in both languages, protects editorial s
     assert.equal((await db.query("SELECT name FROM content.part_texts WHERE part_id=$1 AND language='ru'",[mcp.id])).rows[0].name,'Поздняя ручная правка');
     assert.ok((await transaction(c=>planGeneratedCopies(c,[api.id]))).items[0]?.reasons.includes('rolled_back'));
 
+    // Type templates are independent of the generation action. Changing the
+    // approved version queues the eligible old and new cards, while the old
+    // approved text stays visible until its own update has been applied.
+    const eligible=await makePart(),unapplied=await makePart(),intervening=await makePart();
+    const originalPlan=await transaction(c=>planGeneratedCopies(c,[eligible.id]));
+    await transaction(c=>applyGeneratedCopies(c,{command_id:randomUUID(),parts:[eligible.id],token:originalPlan.token,
+      reason:'Initial edition before template revision'},actor,fail));
+    await visible(eligible);
+    const changedTemplate:TemplatePayload=structuredClone(wingTemplate);
+    changedTemplate.ru.checks='Проверьте исполнение кузова и сторону перед установкой.';
+    changedTemplate.uk.checks='Перевірте виконання кузова та бік перед встановленням.';
+    const proposal=await transaction(c=>planGeneratedCopies(c,[eligible.id,unapplied.id,api.id,mcp.id,auto.id],
+      {type_id:type,revision:'3',payload:changedTemplate,actor_id:actor}));
+    assert.equal(proposal.summary.ready,2);
+    assert.equal(proposal.summary.refresh,1);
+    assert.ok(proposal.items.find(i=>i.part_id===eligible.id)?.refresh);
+    assert.ok(proposal.items.find(i=>i.part_id===mcp.id)?.reasons.includes('protected'));
+    assert.ok(proposal.items.find(i=>i.part_id===api.id)?.reasons.includes('rolled_back'));
+    await visible(eligible);
+
+    const originalTemplate=await transaction(c=>readTypeTemplate(c,type,fail));
+    const draft=await transaction(c=>saveTypeTemplateDraft(c,type,{...changedTemplate,
+      type_revision:originalTemplate.type.revision,revision:originalTemplate.revision},actor,fail));
+    assert.equal(draft.status,'draft_with_approved');
+    assert.equal(draft.approved_revision,'1');
+    assert.deepEqual(draft.approved,wingTemplate);
+    assert.deepEqual(draft.queue,originalTemplate.queue);
+    await visible(eligible);
+    const stalePreview=await transaction(c=>previewTypeTemplate(c,type,{type_revision:draft.type.revision,
+      revision:draft.revision},actor,fail));
+    assert.equal(stalePreview.summary.ready,3);
+    await db.query("INSERT INTO content.part_texts(part_id,language,name,short_description,updated_by) VALUES($1,'ru','Ручная правка после расчёта','Редактор выбрал это описание',$2)",[intervening.id,actor]);
+    await assert.rejects(transaction(c=>approveTypeTemplate(c,type,{type_revision:draft.type.revision,revision:draft.revision,
+      token:stalePreview.token,reason:'Stale preview must not overwrite later edits'},actor,fail)),{status:409});
+    const preview=await transaction(c=>previewTypeTemplate(c,type,{type_revision:draft.type.revision,
+      revision:draft.revision},actor,fail));
+    assert.equal(preview.summary.ready,2);
+    assert.equal(preview.summary.refresh,1);
+    async function drainCopies() {
+      for(let count=0;count<30;count++) if(!await processGeneratedJob(runtime)) return;
+      assert.fail('Generation queue did not drain');
+    }
+    const approved=await transaction(c=>approveTypeTemplate(c,type,{type_revision:draft.type.revision,revision:draft.revision,
+      token:preview.token,reason:'Synthetic updated bilingual template'},actor,fail));
+    assert.equal(approved.approved_revision,'3');
+    assert.ok(approved.queued>=2);
+    await visible(eligible);
+    await drainCopies();
+    const changed=renderTypeTemplate(changedTemplate);
+    await visible(eligible,changed);
+    await visible(unapplied,changed);
+    assert.deepEqual(await state(eligible),{revision:'2',active:true});
+    assert.deepEqual(await state(unapplied),{revision:'1',active:true});
+    assert.deepEqual(await state(api),{revision:'2',active:false});
+    assert.deepEqual(await state(mcp),{revision:'1',active:true});
+    assert.equal((await storefront(mcp,'ru')).copy,null);
+    assert.equal((await storefront(auto,'ru')).copy,null);
+    assert.equal(await state(intervening),undefined);
+    const refresh=(await db.query(`SELECT before_state->>'template_revision' AS before_template,
+      after_state->>'template_revision' AS after_template FROM content.copy_changes
+      WHERE part_id=$1 AND revision_after=2`,[eligible.id])).rows[0];
+    assert.deepEqual(refresh,{before_template:'1',after_template:'3'});
+    assert.deepEqual(await sourceState(eligible),{revision:'1',decision:'pending'});
+
+    // Withdrawal closes the approval interval; re-approval may only restore
+    // publication through a fresh pinned generation of the new version.
+    const withdrawn=await transaction(c=>withdrawTypeTemplate(c,type,{type_revision:approved.type.revision,revision:approved.revision,
+      reason:'Synthetic withdrawal'},actor,fail));
+    assert.equal(withdrawn.status,'withdrawn');
+    assert.equal((await storefront(eligible,'ru')).copy,null);
+    const reopen=await transaction(c=>previewTypeTemplate(c,type,{type_revision:withdrawn.type.revision,revision:withdrawn.revision},actor,fail));
+    assert.equal(reopen.summary.refresh,2);
+    const reopened=await transaction(c=>approveTypeTemplate(c,type,{type_revision:withdrawn.type.revision,revision:withdrawn.revision,
+      token:reopen.token,reason:'Synthetic second approval'},actor,fail));
+    assert.equal(reopened.approved_revision,'5');
+    assert.equal((await storefront(unapplied,'uk')).copy,null);
+    await drainCopies();
+    await visible(eligible,changed);
+    await visible(unapplied,changed);
+    assert.deepEqual(await state(eligible),{revision:'3',active:true});
+    assert.deepEqual(await state(api),{revision:'2',active:false});
+
+    // Arbitrary new types have no built-in fallback. An approved bilingual
+    // template allows a previously skipped card and the next classified card
+    // of that same type to publish without new per-card review.
+    const newName='Синтетическая наружная панель кузова';
+    const newType=(await db.query('INSERT INTO taxonomy.part_types(name,created_by) VALUES($1,$2) RETURNING id',[newName,actor])).rows[0].id;
+    await db.query('INSERT INTO taxonomy.type_categories(type_id,category_id) VALUES($1,$2)',[newType,category]);
+    const olderNew=await makePart(newName);
+    const missing=await transaction(c=>planGeneratedCopies(c,[olderNew.id]));
+    assert.equal(missing.summary.ready,0);
+    assert.ok(missing.items[0]?.reasons.includes('template'));
+    await drainCopies();
+    assert.equal(await state(olderNew),undefined);
+    const newTemplate=structuredClone(wingTemplate);
+    newTemplate.ru.name='Наружная панель кузова';
+    newTemplate.uk.name='Зовнішня панель кузова';
+    const emptyNew=await transaction(c=>readTypeTemplate(c,newType,fail));
+    assert.equal(emptyNew.status,'missing');
+    const draftNew=await transaction(c=>saveTypeTemplateDraft(c,newType,{...newTemplate,type_revision:emptyNew.type.revision,
+      revision:emptyNew.revision},actor,fail));
+    assert.equal(draftNew.status,'draft');
+    assert.equal(draftNew.approved,null);
+    assert.equal((await storefront(olderNew,'ru')).copy,null);
+    const previewNew=await transaction(c=>previewTypeTemplate(c,newType,{type_revision:draftNew.type.revision,
+      revision:draftNew.revision},actor,fail));
+    assert.equal(previewNew.summary.ready,1);
+    assert.equal(previewNew.summary.refresh,0);
+    const approvedNew=await transaction(c=>approveTypeTemplate(c,newType,{type_revision:draftNew.type.revision,
+      revision:draftNew.revision,token:previewNew.token,reason:'Synthetic arbitrary type'},actor,fail));
+    assert.equal(approvedNew.queued,1);
+    await drainCopies();
+    const newerNew=await makePart(newName);
+    await drainCopies();
+    const newCopy=renderTypeTemplate(newTemplate);
+    await visible(olderNew,newCopy);
+    await visible(newerNew,newCopy);
+
     const drift=await makePart();
     const before=await transaction(c=>planGeneratedCopies(c,[drift.id]));
     assert.equal(before.summary.ready,1);
     const appliedDrift=await transaction(c=>applyGeneratedCopies(c,{command_id:randomUUID(),parts:[drift.id],token:before.token,reason:'Synthetic type drift'},actor,fail));
     assert.equal(appliedDrift.applied,1);
-    await visible(drift);
+    await visible(drift,changed);
     await db.query('UPDATE taxonomy.part_types SET name=$2 WHERE id=$1',[type,'Крыло переднее (edited type)']);
     assert.equal((await storefront(drift,'ru')).copy,null);
-    const hidden=await transaction(c=>catalog(c,query.parse({q:expected.uk.name,lang:'uk'})));
+    const hidden=await transaction(c=>catalog(c,query.parse({q:changed.uk.name,lang:'uk'})));
     assert.ok(hidden && 'items' in hidden && hidden.items?.every(item=>item.id!==drift.id));
   } finally {
     if(pool) await pool.end();

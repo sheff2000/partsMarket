@@ -1,5 +1,6 @@
 import { relation, relationGuidance } from '../relations/claims.js';
 import { optionalGuidance, proposed } from '../fitment/claims.js';
+import { typeTemplateDraft } from '../content/template-copy.js';
 import { z } from 'zod';
 import { dirname, resolve } from 'node:path';
 
@@ -8,6 +9,9 @@ const field = (max:number) => z.string().trim().min(1).max(max).refine(x=>!x.inc
 const id = z.uuid();
 export function partSocket(path:string,partId:string) {
   return resolve(dirname(path),id.parse(partId)+'.sock');
+}
+export function typeSocket(path:string,typeId:string) {
+  return resolve(dirname(path),'type-'+id.parse(typeId).toLowerCase()+'.sock');
 }
 const revision = z.string().regex(/^[1-9]\d{0,18}$/);
 const paging = { limit:z.int().min(1).max(20).optional(), after:id.optional() };
@@ -68,6 +72,8 @@ export const inputs = {
   get_pending_parts:z.strictObject({...filters,block:block.optional(),state:z.enum(['empty','review','stale']).optional()}),
   get_part:z.strictObject({part_id:id}),
   get_catalog_dictionaries:z.strictObject({kind:z.enum(['types','categories','parameters','vehicles']),part_id:id.optional(), ...paging}),
+  get_type_template:z.strictObject({type_id:id}),
+  save_type_template_draft:typeTemplateDraft.extend({type_id:id}),
   save_research_draft:z.strictObject({
     part_id:id, brand:field(200), number:field(200), part_revision:revision, brand_revision:revision,
     snapshot:z.string().regex(/^[a-f0-9]{64}$/), block,

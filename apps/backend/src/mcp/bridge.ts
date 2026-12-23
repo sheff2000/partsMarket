@@ -7,11 +7,21 @@ import { pathToFileURL } from 'node:url';
 import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
-import { inputs, partSocket, Refusal, socketPath } from './contract.js';
+import { inputs, partSocket, typeSocket, Refusal, socketPath } from './contract.js';
 import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNotes } from './read.js';
-import { save } from './save.js';
+import { author, save } from './save.js';
+import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
 
-async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:unknown) {
+function templateFail(_status:number,message?:string):never {
+  throw new Refusal(message || 'Проверьте выбранный тип и ревизию шаблона.');
+}
+
+function mcpTypeTemplate(result:Awaited<ReturnType<typeof readTypeTemplate>>,allowedTypes:Map<string,string>) {
+  const {type,revision,draft,approved,approved_revision,status}=result;
+  return {type,revision,draft,approved,approved_revision,status,writable:allowedTypes.get(type.id)===type.revision};
+}
+
+async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, tool:string, args:unknown) {
   switch(tool) {
     case 'get_fitment_notes': return fitmentNotes(db,inputs.get_fitment_notes.parse(args));
     case 'get_specification_terms': return termGroups(db,inputs.get_specification_terms.parse(args));
@@ -20,6 +30,17 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, tool:string, args:u
     case 'search_parts': return list(db,inputs.search_parts.parse(args),false);
     case 'get_pending_parts': return list(db,inputs.get_pending_parts.parse(args),true);
     case 'get_catalog_dictionaries': return dictionaries(db,inputs.get_catalog_dictionaries.parse(args));
+    case 'get_type_template': {
+      const typeId=inputs.get_type_template.parse(args).type_id.toLowerCase();
+      return mcpTypeTemplate(await readTypeTemplate(db,typeId,templateFail),allowedTypes);
+    }
+    case 'save_type_template_draft': {
+      const {type_id,...draft}=inputs.save_type_template_draft.parse(args);
+      const typeId=type_id.toLowerCase();
+      if(allowedTypes.get(typeId)!==draft.type_revision)
+        throw new Refusal('Запись шаблона этого типа или его ревизии не разрешена.');
+      return mcpTypeTemplate(await saveTypeTemplateDraft(db,typeId,draft,await author(db),templateFail,'codex_mcp'),allowedTypes);
+    }
     case 'get_part': {
       const {part_id}=inputs.get_part.parse(args);
       return card(db,part_id,allowed.has(part_id));
@@ -39,6 +60,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)`)).rowCount;
   if(!role) throw new Error('Unsafe runtime role');
   const allowed=new Set<string>();
+  const allowedTypes=new Map<string,string>();
   if(ids[0]==='--part') {
     const [,brand,number]=z.tuple([z.literal('--part'),z.string().trim().min(1).max(200),
       z.string().trim().min(1).max(200)]).parse(ids);
@@ -49,6 +71,14 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     allowed.add(partId);
     // Leave an existing reader running when a chat opens one card for editing.
     if(existsSync(path)) path=partSocket(path,partId);
+  } else if(ids[0]==='--type') {
+    const [,name]=z.tuple([z.literal('--type'),z.string().trim().min(1).max(200)]).parse(ids);
+    const match=await pool.query(`SELECT id,revision FROM taxonomy.part_types
+      WHERE catalog.strict_key(name)=catalog.strict_key($1) LIMIT 2`,[name]);
+    if(match.rowCount!==1) throw new Refusal('Не найдено точное название типа детали.');
+    const type=match.rows[0];
+    allowedTypes.set(type.id,type.revision);
+    path=typeSocket(path,type.id);
   } else {
     for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.add(id);
   }
@@ -62,7 +92,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     try {
       await db.query(req.params.tool==='get_fitment_notes'?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
       await db.query("SET LOCAL statement_timeout='8s'; SET LOCAL jit=off");
-      const result=await invoke(db,allowed,req.params.tool!,req.body);
+      const result=await invoke(db,allowed,allowedTypes,req.params.tool!,req.body);
       await db.query('COMMIT');
       res.json(result);
     } catch(error) {
@@ -86,7 +116,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   pool.on('error',()=>console.error('Соединение с БД прервано.'));
   try {
     const server=await startBridge(pool,socketPath,process.argv.slice(2));
-    console.error('partsMarket MCP · разрешено ID для записи:',process.argv[2]==='--part'?1:process.argv.length-2);
+    console.error('partsMarket MCP · разрешено деталей для записи:',process.argv[2]==='--type'?0:process.argv[2]==='--part'?1:process.argv.length-2,
+      'типов для черновика шаблона:',process.argv[2]==='--type'?1:0);
     const stop=()=>server.close(()=>void pool.end());
     process.once('SIGTERM',stop);
     process.once('SIGINT',stop);

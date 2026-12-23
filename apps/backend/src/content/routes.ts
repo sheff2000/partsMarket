@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { applyGeneratedCopies, planGeneratedCopies, undoGeneratedCopies, generatedHistory } from './generated.js';
+import { registerTypeTemplates } from './type-templates.js';
 import { copySafe, copyFormatError } from './copy-quality.js';
 
 const uuid = z.uuid().transform(v => v.toLowerCase());
@@ -72,13 +73,14 @@ export async function readContent(c: pg.PoolClient, id: string, identity: Identi
 }
 
 export async function readGeneratedCopy(c:pg.PoolClient,id:string) {
-  return (await c.query(`SELECT g.revision,g.type_name,g.ru,g.uk,g.source_id,g.source_revision,g.updated_at,
+  return (await c.query(`SELECT g.revision,g.type_name,g.template_revision,g.ru,g.uk,g.source_id,g.source_revision,g.updated_at,
     active.part_id IS NOT NULL AS active,g.active AS stored_active
     FROM content.generated_copies g LEFT JOIN content.active_generated_copies active USING(part_id)
     WHERE g.part_id=$1`,[id])).rows[0]??null;
 }
 
 export function registerContent(route: Route, fail: Fail, audit: Audit) {
+  registerTypeTemplates(route,fail);
   const base = '/api/content/parts/:id';
   const operations='/api/content/actions';
   const selection=z.array(uuid).min(1).max(100).refine(ids=>new Set(ids).size===ids.length);
