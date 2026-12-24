@@ -394,6 +394,37 @@ describe('persistent supplier/catalog links and filtered background jobs', { con
     assert.equal((await db.query('SELECT id FROM catalog.parts WHERE brand_id=$1', [b.id])).rowCount, 1);
   });
 
+  it('enqueues a large selection promptly with a large history and preserves strict conflict rules', async () => {
+    const b = await brand(), s = await source();
+    const history = (await db.query(`INSERT INTO supply.catalog_jobs(source_id,created_by,mode,filters,status)
+      VALUES($1,$2,'create','{}','completed') RETURNING id`, [s.id, ownerId])).rows[0].id;
+    await db.query(`INSERT INTO supply.catalog_job_items(job_id,draft_row_id,expected,outcome)
+      SELECT $1,gen_random_uuid(),'{}','not_found' FROM generate_series(1,70000)`, [history]);
+    await db.query('ANALYZE supply.catalog_job_items');
+    await db.query(`INSERT INTO supply.draft_rows(source_id,identity,raw_fields,data,brand,category,article_search,purchase_price,currency,last_import_id)
+      SELECT $1,gen_random_uuid()::text,'[]',jsonb_build_object('brand',$2::text,'article','BULK-'||n,
+        'name','Synthetic bumper','article_with_separators',NULL),$2,'Synthetic','BULK-'||n,10,'USD',$3
+      FROM generate_series(1,1880) n`, [s.id, b.name, s.run]);
+    await row(s, b, 'NEW-X', { article_with_separators: 'NEW-Y' });
+    await row(s, b, 'NEW-Y', { article_with_separators: 'NEW-Z' });
+    const existing = await part(b, 'KNOWN-X', ['KNOWN-Y']);
+    const linked = await row(s, b, 'KNOWN-X', { article_with_separators: 'KNOWN-Y' });
+    await link(linked, existing);
+    await row(s, b, 'KNOWN-Y', { article_with_separators: 'KNOWN-X' });
+
+    const start = performance.now();
+    const scheduled = await job(s);
+    assert.ok(performance.now() - start < 15_000, 'Enqueue must promptly return a persisted job');
+    assert.equal(scheduled.total, 1884);
+    assert.equal(scheduled.counts.conflict, 2);
+    assert.equal(scheduled.counts.pending, 1882);
+    await db.query('ANALYZE supply.catalog_job_items');
+    const listed = ok(await owner.request(`/api/supplier-sources/${s.id}/catalog-jobs`));
+    assert.equal(listed.jobs.find((j: Json) => j.id === history).total, 70000);
+    assert.equal(await linkedCount(s.id), 1);
+    ok(await owner.request(`/api/catalog-jobs/${scheduled.job.id}/cancel`, 'POST', {}));
+  });
+
   it('freezes selected rows, skips changed/deleted rows, and resumes unfinished work using persisted state', async () => {
     const b = await brand(), s = await source();
     const unchanged = await row(s, b, 'FROZEN-ONE'), changed = await row(s, b, 'FROZEN-TWO'), removed = await row(s, b, 'FROZEN-THREE');

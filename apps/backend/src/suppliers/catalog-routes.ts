@@ -65,6 +65,8 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
   endpoint('post', '/api/supplier-sources/:id/catalog-jobs', true, async (c, req, _res, actor) => {
     const id = uuid.parse(req.params.id);
     const body = z.strictObject({ mode: z.enum(['link','create']), filters: rowFilterSchema.prefault({}) }).parse(req.body);
+    // Bound the work done before returning a persisted job to the browser.
+    await c.query("SET LOCAL statement_timeout='60s'; SET LOCAL jit=off");
     await source(c, id);
     if (!(await c.query('SELECT 1 FROM supply.source_state WHERE id=$1 AND blocked_by IS NULL', [id])).rowCount) fail(409, 'Прайс отключён.');
     // Serializes enqueue with another enqueue/cancel/worker for this source, not catalog editing.
@@ -80,7 +82,7 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
       FROM supply.draft_rows d WHERE ${where}`, values);
     // Supplier aliases are proposed input, not permission to merge chains of
     // different main codes. Flag every conflicting target before any creation.
-    await c.query(`WITH keys AS (
+    if (body.mode === 'create') await c.query(`WITH keys AS MATERIALIZED (
       SELECT i.draft_row_id,b.id AS brand_id,catalog.strict_key(i.expected->>'article') COLLATE "C" AS main,
         k.key COLLATE "C" AS key
       FROM supply.catalog_job_items i JOIN catalog.brands b ON
@@ -90,13 +92,15 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
         WHERE length(catalog.strict_key(value))>0) k WHERE i.job_id=$1
     ), conflicts AS (
       SELECT brand_id,key FROM keys GROUP BY brand_id,key HAVING count(DISTINCT main)>1
+    ), new_conflicts AS MATERIALIZED (
+      SELECT k.draft_row_id FROM keys k JOIN conflicts x USING(brand_id,key)
+      EXCEPT
+      SELECT k.draft_row_id FROM keys k JOIN catalog.part_numbers n
+        ON n.brand_id=k.brand_id AND n.strict_key=k.key
     ) UPDATE supply.catalog_job_items i SET outcome='conflict',
       reason='Пересечение кодов разных основных артикулов в выбранном наборе. Требуется проверка.'
-      WHERE i.job_id=$1 AND $2='create'
-        AND NOT EXISTS(SELECT 1 FROM supply.part_links l WHERE l.draft_row_id=i.draft_row_id)
-        AND NOT EXISTS(SELECT 1 FROM keys k JOIN catalog.part_numbers n
-          ON n.brand_id=k.brand_id AND n.strict_key=k.key WHERE k.draft_row_id=i.draft_row_id)
-        AND i.draft_row_id IN(SELECT k.draft_row_id FROM keys k JOIN conflicts x USING(brand_id,key))`, [job.id, body.mode]);
+      FROM new_conflicts x WHERE i.job_id=$1 AND i.draft_row_id=x.draft_row_id
+        AND NOT EXISTS(SELECT 1 FROM supply.part_links l WHERE l.draft_row_id=i.draft_row_id)`, [job.id]);
     await c.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
       VALUES($1,'supply.catalog_job.created','success','supply.catalog_jobs',$2,$3)`, [actor.id, job.id, { source_id: id, mode: body.mode }]);
     return jobSummary(c, job.id);
@@ -104,7 +108,8 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
   endpoint('get', '/api/supplier-sources/:id/catalog-jobs', false, async (c, req) => {
     const id = uuid.parse(req.params.id); await source(c, id);
     const jobs = (await c.query('SELECT id FROM supply.catalog_jobs WHERE source_id=$1 ORDER BY created_at DESC,id DESC LIMIT 10', [id])).rows;
-    const summaries = await Promise.all(jobs.map(job => jobSummary(c, job.id)));
+    const summaries = [];
+    for (const job of jobs) summaries.push(await jobSummary(c, job.id));
     return { jobs: summaries.map(summary => ({ ...summary!.job, counts: summary!.counts, total: summary!.total })) };
   });
   endpoint('get', '/api/catalog-jobs/:id', false, async (c, req) => {
