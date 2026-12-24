@@ -21,6 +21,7 @@ const evidence=`WITH pages AS MATERIALIZED (
   WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
 )
 SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_make,f.display_model,
+  ARRAY(SELECT x.number FROM catalog.part_numbers x WHERE x.part_id=f.part_id ORDER BY x.number) AS article_numbers,
   coalesce(to_jsonb(original)->'guidance','{}'::jsonb) AS guidance,
   f.source_year_from,f.source_year_to,link.vehicle_id IS NOT NULL AS linked,
   f.run_id,f.revision,f.source_revision,f.current_revision,f.url,s.page_brand,s.page_number,s.origin,s.findings,

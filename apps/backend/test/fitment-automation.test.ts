@@ -132,6 +132,26 @@ it('requires direct model years in the rationale and a matching original period 
     assert.equal(annual(kind,'2021–2024'),'review',kind);
 });
 
+it('keeps complete registered article numbers separate from explicit model years',()=>{
+  const annual=(basis:string,article_numbers:string[]=[],from=2023,to=2023)=>group({
+    article_numbers,model_year:2023,source_year_from:from,source_year_to:to,
+    guidance:{year_basis:from===to?'listed':'range',basis,checks:[]},
+  })[0]!.outcome;
+  const honda='19010-5A2-A01';
+  assert.equal(annual('Номер '+honda+', модельный год 2023.',[honda]),'ready');
+  assert.equal(annual('Номер '+honda+', модельные годы 2021–2024.',[honda],2021,2024),'ready');
+  const variant='19010-2020-A01';
+  assert.equal(annual('Каталог '+variant.toLowerCase()+': 2023.',[honda,variant]),'ready');
+  assert.equal(annual('Каталог 19010 – 2020 – A01: 2023.',[variant]),'ready');
+  assert.equal(annual('Каталог '+variant+': 2023.',[honda]),'review');
+  assert.equal(annual('Каталог '+variant+'-X: 2023.',[variant]),'review');
+  assert.equal(annual('Прямое совпадение '+variant+'.',[variant]),'review');
+  for(const basis of ['2023-09','03/2023','2023–','2022 и 2023','дата выпуска 2023'])
+    assert.equal(annual(honda+'; '+basis,[honda]),'review',basis);
+  assert.equal(annual(honda+'; 2023. Дата производства 2023-09.',[honda]),'review');
+  assert.equal(annual('Номер 2023-09, модельный год 2023.',['2023-09']),'review');
+});
+
 it('distinguishes the car directory from an existing link to this part',()=>{
   assert.equal(group({matched_vehicle:'known',linked:false})[0]!.outcome,'ready');
   assert.deepEqual(group({matched_vehicle:'known',linked:true})[0]!.reasons,['protected']);

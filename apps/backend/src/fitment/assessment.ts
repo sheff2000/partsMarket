@@ -5,7 +5,7 @@ import { fitmentWording } from './wording.js';
 
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v5';
+export const fitmentRule='annual-fitment-v6';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
@@ -15,7 +15,7 @@ export type Evidence={
   run_id?:string|null; findings?:string|null; incomplete?:boolean;
   original_make?:string;original_model?:string;original_year?:number|null;
   make?:string;model?:string;guidance?:unknown;
-  source_year_from?:number|null;source_year_to?:number|null;linked?:boolean;
+  source_year_from?:number|null;source_year_to?:number|null;linked?:boolean;article_numbers?:string[];
 };
 export type Spelling={scope:string;key:string};
 

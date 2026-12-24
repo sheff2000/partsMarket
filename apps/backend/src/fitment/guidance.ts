@@ -18,7 +18,23 @@ const guidance=z.strictObject({
 });
 type Hint=Pick<ReviewedNote,'checks'|'restriction'>;
 type Observation={details:Record<string,string>;guidance?:unknown;findings?:string|null;
-  model_year?:number|null;source_year_from?:number|null;source_year_to?:number|null};
+  model_year?:number|null;source_year_from?:number|null;source_year_to?:number|null;
+  page?:string;article_numbers?:string[]};
+
+// A complete, registered article on an exact page can contain year-like
+// segments. Exclude only that article from date parsing. Pure year and date
+// shaped numbers still require an unambiguous justification.
+function yearText(row:Observation,basis:string) {
+  if(row.page!=='exact') return basis;
+  const numbers=(row.article_numbers??[]).filter(n=>/\d/u.test(n) && (/\p{L}/u.test(n) || /\d{5}/u.test(n)));
+  for(const number of numbers.sort((a,b)=>b.length-a.length)) {
+    const code=number.trim().split(/\s*[-–—]\s*/u)
+      .map(segment=>segment.replace(/[.*+?^{}$()|[\]\\]/g,'\\$&')).join('\\s*[-–—]\\s*');
+    const pattern=new RegExp('(?<![\\p{L}\\p{N}–—-])'+code+'(?![\\p{L}\\p{N}–—-])','giu');
+    basis=basis.replace(pattern,' ');
+  }
+  return basis;
+}
 
 // The page can cover other models. Only the rationale for this row can
 // corroborate the boundaries. Never derive a model year from production.
@@ -29,11 +45,11 @@ function supportedYear(row:Observation,kind:z.infer<typeof yearBasis>,basis:stri
   if((kind==='listed')!==(from===to)) return false;
   if(/(?:список|таблица|история) (?:недавних )?покупок|recently purchased/iu.test(row.findings??'')) return false;
   if(/текущ\p{L}* год|открыт\p{L}* период|заголов|дат\p{L}* (?:выпуска|производства)|по настоящее|н\.в\.|покупал|покупок|недавн\p{L}* покуп|год\p{L}* (?:выпуска|производства)|с \d{4} (?:года )?без|\b(?:present|ongoing|purchased|production)\b/iu.test(basis)) return false;
-  const normalized=basis.replace(/\s*[-–—]\s*/gu,'-');
+  const normalized=yearText(row,basis).replace(/\s*[-–—]\s*/gu,'-');
   const periods=normalized.match(/(?<![\p{L}\p{N}])\d{4}(?:-\d{4})?(?![\p{L}\p{N}])/gu);
   if(periods?.length!==1 || periods[0]!==(from===to?String(from):from+'-'+to)) return false;
   // A bare year inside 2020-09, 03/2020 or an open interval is insufficient.
-  return !/(?:\d{4}[-/.]\d{1,2}(?!\d)|(?<!\d)\d{1,2}[-/.]\d{4}(?!\d)|\d{4}-(?!\d))/u.test(normalized);
+  return !/(?<!\d)(?:\d{4}[-/.]\d{1,2}(?!\d)|\d{1,2}[-/.]\d{4}(?!\d)|\d{4}-(?!\d))/u.test(normalized);
 }
 
 const clauses={

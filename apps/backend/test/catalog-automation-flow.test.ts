@@ -46,7 +46,7 @@ it('fills a catalog card across all research blocks, publishes verified facts an
     const password=randomUUID();
     await bootstrapOwner(db,{login:'synthetic',displayName:'Synthetic manager',password});
     const actor=(await db.query("SELECT id FROM staff.users WHERE login='synthetic'")).rows[0].id;
-    const brand='Synthetic Radiator Works',number='RAD-00001',typeName='Радиатор охлаждения двигателя';
+    const brand='Synthetic Radiator Works',number='19010-2023-A01',typeName='Радиатор охлаждения двигателя';
     const category=(await db.query("INSERT INTO taxonomy.categories(name,created_by) VALUES('Радиаторы',$1) RETURNING id",[actor])).rows[0].id;
     const type=(await db.query('INSERT INTO taxonomy.part_types(name,created_by) VALUES($1,$2) RETURNING id',[typeName,actor])).rows[0].id;
     await db.query('INSERT INTO taxonomy.type_categories(type_id,category_id) VALUES($1,$2)',[type,category]);
@@ -91,7 +91,7 @@ it('fills a catalog card across all research blocks, publishes verified facts an
       } finally {c.release();}
     };
     const url='https://catalog.example/rad-00001';
-    const findings='RAD-00001: engine cooling radiator. Height 420 mm. Example Motors Atlas model year 2021. OE 000-987. Cooling schematic position 03A. PRIVATE-FINDINGS';
+    const findings=number+': engine cooling radiator. Height 420 mm. Example Motors Atlas model year 2021. OE 000-987. Cooling schematic position 03A. PRIVATE-FINDINGS';
     const source={url,source_name:'Synthetic catalog',original_name:'Engine cooling radiator',brand,number,
       origin:'catalog',accessed_on:'2025-01-01',findings};
     const read=()=>transaction(c=>card(c,partId,true));
@@ -113,7 +113,7 @@ it('fills a catalog card across all research blocks, publishes verified facts an
     assert.deepEqual((await submit('specifications',{attributes:[{parameter:'Высота',unit:'мм',value:'420',
       source_urls:[url],basis:'Размер из таблицы производителя.'}]})).drafted,['Высота']);
     assert.equal((await submit('fitment',{vehicles:[{make:'Example Motors',model:'Atlas',year_from:'2021',year_to:'2021',
-      engine:'ABC',source_url:url,verdict:'fits',note:'',basis:'Каталог применяемости по точному номеру: модельный год 2021.',
+      engine:'ABC',source_url:url,verdict:'fits',note:'',basis:'Каталог применяемости по номеру '+number+': модельный год 2021.',
       year_basis:'listed',checks:[],restriction:''}]})).drafted,1);
     assert.equal((await submit('relations',{relations:[{kind:'original',brand:'Example Motors',number:'000-987',name:'Радиатор',
       reason:'Каталог прямо указывает OE 000-987 для точного номера.',conditions:'',quantity:'',source_url:url,
