@@ -9,12 +9,13 @@ import { pathToFileURL } from 'node:url';
 import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
-import { inputs, partSocket, typeSocket, snapshotSocket, Refusal, socketPath } from './contract.js';
+import { inputs, partSocket, typeSocket, snapshotSocket, rubricUpdateSocket, Refusal, socketPath } from './contract.js';
 import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNotes } from './read.js';
 import { author, save } from './save.js';
 import { snapshot,sections,mergedNodes,saveMcpSection } from '../taxonomy/snapshots/store.js';
 import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
+import { readRubricUpdate,saveRubricMcp,updateMetadata } from '../taxonomy/snapshots/rubric-update-store.js';
 import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
 
 function templateFail(_status:number,message?:string):never {
@@ -26,8 +27,31 @@ function mcpTypeTemplate(result:Awaited<ReturnType<typeof readTypeTemplate>>,all
   return {type,revision,draft,approved,approved_revision,status,writable:allowedTypes.get(type.id)===type.revision};
 }
 
-async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, tool:string, args:unknown) {
+async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, allowedRubricUpdates:Set<string>, tool:string, args:unknown) {
   switch(tool) {
+    case 'get_rubric_update': {
+      const {update_id,kind='project',offset=0}=inputs.get_rubric_update.parse(args);
+      const row=await readRubricUpdate(db,update_id.toLowerCase(),templateFail);
+      const all=kind==='changes'?row.changes.map((change,index)=>({...change,id:index+1,accepted:row.accepted_ids.includes(index+1)})):row.context[kind];
+      const items=[];
+      let budget=24000;
+      for(const item of all.slice(offset,offset+50)) {
+        const size=JSON.stringify(item).length;
+        if(items.length&&size>budget) break;
+        items.push(item);budget-=size;
+      }
+      const next=offset+items.length<all.length?offset+items.length:null;
+      return {update:updateMetadata(row),
+        basis:row.context.basis,kind,items,next,partial:next!==null,
+        note:row.note??null,accepted_ids:row.accepted_ids??[],change_count:row.changes?.length??0,
+        writable:allowedRubricUpdates.has(row.id)&&row.state==='draft'};
+    }
+    case 'save_rubric_update': {
+      const {update_id,revision,...data}=inputs.save_rubric_update.parse(args);
+      const id=update_id.toLowerCase();
+      if(!allowedRubricUpdates.has(id)) throw new Refusal('Запись этого обновления рубрикатора не разрешена.');
+      return saveRubricMcp(db,id,revision,data,await author(db),templateFail);
+    }
     case 'get_taxonomy_references': {
       const {query,limit}=inputs.get_taxonomy_references.parse(args);
       return {items:await referencePaths(db,query,limit),recommended_paths:rankRubricHints(await loadRubricHints(db),query,limit)};
@@ -101,6 +125,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
   const allowed=new Set<string>();
   const allowedTypes=new Map<string,string>();
   const allowedSnapshots=new Set<string>();
+  const allowedRubricUpdates=new Set<string>();
   if(ids[0]==='--part') {
     const [,brand,number]=z.tuple([z.literal('--part'),z.string().trim().min(1).max(200),
       z.string().trim().min(1).max(200)]).parse(ids);
@@ -125,6 +150,12 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     if(!row) throw new Refusal('Не найден редактируемый снимок.');
     allowedSnapshots.add(row.id);
     path=snapshotSocket(path,row.id);
+  } else if(ids[0]==='--rubric-update') {
+    const [,id]=z.tuple([z.literal('--rubric-update'),z.uuid()]).parse(ids);
+    const row=(await pool.query("SELECT id FROM taxonomy.rubric_updates WHERE id=$1 AND state='draft'",[id])).rows[0];
+    if(!row) throw new Refusal('Не найдено редактируемое обновление рубрикатора.');
+    allowedRubricUpdates.add(row.id);
+    path=rubricUpdateSocket(path,row.id);
   } else {
     for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.add(id);
   }
@@ -139,7 +170,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     try {
       await db.query(req.params.tool==='get_fitment_notes'?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
       await db.query("SET LOCAL statement_timeout='8s'; SET LOCAL jit=off");
-      const result=await invoke(db,allowed,allowedTypes,allowedSnapshots,req.params.tool!,req.body);
+      const result=await invoke(db,allowed,allowedTypes,allowedSnapshots,allowedRubricUpdates,req.params.tool!,req.body);
       await db.query('COMMIT');
       res.json(result);
     } catch(error) {
@@ -163,8 +194,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   pool.on('error',()=>console.error('Соединение с БД прервано.'));
   try {
     const server=await startBridge(pool,socketPath,process.argv.slice(2));
-    console.error('partsMarket MCP · разрешено деталей для записи:',['--type','--snapshot'].includes(process.argv[2]??'')?0:process.argv[2]==='--part'?1:process.argv.length-2,
-      'типов для черновика шаблона:',process.argv[2]==='--type'?1:0,'снимков для записи:',process.argv[2]==='--snapshot'?1:0);
+    console.error('partsMarket MCP · разрешено деталей для записи:',['--type','--snapshot','--rubric-update'].includes(process.argv[2]??'')?0:process.argv[2]==='--part'?1:process.argv.length-2,
+      'типов для черновика шаблона:',process.argv[2]==='--type'?1:0,'снимков для записи:',process.argv[2]==='--snapshot'?1:0,
+      'обновлений рубрикатора:',process.argv[2]==='--rubric-update'?1:0);
     const stop=()=>server.close(()=>void pool.end());
     process.once('SIGTERM',stop);
     process.once('SIGINT',stop);

@@ -8,6 +8,7 @@ import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { randomUUID } from 'node:crypto';
 import { models, providerOf } from './models.js';
 import { drainResearch, secret, type ResearchOptions } from './queue.js';
+import { dailyResearchUsage as today } from './quota.js';
 export type { ResearchOptions } from './queue.js';
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const modelId = z.string().refine(v => Boolean(providerOf(v)));
@@ -29,8 +30,6 @@ const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
   target_revision: z.union([revision,z.literal('0')]).optional() })
   .refine(d=>(d.block==='localization')===!!d.phrase_token)
   .refine(d=>d.block==='locate'?!!d.diagram_id && !!d.input_revision:!d.diagram_id);
-const today = `SELECT ((SELECT count(*) FROM enrichment.runs WHERE origin='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv'))
-  +(SELECT count(*) FROM taxonomy.snapshot_sections WHERE method='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv')))::int AS used`;
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
 export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: pg.Pool, options: ResearchOptions) {
 

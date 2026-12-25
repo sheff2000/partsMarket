@@ -1083,12 +1083,53 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .rubric-plan-list li{display:grid;grid-template-columns:minmax(0,1fr) minmax(155px,26%);gap:12px;padding:10px 0;border-bottom:1px solid #e5e9ed;overflow-wrap:anywhere}
 .rubric-plan-list li:last-child{border-bottom:0}
 .rubric-edit .help{margin-bottom:12px}
+.rubric-update-start{margin:16px 0 24px;padding:14px 0;border-top:1px solid #dce2e7;border-bottom:1px solid #dce2e7}
+.rubric-update-start h3{margin-bottom:10px}
+.rubric-update-start-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;max-width:960px}
+.rubric-update-start-controls .field{margin:0;min-width:0}
+.rubric-update-history{margin-top:12px}
+.rubric-update-history>summary{font-weight:600;padding:7px 0}
+.rubric-update-history ul,.rubric-change-list,.rubric-change-sources ul{list-style:none;margin:0;padding:0}
+.rubric-update-history li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:10px 0;border-bottom:1px solid #e5e9ed;overflow-wrap:anywhere}
+.rubric-update-history li:last-child{border-bottom:0}
+.rubric-update-history-state{text-align:right}
+.rubric-update-history-host .error{color:#94271d;margin:4px 0;font-size:13px}
+.rubric-update-heading{margin:14px 0 8px;overflow-wrap:anywhere}
+.rubric-update-heading>strong{font-size:16px}
+.rubric-update-basis{margin:12px 0;padding:12px;background:#f3f5f7;border-radius:7px;overflow-wrap:anywhere}
+.rubric-update-basis p{margin:4px 0}
+.rubric-update-workspace .notice:not(:empty){margin:12px 0}
+.rubric-update-step{margin-top:20px}
+.rubric-update-step>.actions{margin-top:12px}
+.rubric-update-prompt{margin:8px 0;min-height:140px}
+.rubric-update-note{margin:10px 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.rubric-change-row{display:grid;grid-template-columns:minmax(130px,auto) minmax(0,1fr) auto;align-items:start;gap:10px 14px;padding:13px 0;border-bottom:1px solid #e5e9ed;overflow-wrap:anywhere}
+.rubric-change-row>.pm-state{justify-self:end;white-space:normal}
+.rubric-change-check{display:flex;align-items:flex-start;gap:9px;font-weight:600;scroll-margin-top:140px}
+.rubric-change-check input{flex-shrink:0;width:18px;height:18px;margin:3px 0 0;accent-color:#14644b;scroll-margin-top:140px}
+.rubric-change-content,.rubric-change-paths{min-width:0;overflow-wrap:anywhere}
+.rubric-change-paths p{margin:0 0 3px}
+.rubric-change-from{font-size:13px;color:#506472}
+.rubric-change-reason{margin:7px 0;font-size:14px;white-space:pre-wrap}
+.rubric-change-sources{font-size:13px;margin-top:4px}
+.rubric-change-sources li{margin:7px 0 0;padding-left:10px;border-left:1px solid #dce2e7}
+.rubric-change-sources li p{margin:4px 0}
+.rubric-update-plan .pm-state{white-space:normal}
+.rubric-update-plan .rubric-operation-list{list-style:none;margin:8px 0;padding:0 0 0 10px;border-left:1px solid #dce2e7}
+.rubric-update-plan .rubric-operation-list li{display:block;padding:6px 0;border:0}
+.rubric-update-plan .rubric-operation-list li>span{font-size:13px;font-weight:600;color:#506472}
 @media(max-width:750px){
   .rubric-row{grid-template-columns:40px minmax(0,1fr);gap:8px}
   .rubric-node-actions{grid-column:2;justify-content:flex-start}
   .rubric-disclose{width:38px;min-height:40px}
   .rubric-node-actions button,.rubric-selection button,.rubric-view-actions button,.rubric-decision button{min-height:44px}
   .rubric-selection>.actions button{flex:1 1 auto}
+  .rubric-update-workspace .actions button,.rubric-update-start-controls button{min-height:44px}
+  .rubric-change-row{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .rubric-change-content{grid-column:1/-1;grid-row:2}
+  .rubric-change-check{min-height:30px;align-items:center}
+  .rubric-change-check input{margin:0}
+  .rubric-change-row>.pm-state{grid-column:2;grid-row:1}
 }
 @media(max-width:520px){
   .rubric-tree .rubric-tree-children{margin-left:4px;padding-left:5px}
@@ -1096,6 +1137,11 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .rubric-selection>.actions{flex-direction:column}
   .rubric-row,.rubric-node-actions button,.rubric-node-label input,.rubric-disclose{scroll-margin-top:8px}
   .rubric-plan-list li{grid-template-columns:1fr;gap:6px}
+  .rubric-update-start-controls{grid-template-columns:minmax(0,1fr)}
+  .rubric-update-history li{gap:7px}
+  .rubric-update-history-state .pm-state{white-space:normal}
+  .rubric-update-workspace .actions button{flex:1 1 auto}
+  .rubric-change-check,.rubric-change-check input{scroll-margin-top:8px}
 }
 
 .snapshot-source-table{margin-top:14px}

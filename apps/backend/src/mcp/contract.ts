@@ -4,6 +4,7 @@ import { typeTemplateDraft } from '../content/template-copy.js';
 import { z } from 'zod';
 import { dirname, resolve } from 'node:path';
 import { snapshotInput } from '../taxonomy/snapshots/contract.js';
+import { rubricUpdateResult } from '../taxonomy/snapshots/rubric-update-contract.js';
 
 export const socketPath = resolve('tmp/mcp/catalog.sock');
 const field = (max:number) => z.string().trim().min(1).max(max).refine(x=>!x.includes('\0'));
@@ -16,6 +17,9 @@ export function typeSocket(path:string,typeId:string) {
 }
 export function snapshotSocket(path:string,snapshotId:string) {
   return resolve(dirname(path),'snapshot-'+id.parse(snapshotId).toLowerCase()+'.sock');
+}
+export function rubricUpdateSocket(path:string,updateId:string) {
+  return resolve(dirname(path),'rubric-'+id.parse(updateId).toLowerCase()+'.sock');
 }
 const revision = z.string().regex(/^[1-9]\d{0,18}$/);
 const paging = { limit:z.int().min(1).max(20).optional(), after:id.optional() };
@@ -67,6 +71,8 @@ const payloadFor={specifications:'attributes', text:'text',classification:'class
 const selection=z.array(id).min(1).max(20).refine(a=>new Set(a.map(s=>s.toLowerCase())).size===a.length);
 const reportPage={limit:paging.limit,after:z.string().regex(/^[0-9a-f]{64}\.[1-9][0-9]{0,5}$/).optional()};
 export const inputs = {
+  get_rubric_update:z.strictObject({update_id:id,kind:z.enum(['project','catalog','references','changes']).optional(),offset:z.int().min(0).max(1000000).optional()}),
+  save_rubric_update:rubricUpdateResult.safeExtend({update_id:id,revision}),
   get_taxonomy_snapshot:z.strictObject({snapshot_id:id,offset:z.int().min(0).max(1000000).optional(),scope:z.array(field(200)).max(12).optional()}),
   save_taxonomy_snapshot_section:snapshotInput,
   get_taxonomy_references:z.strictObject({query:field(1000),limit:z.int().min(1).max(20).optional()}),

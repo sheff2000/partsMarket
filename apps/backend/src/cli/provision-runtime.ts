@@ -117,6 +117,9 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
       IF to_regclass('taxonomy.rubric_draft_nodes') IS NOT NULL THEN
         GRANT SELECT,UPDATE ON taxonomy.rubric_draft_nodes TO partsmarket_app;
       END IF;
+      IF to_regclass('taxonomy.rubric_updates') IS NOT NULL THEN
+        GRANT SELECT,INSERT,UPDATE ON taxonomy.rubric_updates,taxonomy.rubric_draft_nodes TO partsmarket_app;
+      END IF;
       IF to_regclass('taxonomy.snapshot_inherited_sections') IS NOT NULL THEN
         GRANT SELECT,INSERT ON taxonomy.snapshot_inherited_sections TO partsmarket_app;
         GRANT SELECT ON taxonomy.snapshot_observations,taxonomy.snapshot_effective_sections TO partsmarket_app;

@@ -8,12 +8,12 @@ import { revision, scope, sourceInput, snapshotPrompt } from './contract.js';
 import { activate, closeInterrupted, continueSnapshot, editable, mergedNodes, sections, snapshot, sources } from './store.js';
 import { researchSection } from './provider.js';
 import { registerRubric } from './rubric.js';
+import { registerRubricUpdates } from './rubric-update-routes.js';
+import { dailyResearchUsage as daily } from '../../enrichment/quota.js';
 
 const root='/api/taxonomy/snapshots';
 const uuid=z.uuid();
 const select=z.strictObject({revision,scope,model:z.string().refine(value=>!!providerOf(value)),settings_revision:revision});
-const daily=`SELECT (SELECT count(*) FROM enrichment.runs WHERE origin='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv'))
-  +(SELECT count(*) FROM taxonomy.snapshot_sections WHERE method='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv')) AS used`;
 
 async function finishSection(pool:pg.Pool,options:ResearchOptions,job:string,id:string,model:string,url:string,branch:string[],knownPaths:string[][]) {
   let result,error;
@@ -47,6 +47,7 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
     });
   }
   registerRubric(route,fail,audit,root);
+  registerRubricUpdates(route,fail,audit,pool,options,root);
   route('get',root,'catalog.read',async c=>({sources:await sources(c)}));
   write('post','/sources',async(c,req,_res,actor)=>{
     const data=sourceInput.parse(req.body);

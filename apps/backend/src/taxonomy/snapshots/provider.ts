@@ -30,7 +30,7 @@ const transportCodes:Record<string,string>={
   SELF_SIGNED_CERT_IN_CHAIN:'SELF_SIGNED_CERT_IN_CHAIN',
 };
 
-function transportFailure(error:unknown,reading=false) {
+export function transportFailure(error:unknown,reading=false) {
   if(error instanceof Error && (error.name==='TimeoutError'||error.name==='AbortError'))
     return new SearchError('Истекло время ожидания ответа провайдера. Повторите для меньшей ветви или выберите другую модель.');
   if(reading && error instanceof SyntaxError)
@@ -42,10 +42,10 @@ function transportFailure(error:unknown,reading=false) {
     (code?' ('+code+').':'.')+' Проверьте подключение и повторите запрос.');
 }
 
-function httpFailure(status:number) {
+export function httpFailure(status:number,webSearch=true) {
   const hint=status===401?'Проверьте ключ API.':status===403?'Проверьте права ключа и доступ к модели.':
     status===404?'Проверьте доступность выбранной модели.':status===429?'Проверьте квоту и баланс API.':
-    status>=500?'Временная ошибка провайдера. Повторите позже.':'Проверьте модель и доступ к веб-поиску.';
+    status>=500?'Временная ошибка провайдера. Повторите позже.':webSearch?'Проверьте модель и доступ к веб-поиску.':'Проверьте выбранную модель и доступ к API.';
   return new SearchError('Провайдер отклонил запрос (HTTP '+status+'). '+hint);
 }
 

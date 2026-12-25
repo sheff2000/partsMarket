@@ -12,8 +12,11 @@ const update=z.strictObject({revision,ru:label,uk:label});
 type DraftNode={code:string;parent_code:string|null;ru:string;uk:string;sort_order:number;category_id:string|null;revision:string;ru_key:string};
 
 async function readNodes(c:pg.PoolClient) {
-  return (await c.query<DraftNode>(`SELECT *,catalog.strict_key(ru) AS ru_key
-    FROM taxonomy.rubric_draft_nodes ORDER BY sort_order,code`)).rows;
+  return (await c.query<DraftNode>(`WITH RECURSIVE project AS (
+    SELECT d.*,0 AS depth FROM taxonomy.rubric_draft_nodes d WHERE parent_code IS NULL
+    UNION ALL SELECT d.*,p.depth+1 FROM taxonomy.rubric_draft_nodes d JOIN project p ON p.code=d.parent_code
+  ) SELECT code,parent_code,ru,uk,sort_order,category_id,revision,catalog.strict_key(ru) AS ru_key
+    FROM project ORDER BY depth,sort_order,code`)).rows;
 }
 
 async function rubric(c:pg.PoolClient) {

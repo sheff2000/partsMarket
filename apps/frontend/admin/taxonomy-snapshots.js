@@ -1,8 +1,10 @@
 'use strict';
 
 const snapshotsEndpoint='/api/taxonomy/snapshots';
+const rubricUpdatesEndpoint=snapshotsEndpoint+'/rubric/updates';
 const snapshotPath=(id='')=>catalogPath('research','snapshots',id?new URLSearchParams({snapshot:id}):null);
-const recommendedRubricPath=()=>catalogPath('research','snapshots',new URLSearchParams({rubric:'1'}));
+const recommendedRubricPath=(update='')=>catalogPath('research','snapshots',
+  new URLSearchParams({rubric:'1',...(update?{update}:{})}));
 
 function snapshotSectionNav(rubric=false) {
   return el('nav',{class:'catalog-tabs','aria-label':'Снимки и собственный рубрикатор'},
@@ -283,14 +285,55 @@ async function snapshotVersionPage(id) {
 }
 
 async function taxonomySnapshotsPage(params) {
-  if(params.get('rubric')==='1') return recommendedRubricPage();
+  if(params.get('rubric')==='1') return params.get('update')?rubricUpdatePage(params.get('update')):recommendedRubricPage();
   const id=params.get('snapshot');
   return id?await snapshotVersionPage(id):await snapshotSourcesPage();
+}
+
+function rubricUpdateScope(update) {
+  return update.scope.join(' / ')||'Весь рубрикатор';
+}
+
+function rubricUpdateBadge(update) {
+  const states={draft:['review','Черновик'],running:['running','Исследование'],
+    completed:['ready','Подготовлено'],failed:['failed','Ошибка']};
+  let [kind,label]=states[update.state]||states.draft;
+  if(update.state==='completed') {
+    if(!update.change_count) label='Без изменений';
+    else if(update.accepted_count===update.change_count) label='Согласовано';
+    else if(update.accepted_count) {kind='review';label='Частично согласовано';}
+  }
+  return el('span',{class:'pm-state '+kind},label);
+}
+
+function rubricUpdateHistory(updates) {
+  if(!updates.length) return el('p',{class:'help'},'Обновления проекта ещё не готовились.');
+  const pending=updates.filter(update=>update.state==='draft'||update.state==='running'||
+    update.state==='completed'&&update.change_count>update.accepted_count).length;
+  return el('details',{class:'rubric-update-history',open:pending>0},
+    el('summary',{},'История обновлений · '+updates.length+(pending?' · Требуют внимания — '+pending:'')),
+    el('ul',{},updates.map(update=>el('li',{},
+      el('div',{},catalogLink(rubricUpdateScope(update),recommendedRubricPath(update.id)),
+        el('p',{class:'help'},date(update.created_at),update.method?' · '+(update.model||'MCP'):null),
+        update.error?el('p',{class:'error'},update.error):null),
+      el('div',{class:'rubric-update-history-state'},rubricUpdateBadge(update),
+        update.state==='completed'?el('p',{class:'help'},'Принято — '+update.accepted_count+' из '+update.change_count):null)))));
 }
 
 async function recommendedRubricPage() {
   const endpoint=snapshotsEndpoint+'/rubric',manage=has('catalog.manage');
   let data=await api(endpoint),nodes=data.nodes;
+  const updates=el('div',{class:'rubric-update-history-host'});
+  async function loadUpdates() {
+    try {
+      const result=await api(rubricUpdatesEndpoint);
+      updates.replaceChildren(rubricUpdateHistory(result.updates));
+    } catch(err) {
+      updates.replaceChildren(el('p',{class:'error',role:'status'},errorText(err)),
+        el('button',{type:'button',onClick:loadUpdates},'Повторить загрузку истории'));
+    }
+  }
+  await loadUpdates();
   const selected=new Set(),expanded=new Set(),searchCollapsed=new Set();
   let byCode,children,paths,matches,visible,controls;
   const tree=el('div',{class:'rubric-tree'});
@@ -317,10 +360,22 @@ async function recommendedRubricPage() {
     for(const node of nodes) if(children.has(node.code)) searchCollapsed.add(node.code);
     render();
   }},'Свернуть все');
+  const scopeField=catalogSelect('Область исследования','rubric_update_scope',[['','Весь рубрикатор']]);
+  const scopeInput=scopeField.querySelector('select');
+  const prepareUpdate=el('button',{type:'button',class:'primary catalog-write',onClick:()=>catalogSubmit(prepareUpdate,async()=>{
+    const scope=scopeInput.value?paths.get(scopeInput.value)?.ru:[];
+    if(!scope) return;
+    const result=await api(rubricUpdatesEndpoint,{method:'POST',body:{scope}});
+    if(page.isConnected) await catalogNavigate(recommendedRubricPath(result.id));
+  })},'Подготовить обновление рубрикатора');
+  const updatesSection=el('div',{class:'rubric-update-start'},el('h3',{},'Обновления проекта'),
+    manage?el('div',{class:'rubric-update-start-controls'},scopeField,prepareUpdate):null,
+    manage?el('p',{class:'help'},'Сравните проект с сохранёнными внешними снимками и действующим справочником. Предложения можно будет согласовать по отдельности.'):null,
+    updates);
   const body=el('div',{class:'rubric-workspace'},snapshotSectionNav(true),
-    data.basis?el('p',{class:'help'},'Подготовлен по исследованию от '+new Date(data.basis.date).toLocaleDateString('ru-RU',{timeZone:'UTC'})+
+    data.basis?el('p',{class:'help'},'Исходный проект от '+new Date(data.basis.date).toLocaleDateString('ru-RU',{timeZone:'UTC'})+
       ' · Источников — '+data.basis.source_count+' · Наблюдавшихся путей — '+data.basis.observed_paths):null,
-    message,summary,el('p',{class:'help'},'Утверждение заполняет справочник категорий. Назначение рубрик карточкам выполняется отдельно.'),searchField,
+    message,summary,updatesSection,el('p',{class:'help'},'Утверждение заполняет справочник категорий. Назначение рубрик карточкам выполняется отдельно.'),searchField,
     el('div',{class:'actions rubric-view-actions'},expandAll,collapseAll),
     found,
     manage?el('div',{class:'rubric-selection'},selectedStatus,
@@ -350,6 +405,10 @@ async function recommendedRubricPage() {
       for(const child of children.get(node.code)||[]) visit(child,path);
     }
     for(const node of children.get(null)||[]) visit(node);
+    const previous=scopeInput.value;
+    scopeInput.replaceChildren(el('option',{value:''},'Весь рубрикатор'),
+      ...[...paths].map(([code,path])=>el('option',{value:code},path.ru.join(' / '))));
+    if(paths.has(previous)) scopeInput.value=previous;
   }
   function branchPending(node) {
     return [...(node.category_id?[]:[node.code]),...(children.get(node.code)||[]).flatMap(branchPending)];
@@ -579,5 +638,253 @@ async function recommendedRubricPage() {
   search.addEventListener('input',()=>{searchCollapsed.clear();render();});
   rebuild();
   render();
+  return page;
+}
+
+const rubricChangeLabels={add:'Добавить',rename:'Переименовать',move:'Перенести'};
+
+function rubricUpdateBasis(basis) {
+  const coverage=[];
+  if(basis.project_partial) coverage.push('Проект включён частично');
+  if(basis.catalog_partial) coverage.push('Справочник включён частично');
+  if(basis.reference_partial) coverage.push('Использована выборка внешних путей');
+  return el('div',{class:'rubric-update-basis'},el('strong',{},'Данные для исследования'),
+    el('p',{},'Рубрик проекта — '+basis.project_count+' · Действующих категорий — '+basis.catalog_count),
+    el('p',{},'Источников — '+basis.source_count+' · Внешних путей — '+basis.reference_count+' из '+basis.reference_total),
+    coverage.length?el('p',{class:'help'},coverage.join(' · ')):null);
+}
+
+function rubricChangePaths(change) {
+  return el('div',{class:'rubric-change-paths'},
+    change.from_path?.length?el('p',{class:'rubric-change-from'},el('span',{class:'muted'},'Было'),
+      ' ',change.from_path.join(' / ')):null,
+    el('p',{},el('strong',{lang:'ru'},change.path.join(' / '))),
+    el('p',{class:'help',lang:'uk'},change.uk_path.join(' / ')));
+}
+
+function rubricChangeSources(sources=[]) {
+  if(!sources.length) return el('p',{class:'help'},'Связанные внешние пути не указаны.');
+  return el('details',{class:'rubric-change-sources'},el('summary',{},'Источники · '+sources.length),
+    el('ul',{},sources.map(source=>el('li',{},
+      el('strong',{},source.source_name),
+      el('span',{class:'help'},' · '+source.snapshot_date+(source.complete?'':' · Частичный снимок')),
+      source.source_url&&/^https?:\/\//i.test(source.source_url)?
+        el('p',{},el('a',{href:source.source_url,target:'_blank',rel:'noopener noreferrer'},source.path.join(' / '))):
+        el('p',{},source.path.join(' / ')),
+      source.path.join(' / ')!==source.ru_path.join(' / ')?el('p',{class:'help'},source.ru_path.join(' / ')):null))));
+}
+
+async function rubricUpdatePage(id) {
+  const endpoint=rubricUpdatesEndpoint+'/'+encodeURIComponent(id),manage=has('catalog.manage');
+  let data=await api(endpoint),update=data.update,busy=false;
+  const selected=new Set();
+  const status=el('div',{class:'notice',role:'status',tabIndex:-1});
+  const metadata=el('div');
+  const stage=el('div');
+  const refreshButton=el('button',{type:'button',onClick:()=>refresh(true)},'Обновить');
+  const body=el('div',{class:'rubric-workspace rubric-update-workspace'},snapshotSectionNav(true),
+    metadata,el('div',{class:'actions'},refreshButton),status,stage);
+  const page=section('Обновление рекомендованного рубрикатора',body,
+    catalogLink('← Рекомендуемый рубрикатор',recommendedRubricPath()));
+  page.classList.add('taxonomy-snapshot-panel','rubric-panel');
+
+  function showStatus(text,kind='') {
+    status.className='notice'+(kind?' '+kind:'');
+    status.textContent=text;
+  }
+
+  function render() {
+    metadata.replaceChildren(el('div',{class:'toolbar rubric-update-heading'},
+      el('strong',{},rubricUpdateScope(update)),rubricUpdateBadge(update)),
+      el('p',{class:'help'},'Создано '+date(update.created_at),update.method?' · '+(update.model||'MCP'):null,
+        update.finished_at?' · Завершено '+date(update.finished_at):null),rubricUpdateBasis(update.basis));
+    if(update.state==='running') {
+      showStatus('Исследование выполняется. Статус обновляется автоматически.');
+      stage.replaceChildren();
+    } else if(update.state==='draft') {
+      showStatus('');
+      stage.replaceChildren(manage?draftControls():el('p',{class:'help'},'Обновление ожидает запуска исследования.'));
+    } else if(update.state==='failed') {
+      showStatus(update.error||'Исследование завершилось с ошибкой.','error');
+      const retry=el('button',{type:'button',class:'catalog-write',onClick:()=>catalogSubmit(retry,async()=>{
+        const result=await api(rubricUpdatesEndpoint,{method:'POST',body:{scope:update.scope}});
+        if(page.isConnected) await catalogNavigate(recommendedRubricPath(result.id));
+      })},'Подготовить новое обновление');
+      stage.replaceChildren(...(manage?[retry]:[]));
+    } else {
+      showStatus('');
+      renderChanges();
+    }
+  }
+
+  function draftControls() {
+    const prompt=el('textarea',{class:'rubric-update-prompt','aria-label':'Задание для Codex MCP',rows:8,readOnly:true,hidden:true});
+    const copy=el('button',{type:'button',hidden:true,onClick:async()=>{
+      try {await navigator.clipboard.writeText(prompt.value);showStatus('Задание скопировано.','success');}
+      catch {prompt.focus();prompt.select();}
+    }},'Скопировать');
+    const prepare=el('button',{type:'button',class:'catalog-write',onClick:()=>catalogSubmit(prepare,async()=>{
+      busy=true;
+      try {
+        const result=await api(endpoint+'/prompt',{method:'POST',body:{revision:update.revision}});
+        if(prompt.isConnected) {
+          prompt.value=result.prompt;
+          prompt.hidden=copy.hidden=false;
+          prompt.focus();prompt.select();
+        }
+      } finally {busy=false;}
+    })},'Подготовить задание MCP');
+    const launch=el('button',{type:'button',class:'primary catalog-write',onClick:()=>catalogSubmit(launch,async()=>{
+      busy=true;
+      try {
+        const choice=await researchOrder({title:'Исследовать обновление рубрикатора',detail:rubricUpdateScope(update),
+          approval:'Провайдер получит названия путей проекта, действующих категорий и сохранённых внешних снимков. Исследование не изменит категории.'});
+        if(!choice||!page.isConnected) return;
+        await api(endpoint+'/research',{method:'POST',body:{revision:update.revision,...choice}});
+      } finally {busy=false;}
+      await refresh(true);
+    })},'Исследовать через API');
+    return el('div',{class:'rubric-update-step'},el('h3',{},'Исследовать обновление'),
+      el('p',{class:'help'},'Выберите MCP для работы через Codex или API для одного платного запроса к модели.'),
+      el('div',{class:'actions'},prepare,launch),prompt,copy);
+  }
+
+  function renderChanges() {
+    const available=data.changes.filter(change=>!change.accepted);
+    const pending=new Set(available.map(change=>change.id));
+    for(const id of selected) if(!pending.has(id)) selected.delete(id);
+    const count=el('strong',{role:'status'});
+    const checks=new Map();
+    const previewButton=el('button',{type:'button',class:'primary catalog-write',disabled:true,onClick:preview},'Проверить выбранные изменения');
+    const selectAll=el('button',{type:'button',onClick:()=>{
+      for(const item of available) selected.add(item.id);
+      sync();
+      if(selectAll.disabled) previewButton.focus();
+    }},'Выбрать все');
+    const clear=el('button',{type:'button',onClick:()=>{selected.clear();sync();selectAll.focus();}},'Снять выбор');
+    function sync() {
+      for(const [id,check] of checks) check.checked=selected.has(id);
+      count.textContent='Выбрано — '+selected.size+' из '+available.length;
+      previewButton.disabled=clear.disabled=!selected.size;
+      selectAll.disabled=!available.length||selected.size===available.length;
+    }
+    const list=el('ul',{class:'rubric-change-list'},data.changes.map(change=>{
+      const check=manage&&!change.accepted?el('input',{type:'checkbox',checked:selected.has(change.id),
+        'aria-label':'Выбрать изменение «'+change.path.join(' / ')+'»',onChange:event=>{
+          if(event.target.checked) selected.add(change.id);else selected.delete(change.id);
+          sync();
+        }}):null;
+      if(check) checks.set(change.id,check);
+      return el('li',{class:'rubric-change-row'},
+        check?el('label',{class:'rubric-change-check'},check,el('span',{},rubricChangeLabels[change.kind])):
+          el('div',{class:'rubric-change-check'},el('span',{},rubricChangeLabels[change.kind])),
+        el('div',{class:'rubric-change-content'},rubricChangePaths(change),
+          el('p',{class:'rubric-change-reason'},change.reason),rubricChangeSources(change.sources)),
+        el('span',{class:'pm-state '+(change.accepted?'ready':'review')},change.accepted?'Принято':'На согласовании'));
+    }));
+    stage.replaceChildren(el('div',{class:'rubric-update-step'},el('h3',{},'Предложенные изменения · '+data.changes.length),
+      el('p',{class:'help'},'Принято — '+(data.changes.length-available.length)+' · На согласовании — '+available.length),
+      update.note?el('p',{class:'rubric-update-note'},update.note):null,
+      manage&&available.length?el('div',{class:'rubric-selection'},count,el('div',{class:'actions'},selectAll,clear,previewButton),
+        el('p',{class:'help'},'Утверждение изменит проект рубрикатора. Создание действующих категорий согласуется отдельно.')):null,
+      data.changes.length?list:el('p',{class:'help'},'Изменения не предложены.')));
+    sync();
+
+    function preview() {
+      if(!selected.size)return;
+      const ids=[...selected];
+      const revision=update.revision;
+      let plan,committing=false,calculating=false;
+      const title=el('h2',{id:'rubric-update-preview-title'},'Проверка выбранных изменений');
+      const info=el('div',{class:'notice',role:'status'});
+      const report=el('div',{class:'spec-report rubric-plan'});
+      const error=el('div',{class:'notice error',role:'alert',tabIndex:-1});
+      const approve=el('button',{type:'button',class:'primary',disabled:true,onClick:commit},'Утвердить изменения');
+      const retry=el('button',{type:'button',hidden:true,onClick:calculate},'Пересчитать');
+      const close=el('button',{type:'button',onClick:()=>dialog.close()},'Закрыть');
+      const dialog=el('dialog',{class:'spec-decision rubric-decision','aria-labelledby':title.id,
+        onCancel:event=>{if(committing)event.preventDefault();},onClose:()=>{
+          dialog.remove();if(previewButton.isConnected)previewButton.focus();else refreshButton.focus();
+        }},title,info,report,el('div',{class:'spec-confirm'},error,el('div',{class:'actions'},approve,retry,close)));
+      async function calculate() {
+        if(calculating)return;
+        calculating=true;
+        plan=null;approve.disabled=true;retry.hidden=true;error.textContent='';report.replaceChildren();
+        info.textContent='Проверяем выбранные изменения и зависимости…';
+        try {
+          const result=await api(endpoint+'/preview',{method:'POST',body:{revision,ids}});
+          if(!dialog.open)return;
+          plan=result;
+          const blocked=plan.items.filter(item=>item.status==='blocked').length;
+          const existing=plan.items.filter(item=>item.status==='exists').length;
+          info.textContent='Выбрано — '+ids.length+' · Будет внесено — '+(plan.items.length-blocked-existing)+
+            ' · Уже есть — '+existing+' · Требуют сверки — '+blocked;
+          const labels={apply:'Внести в проект',exists:'Уже есть в проекте',blocked:'Требует сверки'};
+          report.replaceChildren(el('ul',{class:'rubric-plan-list rubric-update-plan'},plan.items.map(item=>el('li',{},
+            el('div',{},el('strong',{},rubricChangeLabels[item.kind]),rubricChangePaths(item),
+              item.message?el('p',{class:'help'},item.message):null,
+              item.operations.length?el('ul',{class:'rubric-operation-list'},item.operations.map(operation=>el('li',{},
+                el('span',{},rubricChangeLabels[operation.kind]),rubricChangePaths(operation)))):null),
+            el('div',{},el('span',{class:'pm-state '+(item.status==='blocked'?'failed':item.status==='exists'?'ready':'review')},labels[item.status]))))));
+          if(blocked||plan.conflicts.length) {
+            error.replaceChildren(el('strong',{},'Требуется сверка'),
+              el('p',{},'Закройте окно и снимите выбор с конфликтующих изменений.'),
+              plan.conflicts.length?el('ul',{},plan.conflicts.map(conflict=>el('li',{},conflict))):null);
+            error.focus();
+          } else {
+            approve.disabled=!plan.items.length;
+            approve.textContent='Утвердить изменения · '+ids.length;
+            if(!approve.disabled)approve.focus();
+          }
+        } catch(err) {
+          if(!dialog.open)return;
+          error.textContent=errorText(err);retry.hidden=false;error.focus();
+        } finally {calculating=false;}
+      }
+      async function commit() {
+        if(committing||!plan||approve.disabled)return;
+        committing=approve.disabled=close.disabled=true;
+        approve.setAttribute('aria-busy','true');
+        info.textContent='Утверждаем выбранные изменения…';error.textContent='';
+        try {
+          const result=await api(endpoint+'/approve',{method:'POST',body:{revision,ids,token:plan.token}});
+          if(!page.isConnected)return;
+          ids.forEach(id=>selected.delete(id));sync();
+          dialog.close();
+          const refreshed=await refresh(true);
+          const message='Внесено в проект — '+result.applied+' · Всего принято — '+result.accepted+'.';
+          showStatus(message+(refreshed?'':' Нажмите «Обновить», чтобы загрузить актуальные предложения.'),refreshed?'success':'error');
+        } catch(err) {
+          if(!dialog.open)return;
+          error.textContent=errorText(err);retry.hidden=false;error.focus();
+        } finally {committing=close.disabled=false;approve.removeAttribute('aria-busy');}
+      }
+      page.append(dialog);dialog.showModal();calculate();
+    }
+  }
+
+  async function refresh(manual=false) {
+    if(!page.isConnected||busy)return false;
+    try {
+      const fresh=await api(endpoint);
+      if(!page.isConnected||busy)return false;
+      if(manual||fresh.update.revision!==update.revision||fresh.update.state!==update.state) {
+        const focusInContent=stage.contains(document.activeElement);
+        data=fresh;update=data.update;render();
+        if(focusInContent) refreshButton.focus();
+      }
+      return true;
+    } catch(err) {
+      if(page.isConnected) showStatus(errorText(err),'error');
+      return false;
+    }
+  }
+  render();
+  async function poll() {
+    if(!page.isConnected||!['draft','running'].includes(update.state))return;
+    await refresh();
+    if(page.isConnected&&['draft','running'].includes(update.state))setTimeout(poll,4000);
+  }
+  if(['draft','running'].includes(update.state))setTimeout(poll,4000);
   return page;
 }

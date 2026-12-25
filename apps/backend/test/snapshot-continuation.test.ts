@@ -339,7 +339,7 @@ it('preserves the replacement semantics of partial snapshot revisions captured b
     const replaced=await legacy([radiator],'2026-11-01T10:00:00Z');
     const effective=await legacy([fan],'2026-11-01T10:01:00Z');
     const old=(await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows;
-    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql']);
+    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql','0054_rubric_updates.sql']);
     assert.deepEqual((await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows,old);
     assert.deepEqual((await db.query('SELECT extend_partial FROM taxonomy.snapshot_sections')).rows,
       [{extend_partial:false},{extend_partial:false}]);
