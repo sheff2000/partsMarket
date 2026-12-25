@@ -8,7 +8,7 @@ export type Category = {
 
 export const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export async function categoryTree(c: pg.PoolClient) {
+export async function categoryTree(c: pg.PoolClient|pg.Pool) {
   return (await c.query<Category>(`WITH RECURSIVE tree AS (
     SELECT c.*, ARRAY[c.name] AS names FROM taxonomy.categories c WHERE parent_id IS NULL
     UNION ALL

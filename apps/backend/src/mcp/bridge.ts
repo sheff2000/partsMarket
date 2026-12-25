@@ -14,6 +14,7 @@ import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNo
 import { author, save } from './save.js';
 import { snapshot,sections,mergedNodes,saveMcpSection } from '../taxonomy/snapshots/store.js';
 import { referencePaths } from '../taxonomy/snapshots/references.js';
+import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
 import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
 
 function templateFail(_status:number,message?:string):never {
@@ -29,7 +30,7 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<st
   switch(tool) {
     case 'get_taxonomy_references': {
       const {query,limit}=inputs.get_taxonomy_references.parse(args);
-      return {items:await referencePaths(db,query,limit)};
+      return {items:await referencePaths(db,query,limit),recommended_paths:rankRubricHints(await loadRubricHints(db),query,limit)};
     }
     case 'get_taxonomy_snapshot': {
       const {snapshot_id,offset=0,scope=[]}=inputs.get_taxonomy_snapshot.parse(args);

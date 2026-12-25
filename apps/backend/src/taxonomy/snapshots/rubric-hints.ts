@@ -1,0 +1,54 @@
+import type pg from 'pg';
+import { categoryTree, type Category } from '../tree.js';
+import { pathResolver } from '../review.js';
+import { path as publicPath } from './contract.js';
+import { pathRanker } from './references.js';
+
+export type RubricHint={path:string[];uk_path:string[];state:'proposed'|'existing';category_id:string|null};
+type Current=Pick<Category,'id'|'names'>;
+type DraftNode={code:string;parent_code:string|null;ru:string;uk:string;category_id:string|null};
+const key=(path:string[])=>JSON.stringify(path.map(name=>name.trim().toLowerCase()));
+
+export async function loadRubricHints(db:pg.Pool|pg.PoolClient,current?:Current[]):Promise<RubricHint[]> {
+  const tree=current??await categoryTree(db);
+  const actual=new Map(tree.map(node=>[node.id,node]));
+  const byPath=new Map(tree.map(node=>[key(node.names),node]));
+  const resolve=await pathResolver(db,tree);
+  const {rows}=await db.query<DraftNode>(`WITH RECURSIVE project AS (
+    SELECT *,0 AS depth FROM taxonomy.rubric_draft_nodes WHERE parent_code IS NULL
+    UNION ALL SELECT d.*,p.depth+1 FROM taxonomy.rubric_draft_nodes d JOIN project p ON p.code=d.parent_code
+  ) SELECT code,parent_code,ru,uk,category_id FROM project ORDER BY depth,sort_order,code`);
+  const resolved=new Map<string,RubricHint>();
+  for(const node of rows) {
+    const parent=node.parent_code?resolved.get(node.parent_code):undefined;
+    const linked=node.category_id?actual.get(node.category_id):undefined;
+    const names=linked?.names??[...(parent?.path??[]),node.ru];
+    const path=resolve({category_paths:[names]})[0]!.names;
+    const existing=linked??byPath.get(key(path));
+    resolved.set(node.code,{path,uk_path:[...(parent?.uk_path??[]),node.uk],
+      state:existing?'existing':'proposed',category_id:existing?.id??null});
+  }
+  return [...new Map([...resolved.values()].map(hint=>[key(hint.path),hint])).values()];
+}
+
+export function rankRubricHints(hints:RubricHint[],query:string,limit=12) {
+  const score=pathRanker(query);
+  return hints.map(hint=>({hint,score:score([hint.path,hint.uk_path])})).filter(item=>item.score>0)
+    .sort((a,b)=>b.score-a.score||a.hint.path.length-b.hint.path.length)
+    .slice(0,limit).map(item=>item.hint);
+}
+
+// All current seed paths fit the character budget, even when the item name
+// is just an article number. Rank first so useful branches survive expansion.
+export function rubricPrompt(hints:RubricHint[],query:string) {
+  const ordered=[...new Set([...rankRubricHints(hints,query,hints.length),...hints])];
+  const paths:string[][]=[];
+  let budget=14000;
+  for(const hint of ordered) {
+    if(hint.path.length>10||!publicPath.safeParse(hint.path).success) continue;
+    const size=JSON.stringify(hint.path).length+1;
+    if(size>budget) continue;
+    paths.push(hint.path);budget-=size;
+  }
+  return {paths,partial:paths.length<hints.length};
+}

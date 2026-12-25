@@ -8,6 +8,7 @@ import { normalizeRelationGuidance, saveRelations } from '../relations/claims.js
 import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources,
   classificationSourceRevisions } from '../enrichment/drafts.js';
 import { referencePaths, selectedReferences } from '../taxonomy/snapshots/references.js';
+import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
@@ -100,7 +101,11 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
       proposal.certainty='uncertain';
       notes.push('Проверьте назначение, обоснование и ссылку классификации.');
     }
-    result={...matchDraft(await dictionary(db),proposal),snapshot_context:references,snapshot_references:await referencePaths(db,[proposal.part_type,...proposal.category_paths.flat()].join(' '),12)};
+    const dict=await dictionary(db);
+    const draft=matchDraft(dict,proposal);
+    const query=[draft.part_type,...draft.category_paths.flat()].join(' ');
+    result={...draft,snapshot_context:references,snapshot_references:await referencePaths(db,query,12),
+      rubric_references:rankRubricHints(await loadRubricHints(db,dict.nodes),query)};
     // The classification itself stays in the run for taxonomy.pending and reviewDraft.
     apply=async()=>1;
   } else if(input.materials) {

@@ -2,11 +2,13 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { applyClassification, planClassification, undoClassification, classificationHistory } from './automation.js';
 import { acceptGroupRule, groupRuleInput } from './group-rule.js';
-import { classificationGroups } from './report.js';
-import { categoryTree } from './tree.js';
+import { classificationGroups,classificationRecommendations } from './report.js';
+import { categoryTree,fingerprint,type Category } from './tree.js';
 import { mergePlan, applyMerge } from './merge.js';
 import { reviewDraft } from './review.js';
 import { dictionary } from '../enrichment/drafts.js';
+import { loadRubricHints,rankRubricHints } from './snapshots/rubric-hints.js';
+import { referencePaths } from './snapshots/references.js';
 import { lockEvidence } from '../content/routes.js';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 
@@ -41,6 +43,15 @@ async function classification(c: pg.PoolClient, id: string) {
     FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id WHERE p.id=$1`, [id])).rows[0];
 }
 
+async function reviewWithRecommendations(c:pg.PoolClient,tree:Category[],draft:Parameters<typeof reviewDraft>[2],partId:string) {
+  const review=await reviewDraft(c,tree,draft,partId);
+  const query=[draft.part_type,...review.paths.flatMap(path=>path.names)].join(' ');
+  const recommended_paths=rankRubricHints(await loadRubricHints(c,tree),query);
+  const external_references=await referencePaths(c,query,12);
+  return {...review,recommended_paths,external_references,
+    token:fingerprint([review.token,recommended_paths,external_references])};
+}
+
 export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
   const check = (actual: string, expected: string) => {
     if (actual !== expected) fail(409, 'Данные изменились. Загрузите актуальную версию перед сохранением.');
@@ -70,7 +81,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       const run = (await c.query(`SELECT result,part_id FROM enrichment.runs WHERE id=$1
         AND block='classification' AND status='completed' AND dismissed_at IS NULL`, [runId])).rows[0];
       if (!run) fail(409,'Предложение больше недоступно. Обновите карточку.');
-      review = await reviewDraft(c,tree,run.result,run.part_id);
+      review = await reviewWithRecommendations(c,tree,run.result,run.part_id);
     }
     const types = (await c.query(`SELECT id,name,description,revision,
       ARRAY(SELECT name FROM taxonomy.type_aliases WHERE type_id=t.id ORDER BY name) AS aliases,
@@ -164,7 +175,8 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
   route('post','/api/taxonomy/actions/preview','catalog.read',async(c,req)=>{
     const {parts}=z.strictObject({parts:selection}).parse(req.body);
     await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
-    return planClassification(c,parts);
+    const plan=await planClassification(c,parts);
+    return {...plan,recommendations:await classificationRecommendations(c,plan.items)};
   });
   route('get','/api/taxonomy/actions/groups','catalog.read',async(c)=>{
     await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
@@ -207,7 +219,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
           AND catalog.strict_key(r.number)=n.strict_key FOR SHARE OF r`,[run_id,id]);
       if (!run.rowCount) fail(409,'Предложение недоступно или относится к другому артикулу.');
       if (d.proposal.review_token) {
-        const latest = await reviewDraft(c,await categoryTree(c),run.rows[0].result,id);
+        const latest = await reviewWithRecommendations(c,await categoryTree(c),run.rows[0].result,id);
         if (latest.token !== d.proposal.review_token) fail(409,'Изменились подходящие категории. Обновите карточку и проверьте пути.');
       }
       for (const existing of d.proposal.existing_ids ?? [])

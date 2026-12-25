@@ -1,6 +1,23 @@
 import type pg from 'pg';
 import { referenceNodes,rankReferences,uniqueReferences,type SnapshotReference } from './snapshots/references.js';
-import { assessClassification, classificationRule } from './assessment.js';
+import { loadRubricHints,rankRubricHints } from './snapshots/rubric-hints.js';
+import { assessClassification, classificationRule, type Assessment } from './assessment.js';
+
+export async function classificationRecommendations(c:pg.PoolClient,items:Assessment[]) {
+  const groups=new Map<string,{part_ids:string[];query:string}>();
+  for(const item of items) if(item.outcome==='review'&&item.proposed_type) {
+    const paths=[...item.proposed_paths].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const key=JSON.stringify([item.proposed_type,paths]);
+    const group=groups.get(key)??{part_ids:[],query:[item.proposed_type,...paths.flat()].join(' ')};
+    group.part_ids.push(item.part_id);
+    groups.set(key,group);
+  }
+  if(!groups.size) return [];
+  const nodes=await referenceNodes(c);
+  const rubric=await loadRubricHints(c);
+  return [...groups.values()].map(({part_ids,query})=>({part_ids,
+    recommended_paths:rankRubricHints(rubric,query),external_references:rankReferences(nodes,query,12)}));
+}
 
 // Group only the latest pending observations by the full type and path set.
 // The group is an aid for the manager. The assessment is still per part.
@@ -27,7 +44,10 @@ export async function classificationGroups(c:pg.PoolClient) {
   }
   const ordered=[...groups.values()].sort((a,b)=>b.parts.length-a.parts.length || a.proposed_type.localeCompare(b.proposed_type));
   const nodes=await referenceNodes(c);
-  const reports=ordered.map(group=>({...group,references:rankReferences(nodes,
-    [group.proposed_type,...group.proposed_paths.flat()].join(' '),12)}));
+  const rubric=await loadRubricHints(c);
+  const reports=ordered.map(group=>{
+    const query=[group.proposed_type,...group.proposed_paths.flat()].join(' ');
+    return {...group,references:rankReferences(nodes,query,12),recommended_paths:rankRubricHints(rubric,query)};
+  });
   return {rule:classificationRule,summary,groups:reports};
 }

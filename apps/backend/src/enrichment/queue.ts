@@ -10,7 +10,8 @@ import { contextFor, recentVocabulary, dictionary, recordSources, classification
   draftValues, draftMedia, draftText, matchDraft, classificationHints } from './drafts.js';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
-import { referencePaths,publicReferences,rankReferences } from '../taxonomy/snapshots/references.js';
+import { referenceNodes,publicReferences,rankReferences } from '../taxonomy/snapshots/references.js';
+import { loadRubricHints,rankRubricHints,rubricPrompt } from '../taxonomy/snapshots/rubric-hints.js';
 import { providerOf } from './models.js';
 import { searchPart, SearchError, type SearchInput, type Copy } from './search.js';
 
@@ -61,8 +62,12 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     run.model_year=(await pool.query('SELECT model_year FROM vehicles.cars WHERE id=$1',[run.car_id])).rows[0].model_year;
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const hint=dict?(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name:'';
-  const refs=dict?await referencePaths(pool,hint):[];
+  const snapshots=dict?await referenceNodes(pool):[];
+  const refs=rankReferences(snapshots,hint);
+  const rubric=dict?await loadRubricHints(pool,dict.nodes):[];
+  const recommended_rubric=rubricPrompt(rubric,hint);
   const taxonomy=dict ? {...contextFor(dict,hint,await recentVocabulary(pool,run.part_id,dict,run.batch_id)),
+    recommended_rubric,
     ...(refs.length&&{external_references:publicReferences(refs)})} : undefined;
   const hints=run.block==='specifications' || run.block==='fitment'?await classificationHints(pool,run.part_id):undefined;
   const parameters=run.block==='specifications'?await vocabulary(pool,run.part_id,hints):undefined;
@@ -80,8 +85,13 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       throw new SearchError('Не удалось обработать данные провайдера. Проверьте модель и повторите запрос.');
     });
   if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes);
-  let output:object=dict && 'part_type' in result ? {...matchDraft(dict,result),partial:taxonomy?.partial,
-    snapshot_context:refs,snapshot_references:rankReferences(refs,[result.part_type,...result.category_paths.flat()].join(' '),12)} : result;
+  let output:object=result;
+  if(dict && 'part_type' in result) {
+    const draft=matchDraft(dict,result);
+    const query=[draft.part_type,...draft.category_paths.flat()].join(' ');
+    output={...draft,partial:taxonomy?.partial,snapshot_context:refs,
+      snapshot_references:rankReferences(snapshots,query,12),rubric_references:rankRubricHints(rubric,query)};
+  }
   if('phrases' in result) {
     const byId=new Map(result.phrases.map(p=>[p.id,p.text.trim()]));
     if(!batch || result.phrases.length!==batch.length || byId.size!==batch.length)

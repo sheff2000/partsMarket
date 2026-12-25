@@ -25,15 +25,18 @@ export async function referenceNodes(c:pg.Pool|pg.PoolClient,ids?:string[]):Prom
   return [...nodes.values()];
 }
 
-export function rankReferences(nodes:SnapshotReference[],query:string,limit=20):SnapshotReference[] {
+export function pathRanker(query:string) {
   const terms=[...new Set(words(query))];
-  if(!terms.length) return [];
+  const match=(list:string[])=>terms.filter(term=>list.some(word=>word.startsWith(term)||term.startsWith(word))).length;
+  return (paths:string[][])=>match(words(paths.map(path=>path.at(-1)).join(' ')))*4+
+    match(words(paths.flat().join(' ')));
+}
+
+export function rankReferences(nodes:SnapshotReference[],query:string,limit=20):SnapshotReference[] {
+  const scorePath=pathRanker(query);
   const matches=[];
   for(const node of nodes) {
-    const leaf=words([node.path.at(-1),node.ru_path.at(-1)].join(' '));
-    const all=words([...node.path,...node.ru_path].join(' '));
-    const match=(list:string[])=>terms.filter(term=>list.some(word=>word.startsWith(term)||term.startsWith(word))).length;
-    const score=match(leaf)*4+match(all);
+    const score=scorePath([node.path,node.ru_path]);
     if(score) matches.push({score,row:node});
   }
   let budget=9500;

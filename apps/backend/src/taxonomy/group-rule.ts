@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Fail } from '../catalog/routes.js';
 import { referencePaths,uniqueReferences } from './snapshots/references.js';
+import { loadRubricHints,rankRubricHints } from './snapshots/rubric-hints.js';
 
 const name=z.string().trim().min(1).max(200).refine(value=>!value.includes('\0'));
 const categoryInput=z.strictObject({
@@ -71,8 +72,10 @@ export async function acceptGroupRule(c:pg.PoolClient,d:z.infer<typeof groupRule
   const proposalPaths=(await c.query(`SELECT r.result->'category_paths' AS paths,r.result->'snapshot_context' AS snapshot_context FROM taxonomy.pending p
       JOIN enrichment.runs r ON r.id=p.run_id WHERE catalog.strict_key(r.result->>'part_type')=catalog.strict_key($1) LIMIT 50`,
     [d.proposed_type])).rows;
-  const references=await referencePaths(c,[d.proposed_type,...proposalPaths.flatMap(row=>row.paths??[]).flat()].join(' '),12);
+  const query=[d.proposed_type,...proposalPaths.flatMap(row=>row.paths??[]).flat()].join(' ');
+  const references=await referencePaths(c,query,12);
+  const recommended_paths=rankRubricHints(await loadRubricHints(c),query);
   await c.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
-    VALUES($1,'taxonomy.group_rule.accepted','success','taxonomy.part_types',$2,$3)`,[actor,type.id,{input:d,result,references,input_references:uniqueReferences(proposalPaths.flatMap(row=>Array.isArray(row.snapshot_context)?row.snapshot_context:[])).slice(0,30)}]);
+    VALUES($1,'taxonomy.group_rule.accepted','success','taxonomy.part_types',$2,$3)`,[actor,type.id,{input:d,result,references,recommended_paths,input_references:uniqueReferences(proposalPaths.flatMap(row=>Array.isArray(row.snapshot_context)?row.snapshot_context:[])).slice(0,30)}]);
   return result;
 }
