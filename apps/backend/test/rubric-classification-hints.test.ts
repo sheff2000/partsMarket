@@ -190,6 +190,8 @@ it('shares the own rubric across classification channels and keeps every suggest
     const references=await call('get_taxonomy_references',{query:type});
     assert.ok(references.items.some((row:Json)=>row.snapshot_id===snapshot));
     assert.equal(ownHint(references.recommended_paths)?.state,'proposed');
+    assert.equal(references.recommended_paths[0]?.path.join(' / '),ownPath.join(' / '));
+    assert.ok(!references.recommended_paths.some((row:Json)=>row.path.includes('Опоры двигателя')));
     writer=await startBridge(pool,socket,['--part',brand.name,'X003']);
     const card=await call('get_part',{part_id:third.id});
     assert.equal(card.writable,true);

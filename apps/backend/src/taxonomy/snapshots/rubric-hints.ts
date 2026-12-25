@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { categoryTree, type Category } from '../tree.js';
 import { pathResolver } from '../review.js';
 import { path as publicPath } from './contract.js';
-import { pathRanker } from './references.js';
+import { matchesTerm,pathTerms } from './references.js';
 
 export type RubricHint={path:string[];uk_path:string[];state:'proposed'|'existing';category_id:string|null};
 type Current=Pick<Category,'id'|'names'>;
@@ -32,10 +32,17 @@ export async function loadRubricHints(db:pg.Pool|pg.PoolClient,current?:Current[
 }
 
 export function rankRubricHints(hints:RubricHint[],query:string,limit=12) {
-  const score=pathRanker(query);
-  return hints.map(hint=>({hint,score:score([hint.path,hint.uk_path])})).filter(item=>item.score>0)
-    .sort((a,b)=>b.score-a.score||a.hint.path.length-b.hint.path.length)
-    .slice(0,limit).map(item=>item.hint);
+  const terms=[...new Set(pathTerms(query))];
+  const candidates=hints.map(hint=>({hint,leaf:pathTerms([hint.path.at(-1),hint.uk_path.at(-1)].join(' ')),
+    all:pathTerms([...hint.path,...hint.uk_path].join(' '))}));
+  // A specific part name matters more than a term shared by many catalog branches.
+  const weights=terms.map(term=>({term,weight:1+Math.log((hints.length+1)/
+    (candidates.filter(candidate=>matchesTerm(candidate.all,term)).length+1))}));
+  const score=(words:string[])=>weights.reduce((sum,{term,weight})=>sum+(matchesTerm(words,term)?weight:0),0);
+  const ranked=candidates.map(({hint,leaf,all})=>({hint,score:score(leaf)*3+score(all)*2}))
+    .filter(item=>item.score>0).sort((a,b)=>b.score-a.score||a.hint.path.length-b.hint.path.length);
+  const minimum=(ranked[0]?.score??0)*0.75;
+  return ranked.filter(item=>item.score>=minimum).slice(0,limit).map(item=>item.hint);
 }
 
 // All current seed paths fit the character budget, even when the item name

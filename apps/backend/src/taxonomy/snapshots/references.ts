@@ -6,8 +6,9 @@ export type SnapshotReference=SnapshotNode & {
 };
 export type ReferenceSelection={snapshot_id:string;path:string[]};
 
-const words=(value:string)=>value.toLocaleLowerCase('ru').split(/[^\p{L}\p{N}]+/u)
+export const pathTerms=(value:string)=>value.toLocaleLowerCase('ru').split(/[^\p{L}\p{N}]+/u)
   .filter(word=>word.length>=4).map(word=>word.length>5?word.slice(0,-2):word);
+export const matchesTerm=(words:string[],term:string)=>words.some(word=>word.startsWith(term)||term.startsWith(word));
 
 export async function referenceNodes(c:pg.Pool|pg.PoolClient,ids?:string[]):Promise<SnapshotReference[]> {
   const {rows}=await c.query<{
@@ -26,10 +27,10 @@ export async function referenceNodes(c:pg.Pool|pg.PoolClient,ids?:string[]):Prom
 }
 
 export function pathRanker(query:string) {
-  const terms=[...new Set(words(query))];
-  const match=(list:string[])=>terms.filter(term=>list.some(word=>word.startsWith(term)||term.startsWith(word))).length;
-  return (paths:string[][])=>match(words(paths.map(path=>path.at(-1)).join(' ')))*4+
-    match(words(paths.flat().join(' ')));
+  const terms=[...new Set(pathTerms(query))];
+  const match=(list:string[])=>terms.filter(term=>matchesTerm(list,term)).length;
+  return (paths:string[][])=>match(pathTerms(paths.map(path=>path.at(-1)).join(' ')))*4+
+    match(pathTerms(paths.flat().join(' ')));
 }
 
 export function rankReferences(nodes:SnapshotReference[],query:string,limit=20):SnapshotReference[] {
