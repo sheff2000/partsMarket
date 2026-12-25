@@ -18,7 +18,10 @@ const daily=`SELECT (SELECT count(*) FROM enrichment.runs WHERE origin='api' AND
 async function finishSection(pool:pg.Pool,options:ResearchOptions,job:string,id:string,model:string,url:string,branch:string[],knownPaths:string[][]) {
   let result,error;
   try { result=await researchSection(options,model,url,branch,knownPaths); }
-  catch(e) {error=e instanceof SearchError?e.message:'Не удалось завершить исследование. Повторите запуск ветви.';}
+  catch(e) {
+    error=e instanceof SearchError?e.message:'Внутренняя ошибка обработки снимка. Код попытки: '+job+'.';
+    if(!(e instanceof SearchError)) console.error('Could not process snapshot research',job);
+  }
   const c=await pool.connect();
   try {
     await c.query('BEGIN');

@@ -53,6 +53,9 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
       const claude=String(url).includes('anthropic');
       const input=JSON.parse(claude?body.messages[0].content:body.input);
       calls.push({model:body.model,input});
+      if(input.scope[0]==='Failed branch') throw new TypeError('synthetic private transport details',{
+        cause:Object.assign(new Error('synthetic private details'),{code:'ECONNRESET'}),
+      });
       const output={scope:input.scope,complete:true,coverage:'Все позиции ветви просмотрены.',
         nodes:claude?[pump]:[fan,{...radiator,source_url:'https://other.example/unverified'}]};
       return claude?Response.json({stop_reason:'end_turn',content:[
@@ -239,6 +242,20 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.equal(evidence.snapshot_context[0].snapshot_id,first.id);
     assert.equal(evidence.snapshot_context[0].section_id,references.items[0].section_id);
     assert.equal(evidence.sources[0].url,articleUrl);
+
+    // An asynchronous API failure records its safe cause without discarding previously observed paths.
+    await db.query('UPDATE enrichment.settings SET daily_limit=10');
+    const retryConfig=await request('/api/research/settings');
+    const draft=await request(endpoint+'/'+second.id+'/continue','POST',{});
+    const beforeFailure=await request(endpoint+'/'+draft.id);
+    await request(endpoint+'/'+draft.id+'/research','POST',{...launch,revision:beforeFailure.snapshot.revision,
+      scope:['Failed branch'],settings_revision:retryConfig.revision});
+    const failure=await completed(draft.id);
+    const failedSection=failure.sections.find((s:Json)=>s.state==='failed');
+    assert.ok(failedSection);
+    assert.match(failedSection.error,/Не удалось соединиться.*ECONNRESET/);
+    assert.ok(!failedSection.error.includes('synthetic private'));
+    assert.deepEqual(failure.nodes,beforeFailure.nodes);
 
   } finally {
     if(client) await client.close();

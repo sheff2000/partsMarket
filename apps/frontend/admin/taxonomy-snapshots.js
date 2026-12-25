@@ -179,8 +179,19 @@ async function snapshotVersionPage(id) {
   }},'Активировать снимок'));
   if(manage&&snapshot.activated_at) actions.prepend(continueSnapshotButton(snapshot.id));
   const status=el('p',{class:'notice',role:'status'},snapshot.active?'Активный снимок':snapshot.activated_at?'Архивный снимок':'Черновой снимок',' · В работе: '+running);
+  const failures=el('div',{class:'notice error',role:'status','aria-atomic':'true',hidden:true});
+  function showFailures(items) {
+    const latest=new Map();
+    for(const item of items) if(!item.inherited) latest.set(JSON.stringify(item.scope),item);
+    const failed=[...latest.values()].filter(item=>item.state==='failed');
+    failures.hidden=!failed.length;
+    const messages=failed.map(item=>el('p',{},el('strong',{},item.scope.join(' / ')||'Верхние уровни'),
+      ' · '+(item.model||'MCP')+' — '+(item.error||'Причина не сохранена.')));
+    failures.replaceChildren(...(messages.length?[el('strong',{},'Области с ошибками ('+failed.length+')'),...messages]:[]));
+  }
+  showFailures(sections);
   const body=el('div',{},el('p',{},el('a',{href:snapshot.source_url,target:'_blank',rel:'noopener noreferrer'},snapshot.source_url),
-    ' · Создан '+date(snapshot.created_at)),status,
+    ' · Создан '+date(snapshot.created_at)),status,failures,
     snapshot.continued_from?el('div',{class:'snapshot-continuation-info'},
       el('strong',{},'Продолжение исследования'),el('p',{},'Основа — ',
         catalogLink('предыдущий снимок',snapshotPath(snapshot.continued_from)),
@@ -210,7 +221,7 @@ async function snapshotVersionPage(id) {
       catalogSubmit(launch,async()=>{
         const model=modelField.querySelector('[name=model]').value;
         await api(endpoint+'/research',{method:'POST',body:{revision:snapshot.revision,settings_revision:config.revision,scope:scope(),model}});
-        await renderPage('Исследование запущено.');
+        await renderPage();
       });
     }},'Исследовать через API');
     body.append(el('div',{class:'tax-editor'},el('h3',{},'Исследовать рубрикатор'),scopeField,
@@ -220,34 +231,50 @@ async function snapshotVersionPage(id) {
       modelField,el('p',{class:'help'},'API: '+config.used+' из '+config.daily_limit+' запусков сегодня.'),
       el('div',{class:'actions'},launch)));
   }
-  const history=el('div',{},sections.map(item=>el('div',{class:'snapshot-section'},
-    el('div',{class:'toolbar'},el('strong',{},item.scope.join(' / ')||'Верхние уровни'),
-      el('div',{class:'snapshot-section-states'},
-        item.inherited?el('span',{class:'pm-state'},'Унаследовано'):null,
-        el('span',{class:'pm-state '+(item.state==='running'?'running':item.state==='failed'?'failed':item.complete?'ready':'review')},
-          item.state==='running'?'В работе':item.state==='failed'?'Ошибка':item.complete?'Полное покрытие':'Частичное покрытие'),
-        item.state==='completed'&&typeof item.effective==='boolean'?
-          el('span',{class:'pm-state'},item.effective?'В текущем дереве':'В истории'):null)),
-    el('p',{class:'help'},date(item.started_at)+' · '+(item.model||'MCP')+' · '+item.count+' рубрик',
-      item.inherited&&item.origin_snapshot_id?[' · ',catalogLink('Исходный снимок',snapshotPath(item.origin_snapshot_id))]:null),
-    item.coverage?el('p',{},item.coverage):null,item.error?el('p',{class:'error'},item.error):null,
-    editable?el('button',{type:'button',onClick:()=>choose(item.scope)},'Выбрать область'):null)));
-  body.append(el('details',{open:running>0},el('summary',{},'История исследования · '+sections.length+
-    (inherited?' · Унаследовано — '+inherited:'')),history),
+  const history=el('div');
+  const historySummary=el('summary');
+  function renderHistory(items) {
+    const focused=history.contains(document.activeElement)?document.activeElement:null;
+    const rows=items.map(item=>el('div',{class:'snapshot-section'},
+      el('div',{class:'toolbar'},el('strong',{},item.scope.join(' / ')||'Верхние уровни'),
+        el('div',{class:'snapshot-section-states'},
+          item.inherited?el('span',{class:'pm-state'},'Унаследовано'):null,
+          el('span',{class:'pm-state '+(item.state==='running'?'running':item.state==='failed'?'failed':item.complete?'ready':'review')},
+            item.state==='running'?'В работе':item.state==='failed'?'Ошибка':item.complete?'Полное покрытие':'Частичное покрытие'),
+          item.state==='completed'&&typeof item.effective==='boolean'?
+            el('span',{class:'pm-state'},item.effective?'В текущем дереве':'В истории'):null)),
+      el('p',{class:'help'},date(item.started_at)+' · '+(item.model||'MCP')+' · '+item.count+' рубрик',
+        item.inherited&&item.origin_snapshot_id?[' · ',catalogLink('Исходный снимок',snapshotPath(item.origin_snapshot_id),{'data-section-id':item.id})]:null),
+      item.coverage?el('p',{},item.coverage):null,item.error?el('p',{class:'error'},item.error):null,
+      editable?el('button',{type:'button','data-section-id':item.id,onClick:()=>choose(item.scope)},'Выбрать область'):null));
+    historySummary.textContent='История исследования · '+items.length+(inherited?' · Унаследовано — '+inherited:'');
+    history.replaceChildren(...rows);
+    if(focused?.dataset.sectionId) [...history.querySelectorAll('[data-section-id]')].find(control=>
+      control.tagName===focused.tagName&&control.dataset.sectionId===focused.dataset.sectionId)?.focus();
+  }
+  renderHistory(sections);
+  body.append(el('details',{open:running>0||!failures.hidden},historySummary,history),
     el('h3',{},'Дерево рубрик'),snapshotTree(nodes,editable?choose:null));
   const page=section(snapshot.source_name,body,catalogLink('← Снимки рубрикаторов',snapshotPath()));
   page.classList.add('taxonomy-snapshot-panel');
   if(running) {
+    let lastRevision=snapshot.revision;
+    const pending=new Set(sections.filter(item=>item.state==='running').map(item=>item.id));
     const poll=async()=>{
       if(!page.isConnected) return;
       try {
         const fresh=await api(endpoint);
         if(!page.isConnected) return;
-        if(fresh.snapshot.revision!==snapshot.revision) {
-          status.textContent='Исследование обновилось. Нажмите «Обновить», чтобы загрузить результаты.';
-          return;
+        const remaining=fresh.sections.filter(item=>item.state==='running').length;
+        if(fresh.snapshot.revision!==lastRevision || !remaining) {
+          lastRevision=fresh.snapshot.revision;
+          showFailures(fresh.sections);
+          renderHistory(fresh.sections);
+          const failed=fresh.sections.some(item=>pending.has(item.id)&&item.state==='failed');
+          status.textContent=(remaining?'В работе: '+remaining+'. ':failed?'Исследование завершилось с ошибкой. ':'Исследование завершено. ')+
+            'Нажмите «Обновить», чтобы загрузить дерево и продолжить работу.';
         }
-        setTimeout(poll,4000);
+        if(remaining) setTimeout(poll,4000);
       } catch { if(page.isConnected) status.textContent='Не удалось проверить состояние. Нажмите «Обновить». '; }
     };
     setTimeout(poll,4000);
