@@ -1059,3 +1059,41 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 @media(max-width:520px){.snapshot-tree-children{margin-left:4px;padding-left:5px}}
 
 .taxonomy-snapshot-panel :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+
+/* Согласование рекомендуемого рубрикатора */
+.rubric-panel [hidden]{display:none}
+.rubric-workspace .catalog-tabs{margin-bottom:16px}
+.rubric-summary{font-weight:600;margin:14px 0}
+.rubric-view-actions{margin-bottom:8px}
+.rubric-selection{position:sticky;top:0;z-index:2;margin:12px 0;padding:12px;background:#f3f5f7;border:1px solid #dce2e7;border-radius:7px}
+.rubric-selection>.actions{margin:8px 0}
+.rubric-tree ul{list-style:none;margin:0;padding:0}
+.rubric-tree>ul{border-top:1px solid #dce2e7}
+.rubric-tree .rubric-tree-children{padding-left:12px;margin-left:14px;border-left:1px solid #dce2e7}
+.rubric-row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e5e9ed;scroll-margin-top:134px}
+.rubric-disclose{padding:0;width:32px;min-height:32px;align-self:start;scroll-margin-top:134px}
+.rubric-node-label{display:flex;align-items:flex-start;gap:8px;min-width:0;overflow-wrap:anywhere}
+.rubric-node-label input{margin:5px 0 0;width:18px;height:18px;flex-shrink:0;accent-color:#14644b;scroll-margin-top:134px}
+.rubric-node-names{display:block;min-width:0}
+.rubric-node-names small,.rubric-plan-list small{display:block;font-weight:400;color:#506472;font-size:13px}
+.rubric-node-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.rubric-node-actions button{font-size:13px;padding:6px 9px;scroll-margin-top:134px}
+.rubric-node-actions .pm-state{white-space:normal}
+.rubric-plan-list{list-style:none;margin:0;padding:0}
+.rubric-plan-list li{display:grid;grid-template-columns:minmax(0,1fr) minmax(155px,26%);gap:12px;padding:10px 0;border-bottom:1px solid #e5e9ed;overflow-wrap:anywhere}
+.rubric-plan-list li:last-child{border-bottom:0}
+.rubric-edit .help{margin-bottom:12px}
+@media(max-width:750px){
+  .rubric-row{grid-template-columns:40px minmax(0,1fr);gap:8px}
+  .rubric-node-actions{grid-column:2;justify-content:flex-start}
+  .rubric-disclose{width:38px;min-height:40px}
+  .rubric-node-actions button,.rubric-selection button,.rubric-view-actions button,.rubric-decision button{min-height:44px}
+  .rubric-selection>.actions button{flex:1 1 auto}
+}
+@media(max-width:520px){
+  .rubric-tree .rubric-tree-children{margin-left:4px;padding-left:5px}
+  .rubric-selection{position:static;padding:10px}
+  .rubric-selection>.actions{flex-direction:column}
+  .rubric-row,.rubric-node-actions button,.rubric-node-label input,.rubric-disclose{scroll-margin-top:8px}
+  .rubric-plan-list li{grid-template-columns:1fr;gap:6px}
+}

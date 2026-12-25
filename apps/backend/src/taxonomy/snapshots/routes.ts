@@ -7,6 +7,7 @@ import { SearchError } from '../../enrichment/search.js';
 import { revision, scope, sourceInput, snapshotPrompt } from './contract.js';
 import { activate, closeInterrupted, editable, mergedNodes, sections, snapshot, sources } from './store.js';
 import { researchSection } from './provider.js';
+import { registerRubric } from './rubric.js';
 
 const root='/api/taxonomy/snapshots';
 const uuid=z.uuid();
@@ -42,6 +43,7 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
       }
     });
   }
+  registerRubric(route,fail,audit,root);
   route('get',root,'catalog.read',async c=>({sources:await sources(c)}));
   write('post','/sources',async(c,req,_res,actor)=>{
     const data=sourceInput.parse(req.body);

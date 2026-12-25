@@ -114,6 +114,9 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT, INSERT, DELETE ON specs.value_sources TO partsmarket_app;
     GRANT SELECT ON specs.checked_values TO partsmarket_app;
     DO $$ BEGIN
+      IF to_regclass('taxonomy.rubric_draft_nodes') IS NOT NULL THEN
+        GRANT SELECT,UPDATE ON taxonomy.rubric_draft_nodes TO partsmarket_app;
+      END IF;
       IF to_regclass('taxonomy.snapshot_sources') IS NOT NULL THEN
         GRANT SELECT,INSERT,UPDATE ON taxonomy.snapshot_sources,taxonomy.snapshots,taxonomy.snapshot_sections TO partsmarket_app;
         GRANT SELECT,INSERT,DELETE ON taxonomy.type_category_rules TO partsmarket_app;
