@@ -10,6 +10,7 @@ import { researchSection } from './provider.js';
 import { registerRubric } from './rubric.js';
 import { registerRubricUpdates } from './rubric-update-routes.js';
 import { dailyResearchUsage as daily } from '../../enrichment/quota.js';
+import { deletionPlan,deleteSnapshot } from './deletion.js';
 
 const root='/api/taxonomy/snapshots';
 const uuid=z.uuid();
@@ -36,7 +37,7 @@ async function finishSection(pool:pg.Pool,options:ResearchOptions,job:string,id:
 }
 
 export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool,options:ResearchOptions) {
-  function write(method:'post'|'put',path:string,action:Parameters<Route>[3]) {
+  function write(method:'post'|'put'|'delete',path:string,action:Parameters<Route>[3]) {
     route(method,root+path,'catalog.manage',async(c,req,res,actor)=>{
       if(!actor.permissions.includes('catalog.read')) fail(403);
       try { return await action(c,req,res,actor); }
@@ -49,6 +50,25 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
   registerRubric(route,fail,audit,root);
   registerRubricUpdates(route,fail,audit,pool,options,root);
   route('get',root,'catalog.read',async c=>({sources:await sources(c)}));
+  for(const [target,path] of [['source','/sources/:id'],['snapshot','/:id']] as const) {
+    write('post',path+'/delete-preview',async(c,req)=>{
+      z.strictObject({}).parse(req.body);
+      return deletionPlan(c,target,uuid.parse(req.params.id),fail);
+    });
+    write('delete',path,async(c,req,_res,actor)=>{
+      const id=uuid.parse(req.params.id),{token}=z.strictObject({token:z.string().regex(/^[0-9a-f]{64}$/)}).parse(req.body);
+      const plan=await deletionPlan(c,target,id,fail);
+      if(token!==plan.token) fail(409,'Снимок или зависимости изменились. Проверьте условия удаления заново.');
+      if(!plan.allowed) fail(409,plan.blockers.join(' '));
+      await deleteSnapshot(c,plan);
+      await audit(c,actor,'taxonomy.snapshot.'+(target==='source'?'source.':'')+'deleted',
+        target==='source'?'taxonomy.snapshot_sources':'taxonomy.snapshots',id,'success',
+        {source:plan.source.name,url:plan.source.url,versions:String(plan.versions.length),
+          sections:String(plan.observations.sections),paths:String(plan.paths),
+          history:JSON.stringify(plan.history),active:String(plan.versions.some(version=>version.active))});
+      return {ok:true};
+    });
+  }
   write('post','/sources',async(c,req,_res,actor)=>{
     const data=sourceInput.parse(req.body);
     const {rows:[row]}=await c.query(`INSERT INTO taxonomy.snapshot_sources(name,url,enabled,created_by)
@@ -65,7 +85,7 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
   });
   write('post','/sources/:id/versions',async(c,req,_res,actor)=>{
     const id=uuid.parse(req.params.id);
-    if(!(await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1',[id])).rowCount) fail(404,'Источник не найден.');
+    if(!(await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1 FOR KEY SHARE',[id])).rowCount) fail(404,'Источник не найден.');
     const {rows:[row]}=await c.query('INSERT INTO taxonomy.snapshots(source_id,created_by) VALUES($1,$2) RETURNING id',[id,actor.id]);
     await audit(c,actor,'taxonomy.snapshot.created','taxonomy.snapshots',row.id);
     return row;
@@ -94,7 +114,7 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
       'Создай снимок рубрикатора в локальном MCP partsMarket. '+snapshotPrompt,
       'Сайт: '+row.source_url,'Область: '+JSON.stringify(d.scope),
       'Снимок: '+id,'Запусти при необходимости мост записи только снимка: npm run mcp:bridge -- --snapshot '+id,
-      'Прочитай get_taxonomy_snapshot с нужным scope и посмотри уже известные пути. Продолжай по недостающим рубрикам и подветвям; частичное повторное исследование дополняет прежний результат. complete=true ставь только при полном повторном охвате области, включая ранее найденные пути. Затем сохраняй исследованные ветви через save_taxonomy_snapshot_section с актуальной revision и scope. Размер блока — до 250 путей. Не утверждай снимок. Закрой только запущенный тобой мост записи.',
+      'Прочитай get_taxonomy_snapshot с нужным scope и посмотри уже известные пути. Продолжай по недостающим рубрикам и подветвям; частичное повторное исследование дополняет прежний результат. complete=true ставь только при полном повторном охвате области, включая ранее найденные пути. Перед записью перечитай get_taxonomy_snapshot с status_only=true и проверь writable и revision. Если revision изменилась, перечитай пути. Затем сохраняй исследованные ветви через save_taxonomy_snapshot_section с актуальной revision и scope. Размер блока — до 250 путей. Не утверждай снимок. Закрой только запущенный тобой мост записи.',
     ].join('\n\n')};
   });
   write('post','/:id/research',async(c,req,res,actor)=>{

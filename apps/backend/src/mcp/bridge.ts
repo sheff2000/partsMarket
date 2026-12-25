@@ -17,6 +17,8 @@ import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
 import { readRubricUpdate,saveRubricMcp,updateMetadata,updateChanges } from '../taxonomy/snapshots/rubric-update-store.js';
 import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
+import { compactPathTree } from '../taxonomy/snapshots/compact-paths.js';
+import { compactProjectTree, compactUpdateReferences } from '../taxonomy/snapshots/compact-rubric-context.js';
 
 function templateFail(_status:number,message?:string):never {
   throw new Refusal(message || 'Проверьте выбранный тип и ревизию шаблона.');
@@ -27,24 +29,47 @@ function mcpTypeTemplate(result:Awaited<ReturnType<typeof readTypeTemplate>>,all
   return {type,revision,draft,approved,approved_revision,status,writable:allowedTypes.get(type.id)===type.revision};
 }
 
+function compactPage<T>(all:T[],offset:number,encode:(rows:T[])=>unknown[]) {
+  const rows:T[]=[];
+  let items:unknown[]=[];
+  for(const row of all.slice(offset,offset+250)) {
+    const candidate=encode([...rows,row]);
+    if(rows.length&&JSON.stringify(candidate).length>24000) break;
+    items=candidate;
+    rows.push(row);
+  }
+  const next=offset+rows.length<all.length?offset+rows.length:null;
+  return {items,next,count:rows.length};
+}
+
 async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, allowedRubricUpdates:Set<string>, tool:string, args:unknown) {
   switch(tool) {
     case 'get_rubric_update': {
-      const {update_id,kind='project',offset=0}=inputs.get_rubric_update.parse(args);
+      const {update_id,kind='project',offset=0,detail=false,status_only=false}=inputs.get_rubric_update.parse(args);
       const row=await readRubricUpdate(db,update_id.toLowerCase(),templateFail);
-      const all=kind==='changes'?updateChanges(row):row.context[kind];
-      const items=[];
-      let budget=24000;
-      for(const item of all.slice(offset,offset+50)) {
-        const size=JSON.stringify(item).length;
-        if(items.length&&size>budget) break;
-        items.push(item);budget-=size;
-      }
-      const next=offset+items.length<all.length?offset+items.length:null;
+      const writable=allowedRubricUpdates.has(row.id)&&row.state==='draft';
+      if(status_only) return {update:updateMetadata(row),writable};
+      const format=detail||kind==='changes'?'rows':kind==='project'?'project_tree':kind==='catalog'?'path_tree':'reference_groups';
+      const page=(()=>{
+        if(!detail) {
+          if(kind==='project') return compactPage(row.context.project,offset,compactProjectTree);
+          if(kind==='catalog') return compactPage(row.context.catalog,offset,compactPathTree);
+          if(kind==='references') return compactPage(row.context.references,offset,compactUpdateReferences);
+        }
+        const all=kind==='changes'?updateChanges(row):row.context[kind];
+        const items=[];
+        let budget=24000;
+        for(const item of all.slice(offset,offset+50)) {
+          const size=JSON.stringify(item).length;
+          if(items.length&&size>budget) break;
+          items.push(item);budget-=size;
+        }
+        return {items,count:items.length,next:offset+items.length<all.length?offset+items.length:null};
+      })();
       return {update:updateMetadata(row),
-        basis:row.context.basis,kind,items,next,partial:next!==null,
+        basis:row.context.basis,kind,format,...page,partial:page.next!==null,
         note:row.note??null,accepted_ids:row.accepted_ids??[],change_count:row.changes?.length??0,
-        writable:allowedRubricUpdates.has(row.id)&&row.state==='draft'};
+        writable};
     }
     case 'save_rubric_update': {
       const {update_id,revision,...data}=inputs.save_rubric_update.parse(args);
@@ -53,16 +78,20 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<st
       return saveRubricMcp(db,id,revision,data,await author(db),templateFail);
     }
     case 'get_taxonomy_references': {
-      const {query,limit}=inputs.get_taxonomy_references.parse(args);
-      return {items:await referencePaths(db,query,limit),recommended_paths:rankRubricHints(await loadRubricHints(db),query,limit)};
+      const {query,limit,detail}=inputs.get_taxonomy_references.parse(args);
+      const references=await referencePaths(db,query,limit);
+      return {items:detail?references:references.map(({coverage,...row})=>row),
+        recommended_paths:rankRubricHints(await loadRubricHints(db),query,limit)};
     }
     case 'get_taxonomy_snapshot': {
-      const {snapshot_id,offset=0,scope=[]}=inputs.get_taxonomy_snapshot.parse(args);
+      const {snapshot_id,offset=0,scope=[],include_sections=offset===0,status_only=false}=inputs.get_taxonomy_snapshot.parse(args);
       const row=await snapshot(db,snapshot_id,templateFail);
+      const writable=allowedSnapshots.has(row.id)&&!row.activated_at;
+      if(status_only) return {snapshot:row,writable};
       const items=await sections(db,snapshot_id);
       const nodes=mergedNodes(items).filter(node=>scope.every((name,index)=>name===node.path[index]));
-      return {snapshot:row,sections:items.map(({nodes,...item})=>({...item,count:nodes.length})),
-        nodes:nodes.slice(offset,offset+100),next:offset+100<nodes.length?offset+100:null,partial:offset+100<nodes.length,writable:allowedSnapshots.has(row.id)&&!row.activated_at};
+      return {snapshot:row,...(include_sections?{sections:items.map(({nodes,...item})=>({...item,count:nodes.length}))}:{}),
+        nodes:nodes.slice(offset,offset+100),next:offset+100<nodes.length?offset+100:null,partial:offset+100<nodes.length,writable};
     }
     case 'save_taxonomy_snapshot_section': {
       const {snapshot_id,revision,...data}=inputs.save_taxonomy_snapshot_section.parse(args);

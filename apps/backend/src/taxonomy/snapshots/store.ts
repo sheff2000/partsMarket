@@ -51,9 +51,10 @@ export function mergedNodes(rows:{state:string;effective:boolean;nodes:SnapshotN
 }
 
 export async function continueSnapshot(c:pg.PoolClient,id:string,actor:string,fail:Fail) {
+  const hint=await snapshot(c,id,fail);
+  await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1 FOR UPDATE',[hint.source_id]);
   const base=await snapshot(c,id,fail,true);
   if(!base.activated_at) return {id:base.id,reused:true};
-  await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1 FOR UPDATE',[base.source_id]);
   const existing=(await c.query('SELECT id FROM taxonomy.snapshots WHERE continued_from=$1 AND activated_at IS NULL',[id])).rows[0];
   if(existing) return {id:existing.id,reused:true};
   const {rows:[draft]}=await c.query(`INSERT INTO taxonomy.snapshots(source_id,created_by,continued_from)
@@ -94,9 +95,10 @@ export async function saveMcpSection(c:pg.PoolClient,id:string,revision:string,d
 }
 
 export async function activate(c:pg.PoolClient,id:string,revision:string,actor:string,fail:Fail) {
+  const hint=await snapshot(c,id,fail);
+  await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1 FOR UPDATE',[hint.source_id]);
   const row=await snapshot(c,id,fail,true);
   if(row.revision!==revision) fail(409,'Снимок изменился. Обновите данные.');
-  await c.query('SELECT FROM taxonomy.snapshot_sources WHERE id=$1 FOR UPDATE',[row.source_id]);
   await closeInterrupted(c,id);
   const items=await sections(c,id);
   if(items.some(x=>x.state==='running')) fail(409,'Дождитесь завершения исследования.');

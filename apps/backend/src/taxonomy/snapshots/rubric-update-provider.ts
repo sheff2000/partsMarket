@@ -4,6 +4,8 @@ import { secret, type ResearchOptions } from '../../enrichment/queue.js';
 import { SearchError } from '../../enrichment/search.js';
 import { httpFailure, requestOpenAi, transportFailure } from './provider.js';
 import { rubricUpdatePrompt, rubricUpdateResult, type RubricUpdateContext, type RubricUpdateResult } from './rubric-update-contract.js';
+import { compactPathTreeGuide } from './compact-paths.js';
+import { compactRubricContext, compactRubricGuide, compactReferenceGuide } from './compact-rubric-context.js';
 
 const responseSchema=z.object({
   status:z.string().optional(),stop_reason:z.string().optional(),
@@ -19,12 +21,8 @@ export async function researchRubricUpdate(options:ResearchOptions,model:string,
   const {$schema,...schema}=z.toJSONSchema(rubricUpdateResult);
   // The provider receives names and public evidence only. Stable local codes,
   // record IDs and revisions stay in the saved update for server-side checks.
-  const input=JSON.stringify({scope:context.scope,basis:context.basis,
-    project:context.project.map(({path,uk_path,linked})=>({path,uk_path,linked})),catalog:context.catalog,
-    references:context.references.map(({ref,source_name,snapshot_date,path,ru_path,source_url,complete})=>
-      ({ref,source_name,snapshot_date,path,ru_path,source_url,complete})),
-  });
-  const instructions=rubricUpdatePrompt+'\nИспользуй только переданный контекст. Не обращайся к внешним сайтам. В references каждого изменения перечисли номера ref соответствующих сохранённых ориентиров; не выдумывай номера. Если подходящих изменений нет, верни пустой список и поясни в note.';
+  const input=JSON.stringify(compactRubricContext(context));
+  const instructions=rubricUpdatePrompt+'\nФормат входа: '+compactRubricGuide+' catalog — действующие рубрики. '+compactPathTreeGuide+'\n'+compactReferenceGuide;
   const body=claude?{model,max_tokens:12000,system:instructions+'\nВерни только JSON по схеме: '+JSON.stringify(schema),
     messages:[{role:'user',content:input}]}:{model,store:false,instructions,input,max_output_tokens:12000,
     text:{format:{type:'json_schema',name:'rubric_update',strict:true,schema}}};

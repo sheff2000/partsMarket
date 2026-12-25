@@ -4,6 +4,7 @@ import { canonical, SearchError } from '../../enrichment/search.js';
 import { providerOf } from '../../enrichment/models.js';
 import { secret, type ResearchOptions } from '../../enrichment/queue.js';
 import { path, scope, section, snapshotPrompt, sameSite, type Section } from './contract.js';
+import { compactPathTree, compactPathTreeGuide } from './compact-paths.js';
 
 const output=z.strictObject({
   scope,complete:z.boolean(),coverage:z.string(),
@@ -78,8 +79,9 @@ export async function researchSection(options:ResearchOptions,model:string,url:s
   const key=await secret(options,model)?.read();
   if(!key) throw new SearchError('Для модели нет ключа.');
   const claude=providerOf(model)==='anthropic';
-  const input=JSON.stringify({url,scope:branch,...(knownPaths.length?{known_paths:knownPaths}:{})});
-  const instructions=snapshotPrompt+'\nВерни scope в точности из задания. До 250 путей. Для корня начни с верхних уровней. Для ветви сохраняй полный путь. known_paths — выборка уже наблюдавшихся публичных путей. Ищи новые рубрики и недостающие подветви, не трать поиск на повтор без необходимости. При частичном охвате верни найденные пути с complete=false. complete=true допустимо только после полной повторной проверки области с перечислением всех наблюдавшихся путей; старые пути сохраняй в ответе, если они ещё существуют.';
+  const input=JSON.stringify({url,scope:branch,...(knownPaths.length?{known_tree:compactPathTree(knownPaths)}:{})});
+  const instructions=snapshotPrompt+'\nВерни scope в точности из задания. До 250 путей. Для корня начни с верхних уровней. Для ветви сохраняй полный путь. При частичном охвате верни найденные пути с complete=false. complete=true допустимо только после полной повторной проверки области с перечислением всех наблюдавшихся путей; старые пути сохраняй в ответе, если они ещё существуют.'+
+    (knownPaths.length?'\nknown_tree — выборка уже наблюдавшихся публичных путей. '+compactPathTreeGuide+' Ищи новые рубрики и недостающие подветви, не трать поиск на повтор без необходимости.':'');
   const body=claude?{
     model,max_tokens:12000,system:instructions+'\nВерни JSON по схеме: '+JSON.stringify(schema),
     messages:[{role:'user',content:input}],tools:[{type:'web_search_20250305',name:'web_search',max_uses:8}],

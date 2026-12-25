@@ -56,7 +56,7 @@ export async function referencePaths(c:pg.Pool|pg.PoolClient,query:string,limit=
 }
 
 export function publicReferences(references:SnapshotReference[]) {
-  return references.map(({snapshot_id,section_id,...row})=>row);
+  return references.map(({source_name,snapshot_date,path,ru_path,complete})=>({source_name,snapshot_date,path,ru_path,complete}));
 }
 
 export function uniqueReferences(references:SnapshotReference[]) {

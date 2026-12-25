@@ -16,6 +16,7 @@ export const groupRuleInput=z.union([
 ]).refine(d=>Boolean(d.type_id)!==Boolean(d.type_name));
 
 export async function acceptGroupRule(c:pg.PoolClient,d:z.infer<typeof groupRuleInput>,actor:string,fail:Fail) {
+  await c.query('SELECT pg_advisory_xact_lock_shared(742001,12)');
   await c.query('SELECT pg_advisory_xact_lock(742001,8)');
   const count=(await c.query(`SELECT count(*)::int AS n FROM taxonomy.pending p
     JOIN enrichment.runs r ON r.id=p.run_id

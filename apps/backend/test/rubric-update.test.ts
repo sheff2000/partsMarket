@@ -17,6 +17,9 @@ import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { hashPassword } from '../src/password.js';
 import { startBridge } from '../src/mcp/bridge.js';
 import { readRubricUpdate, updateDetails } from '../src/taxonomy/snapshots/rubric-update-store.js';
+import type { CompactPathTree } from '../src/taxonomy/snapshots/compact-paths.js';
+import type { RubricUpdateContext } from '../src/taxonomy/snapshots/rubric-update-contract.js';
+import { compactProjectTree, compactUpdateReferences } from '../src/taxonomy/snapshots/compact-rubric-context.js';
 
 type Json = Record<string, any>;
 const snapshots='/api/taxonomy/snapshots';
@@ -46,6 +49,47 @@ const proposals=[
 ];
 
 const samePath=(a:string[],b:string[])=>JSON.stringify(a)===JSON.stringify(b);
+const sortPaths=(paths:string[][])=>[...paths].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+function decodeCatalog(tree:CompactPathTree,parent:string[]=[]):string[][] {
+  return tree.flatMap(node=>{
+    if(typeof node==='string') return [[...parent,node]];
+    const path=[...parent,node[0]];
+    return [...(node[2]===false?[]:[path]),...decodeCatalog(node[1],path)];
+  });
+}
+function decodeProject(tree:ReturnType<typeof compactProjectTree>,parent:string[]=[],parentUk:string[]=[]):
+Pick<RubricUpdateContext['project'][number],'path'|'uk_path'|'linked'>[] {
+  return tree.flatMap(([ru,uk,linked,children])=>{
+    const path=[...parent,ru],uk_path=[...parentUk,uk];
+    return [...(linked===null?[]:[{path,uk_path,linked}]),...decodeProject(children??[],path,uk_path)];
+  });
+}
+function decodeReferences(groups:ReturnType<typeof compactUpdateReferences>) {
+  return groups.flatMap(({source_name,snapshot_date,complete,urls,items})=>items.map(([ref,url,path,ru_path])=>
+    ({ref,source_name,snapshot_date,complete,path,ru_path:ru_path??path,source_url:urls[url]}))).sort((a,b)=>a.ref-b.ref);
+}
+
+it('retains explicit bilingual project nodes and stable external references in compact context',()=>{
+  const project:RubricUpdateContext['project']=[
+    {code:'leaf',revision:'1',path:['Родитель','Деталь'],uk_path:['Батьківська','Деталь'],linked:false},
+  ];
+  const compactProject=compactProjectTree(project);
+  assert.deepEqual(compactProject,[['Родитель','Батьківська',null,[['Деталь','Деталь',false]]]]);
+  assert.deepEqual(decodeProject(compactProject),project.map(({path,uk_path,linked})=>({path,uk_path,linked})));
+  const common={snapshot_id:'local-snapshot',section_id:'local-section',source_name:'Synthetic source',snapshot_date:'2026-01-01',complete:false,coverage:'partial',source_url:'https://example.org/catalog'};
+  const references:RubricUpdateContext['references']=[
+    {...common,ref:1,path:['Каталог'],ru_path:['Каталог']},
+    {...common,ref:2,path:['Каталог','Деталі'],ru_path:['Каталог','Детали']},
+    {...common,ref:3,path:['Parts'],ru_path:['Детали'],source_url:'https://example.org/catalog/parts'},
+    {...common,ref:4,path:['Body'],ru_path:['Кузов'],complete:true},
+  ];
+  const compact=compactUpdateReferences(references);
+  assert.equal(compact.length,2);
+  assert.deepEqual(compact[0]!.urls,[references[0]!.source_url,references[2]!.source_url]);
+  assert.deepEqual(compact[0]!.items[0],[1,0,['Каталог']]);
+  assert.deepEqual(decodeReferences(compact),references.map(({ref,source_name,snapshot_date,complete,path,ru_path,source_url})=>
+    ({ref,source_name,snapshot_date,complete,path,ru_path,source_url})));
+});
 
 it('researches own rubric updates from recorded active references and approves selected proposals only into the draft', {timeout:120_000},async()=>{
   const database='partsmarket_test_'+randomUUID().replaceAll('-','');
@@ -208,16 +252,20 @@ it('researches own rubric updates from recorded active references and approves s
     assert.equal(await used(),1);
     assert.equal(sent.length,1);
     const input=sent[0]!.input;
-    assert.ok(input.project.some((item:Json)=>samePath(item.path,cooling)&&item.linked));
-    assert.ok(input.catalog.some((path:string[])=>samePath(path,cooling)));
-    assert.equal(input.references.length,1);
-    assert.equal(input.references[0].source_url,evidence.url);
-    assert.equal(input.references[0].ref,1);
+    const savedContext:RubricUpdateContext=(await db.query('SELECT context FROM taxonomy.rubric_updates WHERE id=$1',[job])).rows[0].context;
+    const decodedProject=decodeProject(input.project);
+    const allProject=savedContext.project.map(({path,uk_path,linked})=>({path,uk_path,linked}));
+    assert.ok(decodedProject.some(item=>samePath(item.path,cooling)&&item.linked));
+    assert.deepEqual([...decodedProject].sort((a,b)=>JSON.stringify(a.path).localeCompare(JSON.stringify(b.path))),
+      [...allProject].sort((a,b)=>JSON.stringify(a.path).localeCompare(JSON.stringify(b.path))));
+    assert.deepEqual(sortPaths(decodeCatalog(input.catalog)),sortPaths(savedContext.catalog));
+    assert.deepEqual(decodeReferences(input.references),savedContext.references.map(({ref,source_name,snapshot_date,complete,path,ru_path,source_url})=>
+      ({ref,source_name,snapshot_date,complete,path,ru_path,source_url})));
     const external=JSON.stringify(input);
     for(const privateId of [job,evidence.source,evidence.version,evidence.section,disabled.version,draft.version,draftVersion,linked.category_id,part.id,type.id,actor])
       assert.ok(!external.includes(privateId),'Provider context leaked an internal identifier');
     assert.ok(!external.includes(disabled.url)&&!external.includes(draft.url));
-    assert.ok(input.project.every((item:Json)=>!('code' in item)&&!('revision' in item)));
+    assert.ok(!external.includes('"code"')&&!external.includes('"revision"'));
     await db.query('UPDATE taxonomy.snapshot_sources SET enabled=true WHERE id=$1',[evidence.source]);
     await launch(job,initial.update.revision,'gpt-5.4-mini',409);
     assert.equal(await used(),1);
@@ -333,14 +381,33 @@ it('researches own rubric updates from recorded active references and approves s
       assert.equal(!!response.isError,error,content.text);
       return error ? {error:content.text} : JSON.parse(content.text) as Json;
     }
-    const read=(id:string,kind='references',offset=0)=>call('get_rubric_update',{update_id:id,kind,offset});
+    const read=(id:string,kind='references',offset=0,detail=false)=>call('get_rubric_update',{update_id:id,kind,offset,detail});
     const captured=await read(mcpJob);
     assert.equal(captured.writable,false);
-    assert.equal(captured.items.length,1);
-    assert.equal(captured.items[0].source_url,evidence.url);
-    const firstPage=await read(mcpJob,'project');
+    assert.equal(captured.format,'reference_groups');
+    assert.equal(captured.count,1);
+    assert.equal(decodeReferences(captured.items)[0]?.source_url,evidence.url);
+    const fullReferences=await read(mcpJob,'references',0,true);
+    assert.equal(fullReferences.items[0].source_url,evidence.url);
+    assert.equal(fullReferences.items[0].snapshot_id,evidence.version);
+    assert.equal(fullReferences.items[0].coverage,'Synthetic public catalog');
+    const projectPages=[];
+    let pageOffset=0;
+    do {
+      const page=await read(mcpJob,'project',pageOffset);
+      assert.equal(page.format,'project_tree');
+      const rows=decodeProject(page.items);
+      assert.equal(rows.length,page.count);
+      projectPages.push(...rows);
+      pageOffset=page.next??0;
+    } while(pageOffset);
+    const mcpContext:RubricUpdateContext=(await db.query('SELECT context FROM taxonomy.rubric_updates WHERE id=$1',[mcpJob])).rows[0].context;
+    const expected=mcpContext.project.map(({path,uk_path,linked})=>({path,uk_path,linked}));
+    assert.deepEqual([...projectPages].sort((a,b)=>JSON.stringify(a.path).localeCompare(JSON.stringify(b.path))),
+      [...expected].sort((a,b)=>JSON.stringify(a.path).localeCompare(JSON.stringify(b.path))));
+    const firstPage=await read(mcpJob,'project',0,true);
     assert.ok(firstPage.items.length>0&&firstPage.items.length<=50&&firstPage.next);
-    const secondPage=await read(mcpJob,'project',firstPage.next);
+    const secondPage=await read(mcpJob,'project',firstPage.next,true);
     assert.notDeepEqual(secondPage.items,firstPage.items);
     const mcpRevision=(await detail(mcpJob)).update.revision;
     const mcpSuggestion=suggestion('add',[],[...cooling,'Тестовая ветвь MCP'],[...coolingUk,'Тестова гілка MCP'],
@@ -350,6 +417,10 @@ it('researches own rubric updates from recorded active references and approves s
     await saveMcp(mcpJob,mcpRevision,[mcpSuggestion],true);
     writer=await startBridge(pool,socket,['--rubric-update',mcpJob]);
     assert.equal((await read(mcpJob)).writable,true);
+    const statusOnly=await call('get_rubric_update',{update_id:mcpJob,status_only:true});
+    assert.equal(statusOnly.writable,true);
+    assert.equal(statusOnly.update.revision,mcpRevision);
+    assert.equal(statusOnly.items,undefined);
     assert.equal((await read(exhausted)).writable,false);
     await saveMcp(exhausted,exhaustedDetail.update.revision,[mcpSuggestion],true);
     await saveMcp(mcpJob,mcpRevision,[{...mcpSuggestion,references:[999999]}],true);
@@ -629,7 +700,7 @@ it('preserves stored AI suggestions and accepted selections from before manager 
     const {rows:[before]}=await db.query(`INSERT INTO taxonomy.rubric_updates(scope,context,state,method,note,changes,
       accepted_ids,revision,created_by,started_at,finished_at) VALUES('{}',$1,'completed','mcp','Историческая проверка',$2,
       ARRAY[1],3,$3,clock_timestamp(),clock_timestamp()) RETURNING *`,[context,JSON.stringify(changes),actor]);
-    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql']);
+    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql']);
     const {rows:[after]}=await db.query('SELECT * FROM taxonomy.rubric_updates WHERE id=$1',[before.id]);
     const {manager_edits,...unchanged}=after;
     assert.deepEqual(manager_edits,{});

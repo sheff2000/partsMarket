@@ -16,6 +16,9 @@ import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { startBridge } from '../src/mcp/bridge.js';
 import { processClassificationJob } from '../src/taxonomy/worker.js';
+import type { CompactPathTree } from '../src/taxonomy/snapshots/compact-paths.js';
+import { publicReferences } from '../src/taxonomy/snapshots/references.js';
+import { loadRubricHints,rubricPrompt } from '../src/taxonomy/snapshots/rubric-hints.js';
 
 type Json = Record<string, any>;
 const ownPath=['Система охлаждения','Радиаторы и их компоненты'];
@@ -28,6 +31,21 @@ const proposedPaths=[['Охлаждение','Радиаторы']];
 function samePath(a:string[],b:string[]) {
   return JSON.stringify(a)===JSON.stringify(b);
 }
+
+function fullPaths(tree:CompactPathTree,parent:string[]=[]):string[][] {
+  return tree.flatMap(node=>{
+    if(typeof node==='string') return [[...parent,node]];
+    const [name,children,observed]=node,path=[...parent,name];
+    return [...(observed===false?[]:[path]),...fullPaths(children,path)];
+  });
+}
+
+it('keeps external path terminology and snapshot completeness in a compact provider request',()=>{
+  const reference={...externalRubric,source_name:'Synthetic navigation',snapshot_date:'2025-01-01',
+    snapshot_id:randomUUID(),section_id:randomUUID(),complete:false,coverage:'Only observed paths'};
+  assert.deepEqual(publicReferences([reference]),[{source_name:reference.source_name,snapshot_date:reference.snapshot_date,
+    path:reference.path,ru_path:reference.ru_path,complete:false}]);
+});
 
 function ownHint(rows:Json[]) {
   return rows.find(row=>samePath(row.path,ownPath));
@@ -107,11 +125,16 @@ it('shares the own rubric across classification channels and keeps every suggest
     // The recommended project is already populated; the live directory is empty.
     const rubricCount=Number((await db.query('SELECT count(*) AS n FROM taxonomy.rubric_draft_nodes')).rows[0].n);
     assert.ok(rubricCount>=218);
+    const projectHints=await loadRubricHints(pool);
+    const compact=rubricPrompt(projectHints,'X001');
+    assert.equal(compact.partial,false);
+    assert.deepEqual(fullPaths(compact.tree).map(path=>JSON.stringify(path)).sort(),
+      projectHints.map(hint=>JSON.stringify(hint.path)).sort());
     const liveCount=async(table:'categories'|'part_types'|'part_categories')=>
       Number((await db.query(`SELECT count(*) AS n FROM taxonomy.${table}`)).rows[0].n);
     assert.equal(await liveCount('categories'),0);
 
-    // Use a synthetic active external snapshot whose keywords are absent from all initial part names.
+    // One initial part title matches the snapshot; another is only an article number.
     const source=(await request('/api/taxonomy/snapshots/sources','POST',{name:'Synthetic navigation',url:'https://rubric.example.org/catalog'})).id;
     const snapshot=(await request('/api/taxonomy/snapshots/sources/'+source+'/versions','POST',{})).id;
     await db.query(`INSERT INTO taxonomy.snapshot_sections(snapshot_id,scope,method,state,actor_id,finished_at,nodes,complete,coverage)
@@ -119,8 +142,8 @@ it('shares the own rubric across classification channels and keeps every suggest
     await request('/api/taxonomy/snapshots/'+snapshot+'/activate','POST',{revision:'1'});
 
     const brand=(await request('/api/catalog/brands','POST',{name:'Synthetic manufacturer'})).brand;
-    const createPart=async(number:string)=>(await request('/api/catalog/parts','POST',{brand_id:brand.id,number,name:number,variants:[]})).part;
-    const first=await createPart('X001'),second=await createPart('X002'),third=await createPart('X003');
+    const createPart=async(number:string,name=number)=>(await request('/api/catalog/parts','POST',{brand_id:brand.id,number,name,variants:[]})).part;
+    const first=await createPart('X001','Радиатор'),second=await createPart('X002'),third=await createPart('X003');
     const identity=(part:Json)=>({part_revision:part.revision,brand_revision:part.brand_revision});
     await db.query("UPDATE enrichment.settings SET enabled=true,daily_limit=10,model='gpt-5.4-mini'");
     const config=await request('/api/research/settings');
@@ -147,10 +170,15 @@ it('shares the own rubric across classification channels and keeps every suggest
     const secondRun=await finish(second.id,bulk.id);
     assert.deepEqual(sent.map(row=>row.provider).sort(),['anthropic','openai']);
     for(const {input,instructions} of sent) {
-      assert.ok(input.taxonomy.recommended_rubric.paths.some((path:string[])=>samePath(path,ownPath)));
+      assert.ok(fullPaths(input.taxonomy.recommended_rubric.tree).some(path=>samePath(path,ownPath)));
       assert.equal(typeof input.taxonomy.recommended_rubric.partial,'boolean');
       assert.equal(input.taxonomy.category_paths.length,0);
-      assert.equal(input.taxonomy.external_references?.length??0,0);
+      if(input.part_number==='X001') {
+        assert.match(input.taxonomy.external_references[0].snapshot_date,/^\d{4}-\d{2}-\d{2}$/);
+        assert.deepEqual(input.taxonomy.external_references,[{source_name:'Synthetic navigation',
+          snapshot_date:input.taxonomy.external_references[0].snapshot_date,path:externalPath,
+          ru_path:externalRubric.ru_path,complete:true}]);
+      } else assert.equal(input.taxonomy.external_references?.length??0,0);
       assert.match(instructions,/recommended_rubric/);
       assert.ok(!JSON.stringify(input).includes(snapshot));
       assert.ok(!JSON.stringify(input).includes(first.id));
@@ -159,8 +187,13 @@ it('shares the own rubric across classification channels and keeps every suggest
       const recommended=ownHint(run.result.rubric_references);
       assert.equal(recommended?.state,'proposed');
       assert.deepEqual(recommended.uk_path,ukPath);
-      // External references are re-ranked after the actual type becomes known, not only by the initial title.
-      assert.equal(run.result.snapshot_context.length,0);
+      // The complete captured evidence is retained, including the original public URL and coverage.
+      assert.equal(run.result.snapshot_context.length,run.id===firstRun.id?1:0);
+      if(run.id===firstRun.id) {
+        assert.equal(run.result.snapshot_context[0].source_url,externalRubric.source_url);
+        assert.equal(run.result.snapshot_context[0].coverage,'Synthetic confirmed rubric page');
+      }
+      // Final references are re-ranked after the actual type becomes known.
       assert.equal(run.result.snapshot_references[0]?.snapshot_id,snapshot);
       assert.deepEqual(run.result.category_paths,proposedPaths);
     }
@@ -186,9 +219,17 @@ it('shares the own rubric across classification channels and keeps every suggest
     }
     const dictionary=await call('get_catalog_dictionaries',{kind:'categories',part_id:third.id});
     assert.equal(dictionary.items.length,0);
-    assert.ok(dictionary.draft_vocabulary.recommended_rubric.paths.some((path:string[])=>samePath(path,ownPath)));
+    assert.ok(fullPaths(dictionary.draft_vocabulary.recommended_rubric.tree).some(path=>samePath(path,ownPath)));
+    assert.ok(!('external_references' in dictionary.draft_vocabulary));
+    const types=await call('get_catalog_dictionaries',{kind:'types',part_id:third.id});
+    assert.ok(!('recommended_rubric' in types.draft_vocabulary));
+    assert.ok(!('external_references' in types.draft_vocabulary));
     const references=await call('get_taxonomy_references',{query:type});
     assert.ok(references.items.some((row:Json)=>row.snapshot_id===snapshot));
+    assert.equal(references.items[0].source_url,externalRubric.source_url);
+    assert.ok(!('coverage' in references.items[0]));
+    const detailed=await call('get_taxonomy_references',{query:type,detail:true});
+    assert.equal(detailed.items[0].coverage,'Synthetic confirmed rubric page');
     assert.equal(ownHint(references.recommended_paths)?.state,'proposed');
     assert.equal(references.recommended_paths[0]?.path.join(' / '),ownPath.join(' / '));
     assert.ok(!references.recommended_paths.some((row:Json)=>row.path.includes('Опоры двигателя')));

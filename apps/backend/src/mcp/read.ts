@@ -1,5 +1,5 @@
-import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rubricPrompt } from '../taxonomy/snapshots/rubric-hints.js';
+import { compactPathTreeGuide } from '../taxonomy/snapshots/compact-paths.js';
 import { termsForParts } from '../specifications/terms.js';
 import { fitmentPage } from '../fitment/report.js';
 import { classifyNote, fitmentRule, noteKey } from '../fitment/assessment.js';
@@ -101,8 +101,8 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
     await lockEvidence(fail,db,part_id);
     const hint=(await db.query('SELECT name FROM catalog.parts WHERE id=$1',[part_id])).rows[0].name;
     const context=contextFor(dict,hint,await recentVocabulary(db,part_id,dict));
-    draft_vocabulary={types:context.draft_types,paths:context.draft_paths,external_references:await referencePaths(db,hint,12),
-      recommended_rubric:rubricPrompt(await loadRubricHints(db,dict.nodes),hint)};
+    draft_vocabulary=kind==='types'?{types:context.draft_types}:{paths:context.draft_paths,
+      recommended_rubric:{...rubricPrompt(await loadRubricHints(db,dict.nodes),hint),format:compactPathTreeGuide}};
   }
   return {...result,items,...(draft_vocabulary&&{draft_vocabulary})};
 }

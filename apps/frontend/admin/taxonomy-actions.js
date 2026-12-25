@@ -18,6 +18,11 @@ const taxonomyDecisionReasons={
   no_research:'Нет результата исследования',
 };
 
+function taxonomyRecommendationItem(entry) {
+  return el('li',{},el('strong',{},entry.path.join(' / ')),entry.proposed?' · ИИ':null,
+    taxonomyRecommendationEvidence(entry));
+}
+
 function taxonomyDecision(host, parts, beforeSave=()=>true) {
   if (!has('catalog.read') || !has('catalog.manage') || !parts.length) return;
   const labels = new Map(parts.map(part => [part.id, [part.brand_name, part.primary_number ||
@@ -79,14 +84,10 @@ function taxonomyDecision(host, parts, beforeSave=()=>true) {
     const changed=ready&&(chosenType!==proposed||JSON.stringify(chosenPaths)!==JSON.stringify(originalPaths));
     const reasons=[...new Set(rows.flatMap(item=>item.reasons||[]).map(code=>taxonomyDecisionReasons[code]||'Проверить предложение'))];
     const recommendation=!ready&&(plan.recommendations||[]).find(item=>item.part_ids.includes(rows[0].part_id));
-    const recommended=recommendation?.recommended_paths||[];
-    const external=recommendation?.external_references||[];
-    const hints=recommended.length||external.length?el('details',{class:'taxonomy-proposed-paths',open:rows.length<=3},
-      el('summary',{},'Рекомендации для сверки · '+(recommended.length+external.length)),
-      recommended.length?el('ul',{},recommended.slice(0,3).map(item=>el('li',{},item.path.join(' / '),
-        ' · partsMarket · '+(item.state==='existing'?'В рубрикаторе':'Проект')))):null,
-      external.length?el('ul',{},external.slice(0,3).map(item=>el('li',{},item.ru_path.join(' / '),' · ',item.source_name))):null,
-      recommended.length>3||external.length>3?el('p',{class:'help'},'Остальные рекомендации доступны в группах предложений ИИ.'):null):null;
+    const entries=taxonomyRecommendationEntries([],recommendation?.recommended_paths,recommendation?.external_references);
+    const hints=entries.length?el('details',{class:'taxonomy-proposed-paths'},
+      el('summary',{},'Рекомендации для сверки · '+entries.length),
+      el('ul',{},entries.map(taxonomyRecommendationItem))):null;
     const details=el('details',{class:'taxonomy-decision-group',open:!ready&&rows.length<=3},
       el('summary',{},el('span',{class:'taxonomy-group-title'},el('strong',{},ready?chosenType:proposed),
         el('span',{class:'muted'},rows.length+' дет.')),
@@ -242,23 +243,6 @@ async function taxonomyGroupsPage(data) {
   function pathList(group) {
     return group.proposed_paths.map(path=>path.join(' / '));
   }
-  function referenceList(title, references) {
-    if(!references?.length) return null;
-    return el('details',{class:'taxonomy-proposed-paths'},
-      el('summary',{},title+' · '+references.length),
-      el('ul',{},references.map(reference=>{
-        const original=reference.path.join(' / '), translated=reference.ru_path.join(' / ');
-        const source=[reference.source_name,reference.snapshot_date,reference.complete===false?'Частичный охват':null].filter(Boolean).join(' · ');
-        return el('li',{},el('strong',{},translated),
-          original!==translated?el('div',{},'Оригинал — '+original):null,
-          el('div',{},reference.snapshot_id
-            ?catalogLink(source,snapshotPath(reference.snapshot_id),{target:'_blank',rel:'noopener noreferrer'})
-            :source,
-            /^https?:\/\//i.test(reference.source_url||'')?[
-              ' · ',el('a',{href:reference.source_url,target:'_blank',rel:'noopener noreferrer'},'Страница источника')
-            ]:null));
-      })));
-  }
   function render(resultMessage='') {
     const groups=report.groups;
     const {parts,ready,review,none}=report.summary;
@@ -272,22 +256,18 @@ async function taxonomyGroupsPage(data) {
         (taxonomyDecisionReasons[code]||'Проверить предложение')+' — '+count);
       const typeName=group.proposed_type||'Тип не предложен';
       const recommended=group.recommended_paths||[];
+      const entries=taxonomyRecommendationEntries(group.proposed_paths,recommended,group.references,group.input_references);
       const row=el('div',{class:'taxonomy-proposal-group'});
       row.dataset.search=[typeName,...paths,...recommended.flatMap(item=>[...item.path,...item.uk_path]),...[...(group.references||[]),...(group.input_references||[])]
         .flatMap(reference=>[reference.source_name,...reference.path,...reference.ru_path])].join(' ');
       const title=el('div',{class:'taxonomy-group-heading'},
         el('strong',{},typeName),el('span',{class:'muted'},group.parts.length+' дет. · Готово — '+group.ready));
       const details=el('div',{class:'taxonomy-proposal-summary'},title,
-        paths.length ? el('details',{class:'taxonomy-proposed-paths',open:paths.length<=2},
-          el('summary',{},'Предложенные пути · '+paths.length),
-          el('ul',{},paths.map(path=>el('li',{},path)))):el('p',{class:'help'},'Рубрики пока не предложены.'),
-        recommended.length?el('details',{class:'taxonomy-proposed-paths',open:recommended.length<=2},
-          el('summary',{},'Рекомендованный рубрикатор partsMarket · '+recommended.length),
-          el('ul',{},recommended.map(item=>el('li',{},el('strong',{},item.path.join(' / ')),
-            ' · '+(item.state==='existing'?'В рубрикаторе':'Проект'),
-            el('div',{},item.uk_path.join(' / ')))))):null,
-        referenceList('Совпадающие пути в снимках',group.references),
-        referenceList('Ориентиры, переданные при исследовании',group.input_references),
+        !paths.length?el('p',{class:'help'},'Рубрики пока не предложены ИИ.'):null,
+        entries.length?el('ul',{class:'tax-group-priority-path'},taxonomyRecommendationItem(entries[0])):null,
+        entries.length>1?el('details',{class:'taxonomy-proposed-paths'},
+          el('summary',{},'Другие предложения и рекомендации · '+(entries.length-1)),
+          el('ul',{},entries.slice(1).map(taxonomyRecommendationItem))):null,
         reasons.length?el('p',{class:'help'},reasons.join(' · ')):null);
       const actions=el('div',{class:'actions'});
       if (manage&&group.proposed_type) {

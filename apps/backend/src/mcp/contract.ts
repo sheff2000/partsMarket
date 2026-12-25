@@ -71,11 +71,11 @@ const payloadFor={specifications:'attributes', text:'text',classification:'class
 const selection=z.array(id).min(1).max(20).refine(a=>new Set(a.map(s=>s.toLowerCase())).size===a.length);
 const reportPage={limit:paging.limit,after:z.string().regex(/^[0-9a-f]{64}\.[1-9][0-9]{0,5}$/).optional()};
 export const inputs = {
-  get_rubric_update:z.strictObject({update_id:id,kind:z.enum(['project','catalog','references','changes']).optional(),offset:z.int().min(0).max(1000000).optional()}),
+  get_rubric_update:z.strictObject({update_id:id,kind:z.enum(['project','catalog','references','changes']).optional(),offset:z.int().min(0).max(1000000).optional(),detail:z.boolean().optional(),status_only:z.boolean().optional()}),
   save_rubric_update:rubricUpdateResult.safeExtend({update_id:id,revision}),
-  get_taxonomy_snapshot:z.strictObject({snapshot_id:id,offset:z.int().min(0).max(1000000).optional(),scope:z.array(field(200)).max(12).optional()}),
+  get_taxonomy_snapshot:z.strictObject({snapshot_id:id,offset:z.int().min(0).max(1000000).optional(),scope:z.array(field(200)).max(12).optional(),include_sections:z.boolean().optional(),status_only:z.boolean().optional()}),
   save_taxonomy_snapshot_section:snapshotInput,
-  get_taxonomy_references:z.strictObject({query:field(1000),limit:z.int().min(1).max(20).optional()}),
+  get_taxonomy_references:z.strictObject({query:field(1000),limit:z.int().min(1).max(20).optional(),detail:z.boolean().optional()}),
   get_fitment_notes:z.strictObject({parts:selection,unresolved_only:z.boolean().optional(),...reportPage}),
   get_specification_terms:z.strictObject({parts:selection,...reportPage}),
   get_specification_assessment:z.strictObject({part_id:id,...reportPage}),

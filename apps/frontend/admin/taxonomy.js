@@ -23,6 +23,57 @@ function taxonomySearch(label, onChange) {
   return el('input', { type: 'search', placeholder: label, 'aria-label': label, onInput: e => onChange(e.target.value) });
 }
 
+function taxonomyPathKey(path) {
+  return JSON.stringify(path.map(name=>name.trim().toLowerCase()));
+}
+
+function taxonomyRecommendationEntries(proposed=[],recommended=[],references=[],inputReferences=[]) {
+  const entries=new Map();
+  function entry(path) {
+    const key=taxonomyPathKey(path);
+    if(!entries.has(key)) entries.set(key,{path,proposed:false,project:[],references:[]});
+    return entries.get(key);
+  }
+  for(const path of proposed) entry(path).proposed=true;
+  for(const item of recommended) entry(item.path).project.push(item);
+  function addReference(reference,used) {
+    const item=entry(reference.ru_path);
+    const key=JSON.stringify([reference.snapshot_id||reference.source_name,reference.section_id,reference.path,
+      reference.snapshot_date,reference.source_url,reference.complete,reference.coverage]);
+    const existing=item.references.find(source=>source.key===key);
+    if(existing) {
+      existing.used ||= used;
+      existing.current ||= !used;
+      return;
+    }
+    item.references.push({...reference,key,used,current:!used});
+  }
+  references.forEach(reference=>addReference(reference,false));
+  inputReferences.forEach(reference=>addReference(reference,true));
+  return [...entries.values()];
+}
+
+function taxonomyRecommendationEvidence(entry,shownPath=entry.path) {
+  if(!entry.project.length&&!entry.references.length) return null;
+  const labels=[entry.project.length?'partsMarket · '+(entry.project.some(item=>item.state==='existing')?'В рубрикаторе':'Проект'):null,
+    entry.references.length?'Внешние источники ('+entry.references.length+')':null].filter(Boolean);
+  return el('details',{class:'tax-recommendation-evidence'},el('summary',{},labels.join(' · ')),
+    entry.project.map(item=>el('p',{class:'help'},
+      taxonomyPathKey(item.path)!==taxonomyPathKey(shownPath)?['Проект — ',item.path.join(' / '),' · ']:null,
+      'UA — ',item.uk_path.join(' / '))),
+    entry.references.map(reference=>{
+      const original=reference.path.join(' / '),translated=reference.ru_path.join(' / ');
+      const source=[reference.source_name,reference.snapshot_date,reference.complete===false?'Частичный охват':null].filter(Boolean).join(' · ');
+      return el('div',{class:'tax-recommendation-source'},
+        el('div',{},reference.snapshot_id?catalogLink(source,snapshotPath(reference.snapshot_id),{target:'_blank',rel:'noopener noreferrer'}):source,
+          /^https?:\/\//i.test(reference.source_url||'')?[' · ',el('a',{href:reference.source_url,target:'_blank',rel:'noopener noreferrer'},'Страница источника')]:null),
+        taxonomyPathKey(reference.ru_path)!==taxonomyPathKey(shownPath)?el('div',{},translated):null,
+        original!==translated?el('div',{},'Оригинал — '+original):null,
+        reference.used?el('div',{},reference.current?'При исследовании и текущей сверке':'При исследовании'):null,
+        reference.coverage?el('div',{},reference.coverage):null);
+    }));
+}
+
 async function taxonomyDirectory({ kind, id, params }) {
   const data = await api('/api/taxonomy');
   const categories = kind === 'categories', manage = has('catalog.manage');
@@ -379,12 +430,16 @@ async function taxonomyPartBlock(part, actions) {
       const form=el('form',{class:'tax-editor pm-tax-review'},el('h3',{},'Проверка классификации'));
       form.dataset.run=run.id;
       const changes=el('div'), rows=[], matches=[];
+      const pathHosts=new Map();
+      const alternatives=el('div',{class:'tax-alternative-list'});
+      const alternativeSummary=el('summary');
+      let alternativeCount=0;
       const apply=el('button',{type:'submit',class:'primary catalog-write'},'Применить и сохранить');
       const summary=el('p',{class:'help tax-total',role:'status'});
       const close=()=>{quick.replaceChildren();delete host.dataset.reviewDirty;save.hidden=false;syncReview=null;save.focus();};
       actions.closeReview=id=>{if(actions.openReview()===id) close();};
       const equal=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
-      const pathKey=path=>JSON.stringify(path.map(name=>name.trim().toLowerCase()));
+      const pathKey=taxonomyPathKey;
       const categoriesByPath=new Map(data.categories.map(category=>[pathKey(currentPath(category.id)),category]));
       function update() {
         for (const {id,check,hint,reason} of matches) {
@@ -393,12 +448,14 @@ async function taxonomyPartBlock(part, actions) {
           hint.textContent=check.disabled?'Уже выбрана':reason;
         }
         const checked=rows.filter(r=>r.check.checked);
-        const picked=matches.filter(m=>m.check.checked);
+        const picked=matches.filter(m=>m.check.checked&&(!m.alternative||!selected.has(m.id)));
         const currentIds=new Set([...selected,...picked.map(m=>m.id)]);
         const paths=checked.filter(r=>!r.isType).map(r=>pathKey(r.values()));
         const currentPaths=new Set([...currentIds].map(id=>currentPath(id)).filter(Boolean).map(pathKey));
         const duplicate=new Set(paths).size!==paths.length||paths.some(path=>currentPaths.has(path));
         const adding=paths.length;
+        const pickedAlternatives=alternatives.querySelectorAll('input[type=checkbox]:checked:not(:disabled)').length;
+        alternativeSummary.textContent='Другие рекомендованные рубрики · '+alternativeCount+(pickedAlternatives?' · Выбрано — '+pickedAlternatives:'');
         apply.disabled=adding>3||duplicate||!checked.length && !picked.length && !host.dataset.dirty;
         summary.textContent='Выбрано категорий из справочника — '+currentIds.size+(adding?' · Путей из формы — '+adding+' из 3':'')+
           (adding>3?'. Выберите не более трёх путей из формы.':duplicate?'. Уберите повторяющийся путь.':'');
@@ -458,6 +515,7 @@ async function taxonomyPartBlock(part, actions) {
           }},'Использовать ветку «',parent.path,'»'));
         }
         (candidate?.container||form).append(exact ? el('details',{class:'tax-path-edit'},el('summary',{},review.paths.length===1?'Изменить предложенный путь':'Изменить путь · '+names.join(' / ')),row) : row);
+        if(!isType&&!pathHosts.has(pathKey(names))) pathHosts.set(pathKey(names),row);
         change();
       }
       if (result.part_type.trim()) {
@@ -473,7 +531,9 @@ async function taxonomyPartBlock(part, actions) {
           const check=el('input',{type:'checkbox',checked:match.exact,onChange:update});
           const hint=el('span',{class:'help'});
           matches.push({...match,check,hint});
-          list.append(el('label',{class:'check'},check,el('span',{},match.path),hint));
+          const matchRow=el('div',{},el('label',{class:'check'},check,el('span',{},match.path),hint));
+          pathHosts.set(pathKey(currentPath(match.id)),matchRow);
+          list.append(matchRow);
         }
         form.append(list);
       }
@@ -481,47 +541,36 @@ async function taxonomyPartBlock(part, actions) {
         const ambiguous=path.similar || path.parents.length || review.matches.some(m=>!m.exact);
         option(false,path.names,!path.exact && !ambiguous,path.parents,path.exact);
       }
-      const seenPaths=new Set([...selected,...review.matches.map(match=>match.id)]
-        .map(id=>currentPath(id)).filter(Boolean).map(pathKey));
-      for(const path of review.paths) seenPaths.add(pathKey(path.names));
-      function recommendedOption(container,path,categoryId,note) {
-        const key=pathKey(path);
-        const existing=categoriesById.get(categoryId)||categoriesByPath.get(key);
-        if(seenPaths.has(key)||existing&&(selected.has(existing.id)||matches.some(match=>match.id===existing.id))) {
-          container.append(el('div',{class:'pm-tax-option'},el('strong',{},path.join(' / ')),
-            el('p',{class:'help'},'Уже доступно в списке категорий или предложений выше.'),note));
+      function recommendedOption(entry) {
+        const path=entry.path,key=pathKey(path);
+        const existing=categoriesById.get(entry.project.find(item=>item.category_id)?.category_id)||categoriesByPath.get(key);
+        const existingPath=existing&&currentPath(existing.id);
+        const directHost=pathHosts.get(key);
+        const host=directHost||(existingPath&&pathHosts.get(pathKey(existingPath)));
+        const note=taxonomyRecommendationEvidence(entry,directHost?path:existingPath||path);
+        if(host) {
+          host.append(note);
           return;
         }
-        seenPaths.add(key);
+        alternativeCount++;
         if(existing) {
-          seenPaths.add(pathKey(currentPath(existing.id)));
-          const check=el('input',{type:'checkbox',onChange:update});
+          const check=el('input',{type:'checkbox',checked:selected.has(existing.id),disabled:selected.has(existing.id),onChange:update});
           const hint=el('span',{class:'help'});
-          matches.push({id:existing.id,path:existing.path,reason:'Ветка уже есть',check,hint});
-          container.append(el('label',{class:'check'},check,el('span',{},existing.path),hint),note);
+          matches.push({id:existing.id,path:existing.path,reason:'Ветка уже есть',check,hint,alternative:true});
+          const matchRow=el('div',{},el('label',{class:'check'},check,el('span',{},existing.path),hint),note);
+          alternatives.append(matchRow);
+          pathHosts.set(pathKey(existingPath),matchRow);
+          pathHosts.set(key,matchRow);
         } else if(path.length<=10) {
-          option(false,path,false,[],null,'',{container,note});
-        } else container.append(el('div',{class:'pm-tax-option'},el('strong',{},path.join(' / ')),note,
+          option(false,path,false,[],null,'',{container:alternatives,note});
+        } else alternatives.append(el('div',{class:'pm-tax-option'},el('strong',{},path.join(' / ')),note,
           el('p',{class:'help'},'Путь длиннее 10 уровней. Для выбора воспользуйтесь групповым согласованием.')));
       }
-      if(review.recommended_paths?.length) {
-        const list=el('fieldset',{class:'tax-matches'},el('legend',{},'Рекомендованный рубрикатор partsMarket'),
-          el('p',{class:'help'},'Выберите подходящие пути для этой детали.'));
-        for(const item of review.recommended_paths) recommendedOption(list,item.path,item.category_id,
-          el('p',{class:'help'},item.uk_path.join(' / '),' · ',item.state==='existing'?'В рубрикаторе':'Проект рубрикатора'));
-        form.append(list);
-      }
-      if(review.external_references?.length) {
-        const list=el('fieldset',{class:'tax-matches'},el('legend',{},'Пути из внешних снимков'),
-          el('p',{class:'help'},'Сравните названия и полный путь с данными о детали.'));
-        for(const item of review.external_references) {
-          const source=[item.source_name,item.snapshot_date,item.complete===false?'Частичный охват':null].filter(Boolean).join(' · ');
-          const note=el('p',{class:'help'},source,
-            /^https?:\/\//i.test(item.source_url||'')?[' · ',el('a',{href:item.source_url,target:'_blank',rel:'noopener noreferrer'},'Страница источника')]:null);
-          recommendedOption(list,item.ru_path,null,note);
-        }
-        form.append(el('details',{class:'tax-evidence'},el('summary',{},'Пути из внешних снимков · '+review.external_references.length),list));
-      }
+      const captured=Array.isArray(result.snapshot_context)?result.snapshot_context:[];
+      for(const entry of taxonomyRecommendationEntries([],review.recommended_paths,review.external_references,captured)) recommendedOption(entry);
+      if(alternativeCount) form.append(el('details',{class:'tax-evidence tax-recommendation-alternatives',open:!review.paths.length&&!review.matches.length},
+        alternativeSummary,
+        el('p',{class:'help'},'Выберите и при необходимости исправьте подходящие пути.'),alternatives));
       if (result.partial) form.append(el('p',{class:'help'},'ИИ получил часть справочника. Совпадения проверены по всему дереву.'));
       form.append(changes);
       if (result.uncertainty || result.sources.length) form.append(el('details',{class:'tax-evidence'},
@@ -561,7 +610,7 @@ async function taxonomyPartBlock(part, actions) {
       form.onsubmit=e=>{
         e.preventDefault();
         const picked=rows.filter(r=>r.check.checked);
-        const existing_ids=matches.filter(m=>m.check.checked).map(m=>m.id);
+        const existing_ids=matches.filter(m=>m.check.checked&&(!m.alternative||!selected.has(m.id))).map(m=>m.id);
         if (apply.disabled) return;
         const proposal=picked.length || existing_ids.length ? {run_id:run.id,brand_revision:part.brand_revision,
           review_token:review.token,existing_ids,

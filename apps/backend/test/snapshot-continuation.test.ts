@@ -207,11 +207,7 @@ it('continues activated snapshots immutably, reuses branch evidence and never ch
     assert.deepEqual(calls[0]!.scope,[]);
     assert.deepEqual(calls[1]!.url,sourceUrl);
     assert.deepEqual(calls[1]!.scope,['Cooling']);
-    const known=calls[1]!.known_paths;
-    assert.ok(Array.isArray(known));
-    assert.ok(known.every(Array.isArray));
-    const paths=known as string[][];
-    for(const item of [radiator,fan,pump]) assert.ok(paths.some(path=>JSON.stringify(path)===JSON.stringify(item.path)));
+    assert.deepEqual(calls[1]!.known_tree,[['Cooling',['Fans','Pumps','Radiators']]]);
     assert.ok(!JSON.stringify(calls[1]).includes(child)&&!JSON.stringify(calls[1]).includes(base.id));
     assert.equal((await request('/api/research/settings')).used,2);
     await research(child,afterApi.snapshot.revision,['Fuel'],429);
@@ -276,13 +272,23 @@ it('continues activated snapshots immutably, reuses branch evidence and never ch
     await save(next.id,['Additional'],large,false);
     const page1=await call('get_taxonomy_snapshot',{snapshot_id:next.id,scope:['Additional']});
     assert.equal(page1.nodes.length,100);
+    assert.ok(page1.sections.length>0);
     assert.equal(page1.next,100);
     assert.equal(page1.partial,true);
     const page2=await call('get_taxonomy_snapshot',{snapshot_id:next.id,scope:['Additional'],offset:page1.next});
     assert.equal(page2.nodes.length,20);
+    assert.equal(page2.sections,undefined);
     assert.equal(page2.next,null);
     assert.equal(page2.partial,false);
     assert.deepEqual(ordered([...page1.nodes,...page2.nodes]),ordered(large));
+    const fullPage2=await call('get_taxonomy_snapshot',{snapshot_id:next.id,scope:['Additional'],offset:page1.next,include_sections:true});
+    assert.deepEqual(fullPage2.sections,page1.sections);
+    assert.deepEqual(fullPage2.nodes,page2.nodes);
+    const statusOnly=await call('get_taxonomy_snapshot',{snapshot_id:next.id,status_only:true});
+    assert.equal(statusOnly.writable,true);
+    assert.equal(statusOnly.nodes,undefined);
+    assert.equal(statusOnly.sections,undefined);
+    assert.equal(statusOnly.snapshot.revision,page1.snapshot.revision);
     assert.deepEqual((await call('get_taxonomy_snapshot',{snapshot_id:next.id,scope:['Fuel']})).nodes,[fuel]);
     assert.equal((await request('/api/research/settings')).used,2);
     assert.deepEqual(await catalogState(),catalogBefore);
@@ -339,7 +345,7 @@ it('preserves the replacement semantics of partial snapshot revisions captured b
     const replaced=await legacy([radiator],'2026-11-01T10:00:00Z');
     const effective=await legacy([fan],'2026-11-01T10:01:00Z');
     const old=(await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows;
-    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql']);
+    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql','0056_snapshot_deletion.sql']);
     assert.deepEqual((await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows,old);
     assert.deepEqual((await db.query('SELECT extend_partial FROM taxonomy.snapshot_sections')).rows,
       [{extend_partial:false},{extend_partial:false}]);

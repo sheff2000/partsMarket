@@ -72,6 +72,83 @@ function continueSnapshotButton(id) {
   return button;
 }
 
+function snapshotDeleteButton(target,id,name,compact=false) {
+  const all=target==='source';
+  return el('button',{type:'button',class:'danger catalog-write'+(compact?' tax-merge-link':''),
+    'aria-label':(all?'Удалить источник ':'Удалить снимок ')+name,
+    onClick:event=>snapshotDeleteDialog(event.currentTarget,target,id)},
+  all?'Удалить источник…':'Удалить снимок…');
+}
+
+function snapshotDeleteDialog(trigger,target,id) {
+  const all=target==='source',endpoint=snapshotsEndpoint+(all?'/sources/':'/')+encodeURIComponent(id);
+  const title=el('h2',{id:'snapshot-delete-title'},all?'Удаление источника':'Удаление снимка');
+  const info=el('p',{class:'help',role:'status'},'Проверяем объём удаления…');
+  const details=el('div');
+  const error=el('div',{class:'notice error',role:'alert',tabIndex:-1,hidden:true});
+  const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
+  const retry=el('button',{type:'button',hidden:true,onClick:preview},'Перепроверить');
+  const remove=el('button',{type:'button',class:'danger',disabled:true,onClick:commit},all?'Удалить источник и версии':'Удалить снимок');
+  let plan=null,loading=false,committing=false;
+  const dialog=el('dialog',{class:'tax-merge','aria-labelledby':title.id,
+    onCancel:event=>{if(committing)event.preventDefault();},
+    onClose:()=>{dialog.remove();if(trigger.isConnected)trigger.focus();}},
+  title,info,details,error,el('div',{class:'actions'},cancel,retry,remove));
+  (trigger.closest('section')||document.body).append(dialog);
+  dialog.showModal();
+  cancel.focus();
+  preview();
+
+  function showError(messages) {
+    error.replaceChildren(el('ul',{},messages.map(message=>el('li',{},message))));
+    error.hidden=false;
+    error.focus();
+    retry.hidden=false;
+  }
+  async function preview() {
+    if(loading||committing)return;
+    loading=true;plan=null;retry.hidden=true;remove.disabled=true;error.hidden=true;
+    info.textContent='Проверяем объём удаления…';details.replaceChildren();
+    try {
+      const result=await api(endpoint+'/delete-preview',{method:'POST',body:{}});
+      if(!dialog.open)return;
+      plan=result;
+      const selected=result.versions[0];
+      info.textContent=result.source.name+(all?'':selected?' · '+date(selected.created_at):'');
+      const history=result.history;
+      details.replaceChildren(el('div',{},
+        el('p',{},'Версий — '+result.versions.length+' · Путей — '+result.paths+' · Исследований — '+result.observations.sections),
+        result.versions.some(version=>version.active)?
+          el('p',{class:'help'},'Активная версия перестанет участвовать в новых подсказках ИИ. Другую версию можно активировать вручную.'):null,
+        result.dependencies?el('p',{class:'help'},'Зависимых версий — '+result.dependencies):null,
+        el('p',{class:'help'},'История использования · Классификации — '+history.classifications+
+          ' · Обновления проекта — '+history.rubric_updates+' · Согласования групп — '+history.group_rules),
+        el('p',{class:'help'},'Заполненные карточки, утверждённые рубрики и использованный лимит запросов ИИ сохраняются.'),
+        result.allowed?el('p',{},el('strong',{},'Удаление без возможности восстановления.')):null));
+      if(!result.allowed)showError(result.blockers);
+      else remove.disabled=false;
+    } catch(err) {
+      if(dialog.open)showError([errorText(err)]);
+    } finally {loading=false;}
+  }
+  async function commit() {
+    if(!plan?.allowed||loading||committing)return;
+    committing=true;remove.disabled=cancel.disabled=retry.disabled=true;error.hidden=true;
+    remove.setAttribute('aria-busy','true');
+    try {
+      await api(endpoint,{method:'DELETE',body:{token:plan.token}});
+      if(!dialog.open)return;
+      dialog.close();
+      await catalogNavigate(snapshotPath(),all?'Источник и его снимки удалены.':'Снимок удалён.');
+    } catch(err) {
+      if(dialog.open)showError([errorText(err)]);
+    } finally {
+      committing=false;cancel.disabled=retry.disabled=false;
+      remove.removeAttribute('aria-busy');
+    }
+  }
+}
+
 async function snapshotSourcesPage() {
   const {sources}=await api(snapshotsEndpoint);
   const manage=has('catalog.manage');
@@ -81,7 +158,10 @@ async function snapshotSourcesPage() {
     const previous=active||source.snapshots.find(item=>item.activated_at);
     const action=el('div',{class:'actions'});
     const versions=el('div',{class:'snapshot-versions'},source.snapshots.map(v=>el('div',{},
-      catalogLink(date(v.created_at)+(v.active?' · Активный':v.activated_at?' · Архив':' · Черновик')+(v.continued_from?' · Продолжение':''),snapshotPath(v.id)),
+      el('div',{class:'snapshot-version-action'},
+        catalogLink(date(v.created_at)+(v.active?' · Активный':v.activated_at?' · Архив':' · Черновик')+(v.continued_from?' · Продолжение':''),snapshotPath(v.id)),
+        manage?snapshotDeleteButton('snapshot',v.id,source.name+' · '+date(v.created_at)+
+          (v.active?' · Активный':v.activated_at?' · Архив':' · Черновик'),true):null),
       el('p',{class:'help'},'Исследований — '+v.completed,
         v.continued_from?' · Унаследовано — '+v.inherited_count:''))));
     let primary;
@@ -102,7 +182,7 @@ async function snapshotSourcesPage() {
         create.classList.add('primary');
         primary=create;
       }
-      action.append(toggle);
+      action.append(toggle,snapshotDeleteButton('source',source.id,source.name));
     }
     return el('tr',{},el('td',{},el('strong',{},source.name),el('div',{class:'help snapshot-source-url'},
       el('a',{href:source.url,target:'_blank',rel:'noopener noreferrer'},source.url)),
@@ -180,6 +260,7 @@ async function snapshotVersionPage(id) {
     });
   }},'Активировать снимок'));
   if(manage&&snapshot.activated_at) actions.prepend(continueSnapshotButton(snapshot.id));
+  if(manage) actions.append(snapshotDeleteButton('snapshot',snapshot.id,snapshot.source_name+' · '+date(snapshot.created_at)));
   const status=el('p',{class:'notice',role:'status'},snapshot.active?'Активный снимок':snapshot.activated_at?'Архивный снимок':'Черновой снимок',' · В работе: '+running);
   const failures=el('div',{class:'notice error',role:'status','aria-atomic':'true',hidden:true});
   function showFailures(items) {

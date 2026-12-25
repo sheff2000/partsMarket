@@ -92,6 +92,8 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     result=copy;
     apply=r=>draftText(db,r,copy,[...urls],language,from);
   } else if(input.classification) {
+    // Keep selected and locally ranked snapshot evidence stable until the draft is saved.
+    await db.query('SELECT pg_advisory_xact_lock_shared(742001,12)');
     const {snapshot_references:selection,...proposal}=structuredClone(input.classification);
     const references=await selectedReferences(db,selection??[]);
     if(selection && references.length!==selection.length) throw new Refusal('Путь внешнего снимка не найден или повторён. Перечитайте ориентиры.');

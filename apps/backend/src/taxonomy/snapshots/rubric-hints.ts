@@ -3,6 +3,7 @@ import { categoryTree, type Category } from '../tree.js';
 import { pathResolver } from '../review.js';
 import { path as publicPath } from './contract.js';
 import { matchesTerm,pathTerms } from './references.js';
+import { compactPathTree } from './compact-paths.js';
 
 export type RubricHint={path:string[];uk_path:string[];state:'proposed'|'existing';category_id:string|null};
 type Current=Pick<Category,'id'|'names'>;
@@ -48,14 +49,17 @@ export function rankRubricHints(hints:RubricHint[],query:string,limit=12) {
 // All current seed paths fit the character budget, even when the item name
 // is just an article number. Rank first so useful branches survive expansion.
 export function rubricPrompt(hints:RubricHint[],query:string) {
-  const ordered=[...new Set([...rankRubricHints(hints,query,hints.length),...hints])];
+  const ordered=[...new Set([...rankRubricHints(hints,query,hints.length),...hints])]
+    .filter(hint=>hint.path.length<=10&&publicPath.safeParse(hint.path).success);
+  const complete=compactPathTree(ordered.map(hint=>hint.path));
+  if(JSON.stringify(complete).length<=14000) return {tree:complete,partial:ordered.length<hints.length};
   const paths:string[][]=[];
-  let budget=14000;
+  let tree=compactPathTree(paths);
   for(const hint of ordered) {
-    if(hint.path.length>10||!publicPath.safeParse(hint.path).success) continue;
-    const size=JSON.stringify(hint.path).length+1;
-    if(size>budget) continue;
-    paths.push(hint.path);budget-=size;
+    const candidate=compactPathTree([...paths,hint.path]);
+    if(JSON.stringify(candidate).length>14000) continue;
+    paths.push(hint.path);
+    tree=candidate;
   }
-  return {paths,partial:paths.length<hints.length};
+  return {tree,partial:paths.length<hints.length};
 }

@@ -169,7 +169,7 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.equal(claude.sections.at(-1).state,'completed');
     assert.deepEqual(calls,[
       {model:'gpt-5.4-mini',input:{url:sourceUrl,scope:['Cooling']}},
-      {model:'claude-haiku-5-5',input:{url:sourceUrl,scope:['Cooling'],known_paths:[fan.path]}},
+      {model:'claude-haiku-5-5',input:{url:sourceUrl,scope:['Cooling'],known_tree:[['Cooling',['Fans'],false]]}},
     ]);
     assert.equal((await request('/api/research/settings')).used,2);
     await request(endpoint+'/'+second.id+'/research','POST',{...launch,revision:claude.snapshot.revision},429);
@@ -256,6 +256,75 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.match(failedSection.error,/Не удалось соединиться.*ECONNRESET/);
     assert.ok(!failedSection.error.includes('synthetic private'));
     assert.deepEqual(failure.nodes,beforeFailure.nodes);
+
+    // Historical evidence stays intact and prevents removal of an already used version.
+    await request(endpoint+'/rubric/updates','POST',{scope:[]});
+    const used=await request(endpoint+'/'+first.id+'/delete-preview','POST',{});
+    assert.equal(used.allowed,false);
+    assert.equal(used.history.classifications,1);
+    assert.equal(used.history.group_rules,1);
+    await request(endpoint+'/'+first.id,'DELETE',{token:used.token},409);
+    const usedSource=await request(endpoint+'/sources/'+source.id+'/delete-preview','POST',{});
+    assert.equal(usedSource.allowed,false);
+    assert.equal(usedSource.history.rubric_updates,1);
+    await request(endpoint+'/sources/'+source.id,'DELETE',{token:usedSource.token},409);
+    assert.deepEqual((await db.query('SELECT result FROM enrichment.runs WHERE id=$1',[saved.run_id])).rows[0].result,evidence);
+
+    // An independent unused source can be deleted, including all continuations,
+    // while API accounting and ordinary catalog records survive.
+    const removable=await request(endpoint+'/sources','POST',{name:'Removable source',url:'https://example.net/catalog'});
+    const victim=await request(endpoint+'/sources/'+removable.id+'/versions','POST',{});
+    const victimEndpoint=endpoint+'/'+victim.id;
+    const emptyPlan=await request(victimEndpoint+'/delete-preview','POST',{});
+    assert.equal(emptyPlan.allowed,true);
+    const section=(await db.query(`INSERT INTO taxonomy.snapshot_sections(snapshot_id,scope,method,model,state,actor_id)
+      VALUES($1,'{}','api','gpt-5.4-mini','running',$2) RETURNING id`,[victim.id,actor])).rows[0].id;
+    await request(victimEndpoint,'DELETE',{token:emptyPlan.token},409);
+    const runningPlan=await request(victimEndpoint+'/delete-preview','POST',{});
+    assert.equal(runningPlan.observations.running,1);
+    assert.equal(runningPlan.allowed,false);
+    await request(victimEndpoint,'DELETE',{token:runningPlan.token},409);
+    const unrelatedNode={path:['Electricity'],ru_path:['Электрика'],source_url:'https://example.net/catalog/electricity'};
+    await db.query(`UPDATE taxonomy.snapshot_sections SET state='completed',finished_at=clock_timestamp(),nodes=$2,
+      complete=true,coverage='Test coverage' WHERE id=$1`,[section,JSON.stringify([unrelatedNode])]);
+    await request(victimEndpoint+'/activate','POST',{revision:'1'});
+    const inflight=(await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,dispatched_at)
+      VALUES($1,$2,$3,'SYN-001','classification','ru','test',$4,11,clock_timestamp()) RETURNING id`,
+    [part.id,brand.id,brand.name,actor])).rows[0].id;
+    const inflightPlan=await request(victimEndpoint+'/delete-preview','POST',{});
+    assert.equal(inflightPlan.classification_running,1);
+    assert.equal(inflightPlan.allowed,false);
+    await db.query("UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Test' WHERE id=$1",[inflight]);
+    const child=await request(victimEndpoint+'/continue','POST',{});
+    const ancestorPlan=await request(victimEndpoint+'/delete-preview','POST',{});
+    assert.equal(ancestorPlan.dependencies,1);
+    assert.equal(ancestorPlan.allowed,false);
+    await request(victimEndpoint,'DELETE',{token:ancestorPlan.token},409);
+    const childEndpoint=endpoint+'/'+child.id;
+    assert.deepEqual((await request(childEndpoint)).nodes,[unrelatedNode]);
+    await request(childEndpoint+'/activate','POST',{revision:'1'});
+    const childPlan=await request(childEndpoint+'/delete-preview','POST',{});
+    assert.equal(childPlan.allowed,true);
+    assert.equal(childPlan.versions[0].active,true);
+    const beforeQuota=(await request('/api/research/settings')).used;
+    await request(childEndpoint,'DELETE',{token:childPlan.token});
+    await request(childEndpoint,'GET',undefined,404);
+    assert.deepEqual((await request(victimEndpoint)).nodes,[unrelatedNode]);
+    assert.equal((await request(victimEndpoint)).snapshot.active,false);
+    await request(victimEndpoint+'/continue','POST',{});
+    const removableSourceEndpoint=endpoint+'/sources/'+removable.id;
+    const sourcePlan=await request(removableSourceEndpoint+'/delete-preview','POST',{});
+    assert.equal(sourcePlan.allowed,true);
+    assert.equal(sourcePlan.versions.length,2);
+    assert.equal(sourcePlan.paths,2);
+    assert.equal(sourcePlan.observations.api_requests,1);
+    await request(removableSourceEndpoint,'DELETE',{token:sourcePlan.token});
+    assert.equal((await request(endpoint)).sources.some((item:Json)=>item.id===removable.id),false);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.snapshot_sections WHERE id=$1',[section])).rows[0].n,0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.snapshot_inherited_sections WHERE section_id=$1',[section])).rows[0].n,0);
+    assert.equal((await request('/api/research/settings')).used,beforeQuota);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.type_category_rules')).rows[0].n,1);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM staff.audit_events WHERE event_code='taxonomy.snapshot.source.deleted' AND resource_id=$1",[removable.id])).rows[0].n,1);
 
   } finally {
     if(client) await client.close();

@@ -37,6 +37,7 @@ function take<T>(items:T[],budget:number,serialize:(item:T)=>unknown) {
 }
 
 export async function prepareRubricUpdate(c:pg.PoolClient,scope:string[],actor:string,fail:Fail) {
+  await c.query('SELECT pg_advisory_xact_lock_shared(742001,12)');
   await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
   const nodes=await projectNodes(c),tree=await categoryTree(c);
   const selected=scope.length?nodes.find(node=>same(node.path,scope)):undefined;

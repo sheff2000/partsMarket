@@ -68,7 +68,7 @@ export function registerRubricUpdates(route:Route,fail:Fail,audit:Audit,pool:pg.
     if(row.state!=='draft'||row.revision!==input.revision) fail(409,'Обновление уже исследовано или изменено.');
     return {prompt:[rubricUpdatePrompt,'Обновление проекта: '+id,'Область: '+JSON.stringify(row.scope),
       'При необходимости запусти отдельный мост записи только для этого обновления: npm run mcp:bridge -- --rubric-update '+id,
-      'Прочитай get_rubric_update с update_id. Прочитай kind=project, catalog и references, продолжая каждую страницу с offset=next до конца. Используй basis для границ полноты. Проверь writable=true и перечитай revision. Сохрани предложения через save_rubric_update (update_id, revision, note, changes). Не утверждай изменения. После проверки закрой только запущенный тобой мост записи.'].join('\n\n')};
+      'Прочитай get_rubric_update с update_id. Прочитай kind=project, catalog и references, продолжая каждую страницу с offset=next до конца. Используй basis для границ полноты. Перед записью перечитай get_rubric_update с status_only=true, проверь writable=true и revision. При изменении revision перечитай контекст. Сохрани предложения через save_rubric_update (update_id, revision, note, changes). Не утверждай изменения. После проверки закрой только запущенный тобой мост записи.'].join('\n\n')};
   });
   write('/:id/research',async(c,req,res,actor)=>{
     const id=uuid.parse(req.params.id),d=research.parse(req.body);

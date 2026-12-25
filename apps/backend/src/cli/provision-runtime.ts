@@ -128,6 +128,10 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
         GRANT SELECT,INSERT,UPDATE ON taxonomy.snapshot_sources,taxonomy.snapshots,taxonomy.snapshot_sections TO partsmarket_app;
         GRANT SELECT,INSERT,DELETE ON taxonomy.type_category_rules TO partsmarket_app;
       END IF;
+      IF to_regclass('taxonomy.deleted_snapshot_api_usage') IS NOT NULL THEN
+        GRANT DELETE ON taxonomy.snapshot_sources,taxonomy.snapshots,taxonomy.snapshot_sections,taxonomy.snapshot_inherited_sections TO partsmarket_app;
+        GRANT SELECT,INSERT,UPDATE ON taxonomy.deleted_snapshot_api_usage TO partsmarket_app;
+      END IF;
       IF to_regclass('taxonomy.jobs') IS NOT NULL THEN
         GRANT SELECT,INSERT ON taxonomy.type_aliases TO partsmarket_app;
         GRANT SELECT,INSERT,UPDATE ON taxonomy.jobs TO partsmarket_app;
