@@ -64,7 +64,11 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
   });
   endpoint('post', '/api/supplier-sources/:id/catalog-jobs', true, async (c, req, _res, actor) => {
     const id = uuid.parse(req.params.id);
-    const body = z.strictObject({ mode: z.enum(['link','create']), filters: rowFilterSchema.prefault({}) }).parse(req.body);
+    const body = z.strictObject({
+      mode: z.enum(['link','create']), filters: rowFilterSchema.prefault({}),
+      row_ids: z.array(uuid).min(1).max(500).optional(),
+    }).parse(req.body);
+    const selectedIds = body.row_ids ? [...new Set(body.row_ids)] : undefined;
     // Bound the work done before returning a persisted job to the browser.
     await c.query("SET LOCAL statement_timeout='60s'; SET LOCAL jit=off");
     await source(c, id);
@@ -73,13 +77,18 @@ export function registerSupplierCatalog(route: Route, fail: Fail) {
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,742007))', [id]);
     if ((await c.query("SELECT 1 FROM supply.catalog_jobs WHERE source_id=$1 AND status IN ('queued','running')", [id])).rowCount) fail(409, 'Для прайса уже выполняется обработка.');
     const job = (await c.query(`INSERT INTO supply.catalog_jobs(source_id,created_by,mode,filters)
-      VALUES($1,$2,$3,$4) RETURNING *`, [id, actor.id, body.mode, body.filters])).rows[0];
+      VALUES($1,$2,$3,$4) RETURNING *`, [id, actor.id, body.mode,
+      { ...body.filters, ...(selectedIds ? { selected_count: selectedIds.length } : {}) }])).rows[0];
     const { where, values } = rowConditions(id, body.filters);
+    const selection = selectedIds ? ` AND d.id=ANY($${values.push(selectedIds)}::uuid[])` : '';
     values.push(job.id);
-    await c.query(`INSERT INTO supply.catalog_job_items(job_id,draft_row_id,expected)
+    const inserted = await c.query(`INSERT INTO supply.catalog_job_items(job_id,draft_row_id,expected)
       SELECT $${values.length},d.id,jsonb_build_object('brand',d.data->>'brand','article',d.data->>'article',
         'article_with_separators',d.data->>'article_with_separators','name',d.data->>'name')
-      FROM supply.draft_rows d WHERE ${where}`, values);
+      FROM supply.draft_rows d WHERE ${where}${selection}`, values);
+    if (selectedIds && inserted.rowCount !== selectedIds.length) {
+      fail(409, 'Некоторые выбранные позиции больше не соответствуют фильтрам или принадлежат другому прайсу. Обновите список и повторите выбор.');
+    }
     // Supplier aliases are proposed input, not permission to merge chains of
     // different main codes. Flag every conflicting target before any creation.
     if (body.mode === 'create') await c.query(`WITH keys AS MATERIALIZED (

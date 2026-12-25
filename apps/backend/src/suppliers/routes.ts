@@ -2,7 +2,7 @@ import type {Request,Response} from 'express';
 import type pg from 'pg';
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
-import {rowFilterSchema,rowConditions} from './row-filters.js';
+import {rowFilterSchema,rowConditions,importChanges,presentChanges} from './row-filters.js';
 import {parseFile,prepareRows,profileSchema,normalize,decimal,currencies,requiredPriceFields} from './parser.js';
 type Actor={id:string;sessionId:string;permissions:string[];login:string;display_name:string;superAdmin:boolean};
 type Action=(c:pg.PoolClient,req:Request,res:Response,a:Actor)=>Promise<unknown>;
@@ -260,9 +260,19 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    JOIN supply.files current_file ON current_file.id=$2 WHERE previous.id=$1 AND current_file.created_at<last_file.created_at`,
    [s.last_import_id,r.file_id]);
   if (olderFile.rowCount) fail(409,'Этот файл старше последнего сохранённого файла. Загрузите актуальный прайс.');
-  await c.query(`INSERT INTO supply.draft_rows(source_id,identity,raw_fields,data,brand,category,article_search,purchase_price,rrp,stock,currency,last_import_id)
-   SELECT $2,identity,raw_fields,data,NULLIF(data->>'brand',''),NULLIF(data->>'category',''),article_search,(data->>'purchase_price')::numeric,(data->>'rrp')::numeric,(data->>'stock')::numeric,data->>'currency',$1 FROM supply.import_rows WHERE run_id=$1 AND error IS NULL
-   ON CONFLICT(source_id,identity) DO UPDATE SET raw_fields=EXCLUDED.raw_fields,data=EXCLUDED.data,brand=EXCLUDED.brand,category=EXCLUDED.category,article_search=EXCLUDED.article_search,purchase_price=EXCLUDED.purchase_price,rrp=EXCLUDED.rrp,stock=EXCLUDED.stock,currency=EXCLUDED.currency,active=true,last_seen_at=clock_timestamp(),last_import_id=EXCLUDED.last_import_id`,[r.id,s.id]);
+  // Snapshot only nonaccepted rows; accepted rows capture their previous quantity in ON CONFLICT.
+  // The source lock and enclosing transaction keep comparison, values and reset policy consistent.
+  await c.query(`UPDATE supply.draft_rows draft SET previous_stock=draft.stock,
+   import_change=CASE WHEN EXISTS (SELECT 1 FROM supply.import_rows incoming
+    WHERE incoming.run_id=$2 AND incoming.identity=draft.identity) THEN 'rejected' ELSE 'missing' END
+   WHERE draft.source_id=$1 AND NOT EXISTS (SELECT 1 FROM supply.import_rows incoming
+    WHERE incoming.run_id=$2 AND incoming.identity=draft.identity AND incoming.error IS NULL)`,[s.id,r.id]);
+  await c.query(`INSERT INTO supply.draft_rows AS draft(source_id,identity,raw_fields,data,brand,category,article_search,purchase_price,rrp,stock,currency,last_import_id,import_change)
+   SELECT $2,identity,raw_fields,data,NULLIF(data->>'brand',''),NULLIF(data->>'category',''),article_search,(data->>'purchase_price')::numeric,(data->>'rrp')::numeric,(data->>'stock')::numeric,data->>'currency',$1,'new' FROM supply.import_rows WHERE run_id=$1 AND error IS NULL
+   ON CONFLICT(source_id,identity) DO UPDATE SET previous_stock=draft.stock,
+    import_change=CASE WHEN draft.stock IS NULL OR EXCLUDED.stock IS NULL THEN 'unknown'
+     WHEN EXCLUDED.stock>draft.stock THEN 'increased' WHEN EXCLUDED.stock<draft.stock THEN 'decreased' ELSE 'unchanged' END,
+    raw_fields=EXCLUDED.raw_fields,data=EXCLUDED.data,brand=EXCLUDED.brand,category=EXCLUDED.category,article_search=EXCLUDED.article_search,purchase_price=EXCLUDED.purchase_price,rrp=EXCLUDED.rrp,stock=EXCLUDED.stock,currency=EXCLUDED.currency,active=true,last_seen_at=clock_timestamp(),last_import_id=EXCLUDED.last_import_id`,[r.id,s.id]);
   const resetMissingStock = Boolean(s.last_import_id && d.reset_missing_stock);
   let zeroedStockRows = 0;
   if (resetMissingStock) {
@@ -280,8 +290,10 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   await audit(c,a,'supply.import.published','import',r.id);return result(c,r.id);
  });
  route('get','/api/supplier-sources/:id/rows','suppliers.read',async(c,req,_res,actor)=>{
-  const s = await source(c, uuid.parse(req.params.id));
-  const q = rowFilterSchema.extend({page:z.string().optional()}).parse(req.query);
+  // Keep the rows, their comparison summary and last-import metadata from the same applied file.
+  const s = (await c.query('SELECT * FROM supply.sources WHERE id=$1 FOR SHARE',[uuid.parse(req.params.id)])).rows[0];
+  if (!s) fail(404);
+  const q = rowFilterSchema.safeExtend({page:z.string().optional()}).parse(req.query);
   const canReadCatalog=actor.permissions.includes('catalog.read');
   if(q.link_state!=='all'&&!canReadCatalog)fail(403);
   const page=pageNumber(q.page), {values:params,where}=rowConditions(s.id,q);
@@ -302,6 +314,17 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    const byId=new Map(links.map(link=>[link.draft_row_id,link]));
    for(const row of rows)Object.assign(row,byId.get(row.id)??{part_id:null,other_sources_count:0});
   }
-  return {rows,total,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,brands:(await c.query('SELECT DISTINCT brand FROM supply.draft_rows WHERE source_id=$1 AND brand IS NOT NULL ORDER BY brand LIMIT 1000',[s.id])).rows.map(r=>r.brand),categories:(await c.query('SELECT DISTINCT category FROM supply.draft_rows WHERE source_id=$1 AND category IS NOT NULL ORDER BY category LIMIT 1000',[s.id])).rows.map(r=>r.category)};
+  const grouped = (await c.query(`SELECT import_change,count(*)::int AS count,
+    count(*) FILTER(WHERE stock=0 AND import_change=ANY($2::text[]))::int AS zero
+    FROM supply.draft_rows WHERE source_id=$1 GROUP BY import_change`,[s.id,presentChanges])).rows;
+  const changeSummary = Object.fromEntries(importChanges.map(change=>[change,0])) as Record<string,number>;
+  changeSummary.zero = 0;
+  for (const group of grouped) {
+   changeSummary[group.import_change] = group.count;
+   changeSummary.zero += group.zero;
+  }
+  return {rows,total,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,
+   last_import_id:s.last_import_id,last_success_at:s.last_success_at,change_summary:changeSummary,
+   brands:(await c.query('SELECT DISTINCT brand FROM supply.draft_rows WHERE source_id=$1 AND brand IS NOT NULL ORDER BY brand LIMIT 1000',[s.id])).rows.map(r=>r.brand),categories:(await c.query('SELECT DISTINCT category FROM supply.draft_rows WHERE source_id=$1 AND category IS NOT NULL ORDER BY category LIMIT 1000',[s.id])).rows.map(r=>r.category)};
  });
 }

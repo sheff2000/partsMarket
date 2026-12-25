@@ -358,6 +358,48 @@ describe('persistent supplier/catalog links and filtered background jobs', { con
     assert.equal((await db.query('SELECT id FROM catalog.parts WHERE brand_id=$1', [b.id])).rowCount, 1);
   });
 
+  it('combines integer price, strict stock and change filters and queues exactly selected rows', async () => {
+    const b = await brand(), s = await source(), outside = await source();
+    const [a, other, border, high, missing, zero] = await Promise.all([
+      row(s,b,'SEL-A'), row(s,b,'SEL-B'), row(s,b,'SEL-C'), row(s,b,'SEL-D'), row(s,b,'SEL-E'), row(s,b,'SEL-F'),
+    ]);
+    const foreign = await row(outside,b,'FOREIGN');
+    const values = [[a.id,'10','3','increased'],[other.id,'20','5','new'],[border.id,'15','2','decreased'],
+      [high.id,'20.01','8','increased'],[missing.id,'17','0','missing'],[zero.id,'15','0','decreased']];
+    for (const [id,price,stock,change] of values) {
+      await db.query('UPDATE supply.draft_rows SET purchase_price=$2,stock=$3,import_change=$4 WHERE id=$1',[id,price,stock,change]);
+    }
+    const query = (filters: Json) => `/api/supplier-sources/${s.id}/rows?${new URLSearchParams(filters)}`;
+    const filters = {price_min:'10',price_max:'20',stock_gt:'2'};
+    const filtered = ok(await owner.request(query(filters)));
+    assert.deepEqual(new Set(filtered.rows.map((r: Json)=>r.id)),new Set([a.id,other.id]));
+    assert.equal(filtered.change_summary.missing,1);
+    assert.equal(filtered.change_summary.zero,1);
+    assert.equal(ok(await owner.request(query({ ...filters,change:'increased' }))).total,1);
+    assert.equal(ok(await owner.request(query({change:'zero'}))).rows[0].id,zero.id);
+    status(await owner.request(query({price_min:'20',price_max:'10'})),400);
+    status(await owner.request(query({price_min:'10.5'})),400);
+    status(await owner.request(query({stock_gt:'-1'})),400);
+
+    const endpoint = `/api/supplier-sources/${s.id}/catalog-jobs`;
+    status(await owner.request(endpoint,'POST',{mode:'create',filters,row_ids:[]}),400);
+    status(await owner.request(endpoint,'POST',{mode:'create',filters,row_ids:[a.id,foreign.id]}),409);
+    status(await owner.request(endpoint,'POST',{mode:'create',filters,row_ids:[border.id]}),409);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM supply.catalog_jobs WHERE source_id=$1',[s.id])).rows[0].n,0);
+    const selected = ok(await owner.request(endpoint,'POST',{mode:'create',filters,row_ids:[other.id,other.id]}));
+    assert.equal(selected.total,1);
+    assert.equal(selected.job.filters.selected_count,1);
+    await drain();
+    const outcome = await report(selected.job.id);
+    assert.equal(outcome.items[0].draft_row_id,other.id);
+    assert.equal(outcome.counts.created,1);
+    assert.equal((await inspect(a.id)).link,null);
+    const all = await job(s,'create',filters);
+    assert.equal(all.total,2);
+    await drain();
+    assert.equal(await linkedCount(s.id),2);
+  });
+
   it('supports link-only jobs and records skipped reasons with unchanged source/catalog data', async () => {
     const b = await brand(), p = await part(b, 'EXISTS'), s = await source();
     const exact = await row(s, b, 'EXISTS'); await row(s, b, 'ABSENT'); await row(s, `Missing ${randomUUID()}`, 'UNKNOWN');

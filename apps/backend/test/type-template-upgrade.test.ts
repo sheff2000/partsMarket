@@ -61,7 +61,7 @@ it('migrates previously published descriptions to the accepted template dictiona
     const published=async()=> (await db.query('SELECT * FROM content.published_copies WHERE part_id=$1 ORDER BY language',[part])).rows;
     const before=await published();
     assert.equal(before.length,2);
-    assert.deepEqual(await applyMigrations(db),['0049_type_templates.sql']);
+    assert.deepEqual(await applyMigrations(db),['0049_type_templates.sql','0050_supplier_import_changes.sql']);
     assert.deepEqual(await published(),before);
     assert.deepEqual(await applyMigrations(db),[]);
     const seeded=(await db.query('SELECT revision,approved_revision,approved FROM content.type_templates WHERE type_id=$1',[type])).rows[0];

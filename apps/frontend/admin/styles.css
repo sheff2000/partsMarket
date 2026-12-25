@@ -1029,3 +1029,19 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .type-template-scope dd{font-size:18px}
   .type-template-decision .actions button{min-height:44px}
 }
+
+/* Фильтры, изменения импорта и отметки строк прайса */
+.supplier-row-filters{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin-bottom:12px}
+.supplier-change-summary{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-variant-numeric:tabular-nums}
+.supplier-change-summary button{font-size:13px;padding:6px 9px}
+.supplier-change-summary button[aria-pressed=true]{border-color:#14644b;font-weight:650;box-shadow:inset 0 -2px #14644b}
+.supplier-selection-scope .toolbar{margin-bottom:8px}.supplier-selection-scope .actions{margin-top:12px}
+.supplier-all-scope{margin:16px 0 10px;padding-top:12px;border-top:1px solid #dce2e7}.supplier-all-scope summary{font-weight:600}.supplier-all-scope[open] summary{margin-bottom:10px}
+.supplier-row-check{display:inline-flex;align-items:center;justify-content:center;min-width:28px;min-height:28px;cursor:pointer}
+.supplier-row-check input{width:18px;height:18px;margin:0;accent-color:#14644b}
+.supplier-rows-selectable tr:is(.supplier-row-linked,.supplier-row-unlinked)>td:first-child{min-width:44px;max-width:44px;padding-right:6px}
+.supplier-rows-selectable tr:is(.supplier-row-linked,.supplier-row-unlinked)>td:nth-child(2){min-width:220px;max-width:320px}
+.supplier-import-change{min-width:135px;font-size:13px;font-variant-numeric:tabular-nums}.supplier-import-change strong{font-weight:600}
+.supplier-rows-workspace :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+@media(max-width:700px){.supplier-row-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.supplier-change-summary button{min-height:36px;white-space:normal}.supplier-row-check{min-width:36px;min-height:36px}.supplier-selection-scope .actions>button,.supplier-all-scope .actions>button{min-height:44px;flex:1 1 auto}.supplier-import-change{min-width:120px}}
+@media(max-width:420px){.supplier-row-filters{grid-template-columns:minmax(0,1fr)}}

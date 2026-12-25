@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Server } from 'node:http';
 import { after, before, describe, it } from 'node:test';
@@ -536,6 +537,79 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.equal(restored.id, before.id);
     assert.equal(restored.part_id, part.id);
     assert.equal(restored.data.stock, '5');
+  });
+
+  it('records exact stock comparison only when apply succeeds, independently of missing-stock reset', async () => {
+    const sourceId = await source(await supplier());
+    const initial = [line('INC','1','0'),line('DEC','1','5'),line('SAME','1','2'),line('ZERO','1','0'),
+      line('KNOWN','1',''),line('LOST','1','4'),line('UNKNOWN','1',''),line('MISSING','1','9'),line('REJECTED','1','6')];
+    await imported(sourceId, initial);
+    const before = (await rows(sourceId)).rows;
+    assert.ok(before.every((row: Json) => row.import_change === 'new' && row.previous_stock === null));
+    const rejected = line('REJECTED','1','99'); rejected[2] = '';
+    const candidate = await upload(sourceId, [line('INC','1','1'),line('DEC','1','3'),line('SAME','1','2'),line('ZERO','1','0'),
+      line('KNOWN','1','4'),line('LOST','1',''),line('UNKNOWN','1',''),rejected,line('NEW','1','0')]);
+    assert.equal((await validate(candidate.id)).status, 'ready');
+    denied(await apply(candidate.id, 99));
+    assert.deepEqual((await rows(sourceId)).rows, before);
+    ok(await apply(candidate.id, 9, false));
+    const compared = Object.fromEntries((await rows(sourceId)).rows.map((row: Json) => [row.data.article,row]));
+    const expected: Record<string,[string,number|null,number|null]> = {
+      INC:['increased',0,1], DEC:['decreased',5,3], SAME:['unchanged',2,2], ZERO:['unchanged',0,0],
+      KNOWN:['unknown',null,4], LOST:['unknown',4,null], UNKNOWN:['unknown',null,null],
+      MISSING:['missing',9,9], REJECTED:['rejected',6,6], NEW:['new',null,0],
+    };
+    for (const [article,[change,previous,stock]] of Object.entries(expected)) {
+      const row = compared[article];
+      assert.equal(row.import_change,change,article);
+      assert.equal(row.previous_stock === null ? null : Number(row.previous_stock),previous,article);
+      assert.equal(row.stock === null ? null : Number(row.stock),stock,article);
+    }
+    const next = await upload(sourceId,[line('INC','1','0')]); await validate(next.id); ok(await apply(next.id,1));
+    let current = Object.fromEntries((await rows(sourceId)).rows.map((row: Json) => [row.data.article,row]));
+    assert.equal(current.INC.import_change,'decreased');
+    assert.equal(Number(current.INC.previous_stock),1);
+    assert.equal(current.MISSING.import_change,'missing');
+    assert.equal(Number(current.MISSING.previous_stock),9);
+    assert.equal(Number(current.MISSING.stock),0);
+    const again = await upload(sourceId,[line('INC','1','0')]); await validate(again.id); ok(await apply(again.id,1));
+    current = Object.fromEntries((await rows(sourceId)).rows.map((row: Json) => [row.data.article,row]));
+    assert.equal(current.INC.import_change,'unchanged');
+    assert.equal(Number(current.INC.previous_stock),0);
+    assert.equal(current.MISSING.import_change,'missing');
+    assert.equal(Number(current.MISSING.previous_stock),0);
+    const broken = await upload(sourceId,[line('INC','-1','9')]); assert.equal((await validate(broken.id)).status,'invalid');
+    denied(await apply(broken.id,1));
+    assert.deepEqual((await rows(sourceId)).rows,Object.values(current).sort((a: any,b: any)=>a.id.localeCompare(b.id)));
+  });
+
+  it('backfills stock comparison from complete import history and leaves incomplete history untracked', async () => {
+    const supplierId = await supplier();
+    const tracked = await source(supplierId), single = await source(supplierId), incomplete = await source(supplierId);
+    const legacyRun = await imported(tracked,[line('A','1','7'),line('B','1','8'),line('C','1','9'),line('D','1','')]);
+    await db.query('UPDATE supply.imports SET reset_missing_stock=NULL WHERE id=$1',[legacyRun]);
+    await imported(tracked,[line('A','1','5')]); // B,C,D reset to zero after their last observation.
+    const bad = line('C','1','99'); bad[2]='';
+    const candidate = await upload(tracked,[line('A','1','6'),line('B','1','3'),bad,line('D','1',''),line('NEW','1','0')]);
+    await validate(candidate.id); ok(await apply(candidate.id,5,false));
+    await imported(single,[line('ONLY','1','0')]);
+    const incompleteRun = await imported(incomplete,[line('UNCERTAIN','1','2')]);
+    await db.query('UPDATE supply.imports SET total_rows=total_rows+1 WHERE id=$1',[incompleteRun]);
+    // Re-run only this new migration in a rolled-back isolated database transaction.
+    await db.query('BEGIN');
+    try {
+      await db.query('ALTER TABLE supply.draft_rows DROP COLUMN import_change, DROP COLUMN previous_stock');
+      await db.query('DROP INDEX supply.import_rows_comparison, supply.draft_purchase_price, supply.draft_stock');
+      await db.query(await readFile(new URL('../migrations/0050_supplier_import_changes.sql',import.meta.url),'utf8'));
+      const recovered = Object.fromEntries((await db.query('SELECT data,import_change,previous_stock FROM supply.draft_rows WHERE source_id=$1',[tracked])).rows.map(row=>[row.data.article,row]));
+      for(const [article,change,stock] of [['A','increased',5],['B','increased',0],['C','rejected',0],['D','unknown',0],['NEW','new',null]] as const) {
+        assert.equal(recovered[article].import_change,change,article);
+        assert.equal(recovered[article].previous_stock===null?null:Number(recovered[article].previous_stock),stock,article);
+      }
+      assert.equal((await db.query('SELECT import_change FROM supply.draft_rows WHERE source_id=$1',[single])).rows[0].import_change,'new');
+      const uncertain = (await db.query('SELECT import_change,previous_stock FROM supply.draft_rows WHERE source_id=$1',[incomplete])).rows[0];
+      assert.deepEqual(uncertain,{import_change:'untracked',previous_stock:null});
+    } finally { await db.query('ROLLBACK'); }
   });
 
   it('does not mix competing publications or allow publishing an outdated validation', async () => {

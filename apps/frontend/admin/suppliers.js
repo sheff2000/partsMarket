@@ -491,13 +491,13 @@ async function supplierCatalogJobsPanel(source, refreshRows, stateChanged) {
       : job.status === 'running' ? 'Обработка выполняется'
       : job.status === 'completed' ? (failed ? 'Обработка завершена с ошибками' : 'Обработка завершена')
       : job.status === 'cancelled' ? 'Обработка остановлена' : 'Обработка прервана из-за ошибки';
-    const scope = Object.entries(job.filters || {}).filter(([key, value]) => value && !['all', 'false'].includes(value));
-    const labels = { brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь', active: 'активность', eligible: 'доступность' };
+    const scope = Object.entries(job.filters || {}).filter(([key, value]) => value && !['all', 'false'].includes(value) && key !== 'selected_count');
+    const labels = { ...supplierFilterLabels, active: 'активность', eligible: 'доступность' };
     function counter(label, value) { return el('div', { class: 'supplier-job-counter' }, el('strong', {}, String(value)), el('span', {}, label)); }
     const card = el('div', { class: `supplier-job-status ${active ? 'is-active' : job.status === 'completed' && !failed ? 'is-complete' : 'is-stopped'}`, 'data-status': job.status },
       el('h3', { role: 'status', 'aria-live': 'polite' }, active ? el('span', { class: 'supplier-job-spinner', 'aria-hidden': 'true' }) : null, title),
       el('p', {}, `${job.mode === 'create' ? 'Связать или создать' : 'Связать найденные'} · Запуск: ${date(job.created_at)}`),
-      el('p', { class: 'help' }, scope.length ? `Фильтры запуска: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : 'Область запуска: весь прайс.'),
+      el('p', { class: 'help' }, job.filters?.selected_count != null ? `Область запуска: отмеченные строки (${job.filters.selected_count}). ` + (scope.length ? `Фильтры: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : '') : scope.length ? `Фильтры запуска: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : 'Область запуска: весь прайс.'),
       el('p', { class: 'supplier-job-progress', role: 'status', 'aria-live': 'polite' }, `Обработано ${processed} из ${total} строк (${total ? Math.floor(processed * 100 / total) : active ? 0 : 100}%). ${active ? `Осталось: ${pending}.` : `Не обработано: ${pending}.`}`),
       el('progress', { value: processed, max: total || 1, 'aria-label': 'Прогресс обработки' }),
       el('div', { class: 'supplier-job-counters' }, counter('Создано деталей', counts.created || 0),
@@ -580,38 +580,115 @@ async function supplierCatalogJobsPanel(source, refreshRows, stateChanged) {
   host.checkLatest = () => load(true);
   await load(true); return host;
 }
+const supplierImportChanges = [
+  ['all', 'Все изменения'], ['new', 'Новые позиции'], ['missing', 'Нет в последнем файле'], ['rejected', 'Отклонены при импорте'],
+  ['increased', 'Остаток вырос'], ['decreased', 'Остаток уменьшился'], ['unchanged', 'Остаток без изменений'],
+  ['unknown', 'Нет сравнимых остатков'], ['untracked', 'Нет истории сравнения'], ['zero', 'Нулевой остаток в файле'],
+];
+const supplierFilterLabels = { brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь', price_min: 'цена от', price_max: 'цена до', stock_gt: 'остаток больше', change: 'изменение' };
 async function supplierRowsPanel(source) {
   const canRead = has('catalog.read'), canWrite = supplierCanLink(), params = supplierLocation().params;
-  const host = el('div'), results = el('div'), controls = el('div'), editor = el('div'), bulk = el('div');
-  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, loading = false, jobActive = false;
-  function syncBulkButtons() { bulk.querySelectorAll('button').forEach(button => { button.disabled = loading || jobActive || !total; }); }
-  let filters = { brand: params.get('brand') || '', category: params.get('category') || '', article: params.get('article') || '', name: params.get('name') || '', ...(canRead ? { link_state: params.get('link_state') || 'all' } : {}) };
-  const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => { filters = formValues(form); await load(1, true); }); } }, controls, el('button', { type: 'submit' }, 'Применить фильтры'));
+  const host = el('div', { class: 'supplier-rows-workspace' }), results = el('div'), controls = el('div'), editor = el('div'), bulk = el('div'), summary = el('div');
+  const selectedIds = new Set(), selectionLimit = 500, sourceBlocked = source.effective_status === 'disabled' || source.status === 'disabled';
+  const filterError = el('div', { id: 'supplier-row-filter-error', class: 'notice error', role: 'alert', tabIndex: -1 });
+  const selectionStatus = el('span', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }), selectionError = el('p', { class: 'help', role: 'status' });
+  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, loading = false, rowsLoading = false, rowsFailed = false, jobActive = false;
+  let pageChecks = [], pageCheck = null;
+  function defaults() { return { brand: '', category: '', article: '', name: '', price_min: '', price_max: '', stock_gt: '', change: 'all', ...(canRead ? { link_state: 'all' } : {}) }; }
+  let filters = Object.fromEntries(Object.entries(defaults()).map(([key, fallback]) => [key, params.get(key) || fallback]));
+  function syncBulkButtons() {
+    bulk.querySelectorAll('button[data-scope]').forEach(button => {
+      button.disabled = sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || (button.dataset.scope === 'selected' || button.dataset.scope === 'clear' ? !selectedIds.size : !total);
+    });
+    selectionStatus.textContent = `Отмечено: ${selectedIds.size} из ${selectionLimit} допустимых за один запуск.`;
+    for (const check of pageChecks) { check.checked = selectedIds.has(check.value); check.disabled = sourceBlocked || loading || rowsLoading || rowsFailed || jobActive; }
+    if (pageCheck) {
+      const count = pageChecks.filter(check => selectedIds.has(check.value)).length;
+      pageCheck.checked = pageChecks.length > 0 && count === pageChecks.length;
+      pageCheck.indeterminate = count > 0 && count < pageChecks.length;
+      pageCheck.disabled = sourceBlocked || !pageChecks.length || loading || rowsLoading || rowsFailed || jobActive;
+    }
+  }
+  function validateFilters(next) {
+    const errors = [];
+    for (const key of ['price_min', 'price_max', 'stock_gt']) {
+      const value = next[key] || '', input = controls.querySelector(`[name="${key}"]`);
+      const valid = !input?.validity?.badInput && (value === '' || (key === 'stock_gt' ? /^\d{1,14}(?:\.\d{1,6})?$/.test(value) : /^\d{1,14}$/.test(value)));
+      input?.setAttribute('aria-invalid', valid ? 'false' : 'true');
+      input?.setAttribute('aria-describedby', filterError.id);
+      if (!valid) errors.push([key, `${supplierFilterLabels[key]}: введите неотрицательное ${key === 'stock_gt' ? 'число, до 14 цифр и 6 знаков после точки' : 'целое число, до 14 цифр'}.`]);
+    }
+    if (!errors.length && next.price_min !== '' && next.price_max !== '' && Number(next.price_min) > Number(next.price_max)) {
+      controls.querySelector('[name="price_max"]')?.setAttribute('aria-invalid', 'true');
+      errors.push(['price_max', 'Цена «от» не должна превышать цену «до».']);
+    }
+    filterError.textContent = errors.map(([, message]) => message).join(' ');
+    if (errors.length) { controls.querySelector(`[name="${errors[0][0]}"]`)?.focus(); return false; }
+    return true;
+  }
+  async function applyFilters(next) {
+    if (!validateFilters(next)) return;
+    if (JSON.stringify(next) !== JSON.stringify(filters)) { selectedIds.clear(); selectionError.textContent = ''; }
+    filters = next; await load(1, true);
+  }
+  const form = el('form', { noValidate: true, onSubmit: event => { event.preventDefault(); submit(form, async () => applyFilters(formValues(form))); } }, controls, filterError,
+    el('div', { class: 'actions' }, el('button', { type: 'submit' }, 'Применить фильтры'), supplierButton('Сбросить фильтры', () => applyFilters(defaults()))));
   const jobArea = canRead ? await supplierCatalogJobsPanel(source, () => load(pageNumber), active => { jobActive = active; syncBulkButtons(); }) : null;
+  async function startJob(mode, selectedOnly) {
+    if (sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || (selectedOnly ? !selectedIds.size : !total)) return;
+    const ids = [...selectedIds], scope = { ...filters };
+    loading = true; syncBulkButtons(); jobArea.starting();
+    try {
+      const result = await api(`/api/supplier-sources/${source.id}/catalog-jobs`, { method: 'POST', body: { mode, filters: scope, ...(selectedOnly ? { row_ids: ids } : {}) } });
+      if (selectedOnly) { selectedIds.clear(); selectionError.textContent = ''; syncBulkButtons(); }
+      await jobArea.showJob(result.job.id);
+    } catch (error) { await jobArea.checkLatest(); throw error; }
+    finally { loading = false; syncBulkButtons(); }
+  }
+  function drawBulk() {
+    if (!canWrite) return;
+    const scope = Object.entries(filters).filter(([, value]) => value !== '' && value !== 'all');
+    const actions = selectedOnly => el('div', { class: 'actions' }, ...[['link', 'Связать найденные'], ['create', 'Связать или создать']].map(([mode, label]) =>
+      supplierButton(label, () => startJob(mode, selectedOnly), { 'data-scope': selectedOnly ? 'selected' : 'all' })));
+    bulk.replaceChildren(el('div', { class: 'supplier-selection-scope' }, el('div', { class: 'toolbar' }, el('strong', {}, 'Только отмеченные строки'),
+      supplierButton('Снять все отметки', () => { selectedIds.clear(); selectionError.textContent = ''; syncBulkButtons(); }, { 'data-scope': 'clear' })),
+      selectionStatus, el('p', { class: 'help' }, 'Отметки сохраняются между страницами и сбрасываются при изменении применённых фильтров.'), selectionError, actions(true)),
+      el('details', { class: 'supplier-all-scope' }, el('summary', {}, `Все ${total} строк по фильтрам`),
+        el('p', { class: 'help' }, 'Обработка включает строки на других страницах, независимо от отметок.'),
+        el('p', { class: 'help' }, scope.length ? `Применено: ${scope.map(([key, value]) => `${supplierFilterLabels[key] || key}: ${key === 'change' ? supplierImportChanges.find(([id]) => id === value)?.[1] || value : value}`).join(' · ')}` : 'Фильтры не заданы: весь прайс.'), actions(false)),
+      el('p', { class: 'help' }, 'Действующие связи сохраняются. Неизвестные бренды и неоднозначные совпадения попадут в отчёт.'));
+    syncBulkButtons();
+  }
   function drawControls(data) {
-    controls.replaceChildren(el('div', { class: 'fields' }, supplierSelect('Бренд из прайса', 'brand', [['', 'Все бренды'], ...(data.brands || []).map(x => [x, x])], filters.brand),
+    controls.replaceChildren(el('div', { class: 'fields supplier-row-filters' },
+      supplierSelect('Бренд из прайса', 'brand', [['', 'Все бренды'], ...(data.brands || []).map(x => [x, x])], filters.brand),
       supplierSelect('Категория из прайса', 'category', [['', 'Все категории'], ...(data.categories || []).map(x => [x, x])], filters.category),
       inputField('Артикул начинается с', 'article', filters.article, { maxLength: 200 }),
       inputField('Поиск по названию', 'name', filters.name, { type: 'search', placeholder: 'Например, бампе перед', maxLength: 200 }),
-      canRead ? supplierSelect('Связь с каталогом', 'link_state', [['all', 'Все строки'], ['linked', 'Связанные'], ['unlinked', 'Без связи']], filters.link_state) : null));
-    if (canWrite) {
-      const scope = Object.entries(filters).filter(([key, value]) => value && !(key === 'link_state' && value === 'all'));
-      bulk.replaceChildren(el('p', {}, `Будут обработаны все ${total} строк по применённым фильтрам, включая другие страницы.`),
-        el('p', { class: 'help' }, scope.length ? `Применено: ${scope.map(([key, value]) => `${({ brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь' })[key] || key}: ${value}`).join(' · ')}` : 'Фильтры не заданы: выбран весь прайс.'),
-        el('div', { class: 'actions' }, ...[['link', 'Связать найденные'], ['create', 'Связать или создать']].map(([mode, label]) => {
-          const button = supplierButton(label, async () => {
-            if (loading || jobActive) return;
-            loading = true; bulk.querySelectorAll('button').forEach(b => { b.disabled = true; });
-            jobArea.starting();
-            try {
-              const result = await api(`/api/supplier-sources/${source.id}/catalog-jobs`, { method: 'POST', body: { mode, filters: { ...filters } } });
-              await jobArea.showJob(result.job.id);
-            } catch (error) {
-              await jobArea.checkLatest(); throw error;
-            } finally { loading = false; syncBulkButtons(); }
-          }, { disabled: !total || loading || jobActive, class: mode === 'create' ? 'primary' : '' }); return button;
-        })), el('p', { class: 'help' }, 'Уже связанные строки сохраняют связь. Неизвестные бренды и неоднозначные совпадения попадут в отчёт.'));
-    }
+      inputField('Цена от (включительно)', 'price_min', filters.price_min, { type: 'number', min: 0, step: 1, inputMode: 'numeric' }),
+      inputField('Цена до (включительно)', 'price_max', filters.price_max, { type: 'number', min: 0, step: 1, inputMode: 'numeric' }),
+      inputField('Остаток строго больше', 'stock_gt', filters.stock_gt, { type: 'number', min: 0, step: 'any', inputMode: 'decimal' }),
+      supplierSelect('Последний сохранённый импорт', 'change', supplierImportChanges, filters.change),
+      canRead ? supplierSelect('Связь с каталогом', 'link_state', [['all', 'Все строки'], ['linked', 'Связанные'], ['unlinked', 'Без связи']], filters.link_state) : null),
+      el('p', { class: 'help' }, 'Цена — в валюте строки, без пересчёта. Неизвестные цены и остатки не проходят соответствующий числовой фильтр.'));
+    drawBulk();
+    const counts = data.change_summary;
+    summary.replaceChildren(el('div', { class: 'toolbar' }, el('strong', {}, 'Последний сохранённый импорт'), el('span', { class: 'muted' }, date(data.last_success_at))),
+      counts ? el('div', { class: 'supplier-change-summary' }, ...supplierImportChanges.filter(([key]) => key !== 'all').map(([key, label]) =>
+        supplierButton(`${label}: ${Number(counts[key] || 0)}`, () => applyFilters({ ...filters, change: key }), { 'aria-pressed': filters.change === key ? 'true' : 'false' })))
+        : el('p', { class: 'muted' }, 'Сравнение с предыдущим импортом пока недоступно.'),
+      counts ? el('p', { class: 'help' }, 'Счётчики — по всему прайсу. «Нулевой остаток» — явный 0 в последнем файле; эта группа может пересекаться с другими изменениями. Если включено обнуление, отсутствующие и отклонённые позиции получают 0; иначе сохраняют прежний остаток.') : null);
+  }
+  function rowCheckbox(row) {
+    const d = row.data || row;
+    const check = el('input', { type: 'checkbox', value: row.id, checked: selectedIds.has(row.id), 'aria-label': `Отметить строку ${d.brand || ''} ${d.article || ''} (${shortId(row.id)})`,
+      onChange: event => {
+        selectionError.textContent = '';
+        if (event.target.checked && !selectedIds.has(row.id) && selectedIds.size >= selectionLimit) selectionError.textContent = `Можно отметить не более ${selectionLimit} строк. Снимите часть отметок или запустите обработку всех строк по фильтрам.`;
+        else if (event.target.checked) selectedIds.add(row.id); else selectedIds.delete(row.id);
+        syncBulkButtons();
+      } });
+    pageChecks.push(check); return el('label', { class: 'supplier-row-check' }, check);
   }
   async function open(rowId) { await supplierRowCatalogEditor(editor, rowId, () => load(pageNumber)); }
   async function create(row) {
@@ -621,35 +698,44 @@ async function supplierRowsPanel(source) {
     if (supplierLinkResult(result)) await load(pageNumber); else await open(row.id);
   }
   async function load(page = 1, saveLocation = false) {
-    const request = ++requestNumber, data = await api(`/api/supplier-sources/${source.id}/rows?${new URLSearchParams({ ...filters, page: String(page) })}`);
-    if (request !== requestNumber) return;
-    pageNumber = Number(data.page || page); total = Number(data.total || 0); drawControls(data);
-    if (saveLocation) {
-      const query = new URLSearchParams(filters); query.set('page', String(pageNumber));
-      history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`);
-    }
-    const rows = data.rows || [], grid = table([...(canRead ? ['Каталог'] : []), 'Бренд / артикул', 'Код с разделителями', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Упаковка', 'Добавлена / обновлена', ''], rows.map(row => {
-      const d = row.data || row, link = row.part_id ? el('div', {}, badge('Связана', true), el('div', {}, catalogLink(row.part_name || 'Открыть деталь', catalogPath('parts', row.part_id))),
-        el('div', { class: 'muted' }, `${row.part_brand_name || ''} · ${row.part_number || ''}`), el('div', { class: 'help' }, `Других прайсов: ${row.other_sources_count || 0}`)) : el('div', {}, badge('Без связи'));
-      if (canWrite) link.append(el('div', { class: 'actions supplier-row-actions' }, supplierButton(row.part_id ? 'Изменить связь' : 'Выбрать деталь', () => open(row.id)),
-        !row.part_id ? supplierButton('Создать и связать', async () => {
-          const buttons = [...grid.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
-          try { await create(row); } finally { buttons.forEach(b => { b.disabled = false; }); }
-        }) : null));
-      return [...(canRead ? [link] : []), el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')),
-        el('span', { class: 'supplier-article' }, d.article_with_separators || '—'), el('div', {}, d.name || '—', el('div', { class: 'muted' }, d.category || 'Категория не передана')),
-        d.purchase_price == null ? '—' : `${d.purchase_price} ${d.currency || ''}`, d.rrp == null ? '—' : `${d.rrp} ${d.currency || ''}`, supplierStock(d.stock, source), d.packaging || '—',
-        el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))), supplierDetails(row.raw_fields)];
-    }));
-    if (canRead) grid.querySelectorAll('tbody > tr').forEach((tr, index) => {
-      tr.classList.add(rows[index].part_id ? 'supplier-row-linked' : 'supplier-row-unlinked'); tr.id = `supplier-row-${rows[index].id}`;
-    });
-    results.replaceChildren(grid, supplierPager(data, next => load(next, true)));
+    const request = ++requestNumber; rowsLoading = true; rowsFailed = false; syncBulkButtons();
+    try {
+      const data = await api(`/api/supplier-sources/${source.id}/rows?${new URLSearchParams({ ...filters, page: String(page) })}`);
+      if (request !== requestNumber) return;
+      pageNumber = Number(data.page || page); total = Number(data.total || 0); drawControls(data);
+      if (saveLocation) { const query = new URLSearchParams(filters); query.set('page', String(pageNumber)); history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`); }
+      pageChecks = []; pageCheck = canWrite ? el('input', { type: 'checkbox', 'aria-label': 'Отметить или снять все строки этой страницы', onChange: event => {
+        selectionError.textContent = '';
+        const additions = pageChecks.filter(check => !selectedIds.has(check.value));
+        if (event.target.checked && selectedIds.size + additions.length > selectionLimit) selectionError.textContent = `Отметки не изменены: за один запуск можно выбрать до ${selectionLimit} строк.`;
+        else for (const check of pageChecks) { if (event.target.checked) selectedIds.add(check.value); else selectedIds.delete(check.value); }
+        syncBulkButtons();
+      } }) : null;
+      const rows = data.rows || [], grid = table([...(canWrite ? [el('label', { class: 'supplier-row-check' }, pageCheck)] : []), ...(canRead ? ['Каталог'] : []),
+        'Бренд / артикул', 'Код с разделителями', 'Название / категория', 'Цена поставщика до скидок и доставки', 'РРЦ', 'Остаток', 'Последний импорт', 'Упаковка', 'Добавлена / обновлена', ''], rows.map(row => {
+        const d = row.data || row, link = row.part_id ? el('div', {}, badge('Связана', true), el('div', {}, catalogLink(row.part_name || 'Открыть деталь', catalogPath('parts', row.part_id))),
+          el('div', { class: 'muted' }, `${row.part_brand_name || ''} · ${row.part_number || ''}`), el('div', { class: 'help' }, `Других прайсов: ${row.other_sources_count || 0}`)) : el('div', {}, badge('Без связи'));
+        if (canWrite) link.append(el('div', { class: 'actions supplier-row-actions' }, supplierButton(row.part_id ? 'Изменить связь' : 'Выбрать деталь', () => open(row.id)),
+          !row.part_id ? supplierButton('Создать и связать', async () => {
+            const buttons = [...grid.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
+            try { await create(row); } finally { buttons.forEach(b => { b.disabled = false; }); }
+          }) : null));
+        const change = row.import_change || 'untracked', changeLabel = supplierImportChanges.find(([key]) => key === change)?.[1] || change;
+        const changeCell = el('div', { class: 'supplier-import-change' }, el('strong', {}, changeLabel),
+          ['increased', 'decreased', 'unchanged', 'missing', 'rejected', 'unknown'].includes(change) ? el('div', {}, `${row.previous_stock ?? 'Неизвестен'} → ${d.stock ?? 'Неизвестен'}`) : null);
+        return [...(canWrite ? [rowCheckbox(row)] : []), ...(canRead ? [link] : []), el('div', {}, d.brand || '—', el('div', { class: 'supplier-article' }, d.article || '—')),
+          el('span', { class: 'supplier-article' }, d.article_with_separators || '—'), el('div', {}, d.name || '—', el('div', { class: 'muted' }, d.category || 'Категория не передана')),
+          d.purchase_price == null ? '—' : `${d.purchase_price} ${d.currency || ''}`, d.rrp == null ? '—' : `${d.rrp} ${d.currency || ''}`, supplierStock(d.stock, source), changeCell, d.packaging || '—',
+          el('div', {}, date(row.first_seen_at), el('div', { class: 'muted' }, date(row.last_seen_at))), supplierDetails(row.raw_fields)];
+      }));
+      if (canWrite) grid.classList.add('supplier-rows-selectable');
+      if (canRead) grid.querySelectorAll('tbody > tr').forEach((tr, index) => { tr.classList.add(rows[index].part_id ? 'supplier-row-linked' : 'supplier-row-unlinked'); tr.id = `supplier-row-${rows[index].id}`; });
+      results.replaceChildren(grid, supplierPager(data, next => load(next, true)));
+    } catch (error) { if (request === requestNumber) rowsFailed = true; throw error; }
+    finally { if (request === requestNumber) { rowsLoading = false; syncBulkButtons(); } }
   }
-  host.append(section('Фильтры позиций прайса', form), canWrite ? section('Обработка выбранного набора', bulk) : null, jobArea,
-    section('Позиции прайса', el('div', {},
-    canRead ? el('p', { class: 'help supplier-link-legend' }, 'Зелёные строки — связаны с каталогом. Светлые строки «Без связи» — ещё не связаны.') : null,
-    results)), editor);
+  host.append(section('Изменения последнего импорта', summary), section('Фильтры позиций прайса', form), canWrite ? section('Массовая обработка', bulk) : null, jobArea,
+    section('Позиции прайса', el('div', {}, canRead ? el('p', { class: 'help supplier-link-legend' }, 'Зелёные строки — связаны с каталогом. Светлые строки «Без связи» — ещё не связаны.') : null, results)), editor);
   await load(pageNumber);
   if (canRead && supplierLocation().rowId) await open(supplierLocation().rowId);
   return host;
