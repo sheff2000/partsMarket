@@ -133,7 +133,7 @@ async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
   if (route.kind === 'approvals') area.append(await specificationStages(route.params));
   else if (route.kind === 'rework') area.append(await specificationReworkPage(route.params));
-  else if (route.kind === 'research') area.append(await researchSettings());
+  else if (route.kind === 'research') area.append(route.id==='snapshots'?await taxonomySnapshotsPage(route.params):await researchSettings());
   else if (route.kind==='vehicles') area.append(await vehicleDirectory());
   else if (['types', 'categories'].includes(route.kind)) area.append(await taxonomyDirectory(route));
   else if (route.kind === 'brands') area.append(route.id ? await catalogBrandPage(route.id) : await catalogBrandsPage(route.params));

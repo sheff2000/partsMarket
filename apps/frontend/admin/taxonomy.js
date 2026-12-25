@@ -191,7 +191,8 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
       const values = formValues(form);
       const body = { name: values.name, description: values.description,
         ...(categories ? { parent_id: values.parent_id || null, sort_order: Number(values.sort_order) }
-          : { category_ids: new FormData(form).getAll('recommended'), parameter_ids:new FormData(form).getAll('parameter_ids') }),
+          : { category_ids: new FormData(form).getAll('recommended'), parameter_ids:new FormData(form).getAll('parameter_ids'),
+            category_rule_joint:!!values.category_rule_joint }),
         ...(entry ? { revision: entry.revision } : {}) };
       const result = await api('/api/taxonomy/' + kind + (entry ? '/' + entry.id : ''), { method: entry ? 'PUT' : 'POST', body });
       if (location.hash !== hash) return;
@@ -228,6 +229,8 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
         choice.hidden = !taxonomyMatches(choice.textContent, query);
       })) : el('p', { class: 'muted' }, 'Категорий пока нет. Рекомендации можно добавить позже.'),
       el('div', { class: 'checklist' }, choices),
+      el('label',{class:'check'},el('input',{type:'checkbox',name:'category_rule_joint',checked:!!entry?.category_rule_joint}),
+        'Назначать все выбранные категории вместе при подтверждённом типе'),
       el('p', { class: 'help' }, 'Изменения рекомендаций не меняют уже сохранённые карточки.')));
     const parameters = data.parameters.map(p=>el('label',{class:'check'},
       el('input',{type:'checkbox',name:'parameter_ids',value:p.id,checked:entry?.parameter_ids.includes(p.id) || false}),

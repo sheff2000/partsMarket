@@ -20,7 +20,7 @@ const entry = {
 const category = z.strictObject({
   ...entry, parent_id: uuid.nullable(), sort_order: z.int().min(0).max(2147483647).default(0),
 });
-const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional() });
+const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional(),category_rule_joint:z.boolean().optional() });
 const proposedName = entry.name.refine(v=>!v.includes('\0'));
 const token = z.string().regex(/^[a-f0-9]{64}$/);
 const proposal = z.strictObject({
@@ -75,6 +75,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     const types = (await c.query(`SELECT id,name,description,revision,
       ARRAY(SELECT name FROM taxonomy.type_aliases WHERE type_id=t.id ORDER BY name) AS aliases,
       ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS category_ids,
+      EXISTS(SELECT FROM taxonomy.type_category_rules WHERE type_id=t.id) AS category_rule_joint,
       ARRAY(SELECT parameter_id FROM specs.type_parameters WHERE type_id=t.id ORDER BY parameter_id) AS parameter_ids
       FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
     const parameters = (await c.query('SELECT id,name,unit FROM specs.parameters ORDER BY lower(name),id')).rows;
@@ -134,8 +135,16 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
         ? 'UPDATE taxonomy.part_types SET name=$1,description=$2 WHERE id=$3 RETURNING *'
         : 'INSERT INTO taxonomy.part_types(name,description,created_by) VALUES($1,$2,$3) RETURNING *',
         [d.name, d.description, id ?? actor.id])).rows[0];
-      if (id) await c.query('DELETE FROM taxonomy.type_categories WHERE type_id=$1', [id]);
+      if (id) {
+        const changed=JSON.stringify([...before.category_ids].sort())!==JSON.stringify([...d.category_ids].sort());
+        if(d.category_rule_joint===false||changed&&d.category_rule_joint!==true||d.category_ids.length<2)
+          await c.query('DELETE FROM taxonomy.type_category_rules WHERE type_id=$1',[id]);
+        await c.query('DELETE FROM taxonomy.type_categories WHERE type_id=$1', [id]);
+      }
       await c.query('INSERT INTO taxonomy.type_categories(type_id,category_id) SELECT $1,unnest($2::uuid[])', [row.id, d.category_ids]);
+      if(d.category_rule_joint&&d.category_ids.length>1) await c.query(
+        'INSERT INTO taxonomy.type_category_rules(type_id,updated_by) VALUES($1,$2) ON CONFLICT DO NOTHING',[row.id,actor.id]);
+      row.category_rule_joint=Boolean((await c.query('SELECT FROM taxonomy.type_category_rules WHERE type_id=$1',[row.id])).rowCount);
       row.category_ids = d.category_ids;
       if (d.parameter_ids) {
         await c.query('DELETE FROM specs.type_parameters WHERE type_id=$1 AND NOT (parameter_id=ANY($2::uuid[]))',[row.id,d.parameter_ids]);

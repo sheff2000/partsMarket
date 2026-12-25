@@ -1,3 +1,4 @@
+import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { termsForParts } from '../specifications/terms.js';
 import { fitmentPage } from '../fitment/report.js';
 import { classifyNote, fitmentRule, noteKey } from '../fitment/assessment.js';
@@ -99,7 +100,7 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
     await lockEvidence(fail,db,part_id);
     const hint=(await db.query('SELECT name FROM catalog.parts WHERE id=$1',[part_id])).rows[0].name;
     const context=contextFor(dict,hint,await recentVocabulary(db,part_id,dict));
-    draft_vocabulary={types:context.draft_types,paths:context.draft_paths};
+    draft_vocabulary={types:context.draft_types,paths:context.draft_paths,external_references:await referencePaths(db,hint,12)};
   }
   return {...result,items,...(draft_vocabulary&&{draft_vocabulary})};
 }

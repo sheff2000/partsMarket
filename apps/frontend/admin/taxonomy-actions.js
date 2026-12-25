@@ -210,7 +210,7 @@ async function taxonomyGroupsPage(data) {
   const manage=has('catalog.manage');
   const message=el('div',{class:'notice',role:'status',tabIndex:-1});
   const results=el('div',{class:'taxonomy-groups-list'});
-  const search=taxonomySearch('Найти тип или предложенную рубрику',filter);
+  const search=taxonomySearch('Найти тип, рубрику или источник',filter);
   const body=el('div',{class:'taxonomy-groups'},message,search,results);
   const page=section('Группы предложений ИИ',body,catalogLink('← Типы запчастей',catalogPath('types')));
   let editor, opener, busy=false;
@@ -230,6 +230,23 @@ async function taxonomyGroupsPage(data) {
   function pathList(group) {
     return group.proposed_paths.map(path=>path.join(' / '));
   }
+  function referenceList(title, references) {
+    if(!references?.length) return null;
+    return el('details',{class:'taxonomy-proposed-paths'},
+      el('summary',{},title+' · '+references.length),
+      el('ul',{},references.map(reference=>{
+        const original=reference.path.join(' / '), translated=reference.ru_path.join(' / ');
+        const source=[reference.source_name,reference.snapshot_date,reference.complete===false?'Частичный охват':null].filter(Boolean).join(' · ');
+        return el('li',{},el('strong',{},translated),
+          original!==translated?el('div',{},'Оригинал — '+original):null,
+          el('div',{},reference.snapshot_id
+            ?catalogLink(source,snapshotPath(reference.snapshot_id),{target:'_blank',rel:'noopener noreferrer'})
+            :source,
+            /^https?:\/\//i.test(reference.source_url||'')?[
+              ' · ',el('a',{href:reference.source_url,target:'_blank',rel:'noopener noreferrer'},'Страница источника')
+            ]:null));
+      })));
+  }
   function render(resultMessage='') {
     const groups=report.groups;
     const {parts,ready,review,none}=report.summary;
@@ -243,13 +260,16 @@ async function taxonomyGroupsPage(data) {
         (taxonomyDecisionReasons[code]||'Проверить предложение')+' — '+count);
       const typeName=group.proposed_type||'Тип не предложен';
       const row=el('div',{class:'taxonomy-proposal-group'});
-      row.dataset.search=[typeName,...paths].join(' ');
+      row.dataset.search=[typeName,...paths,...[...(group.references||[]),...(group.input_references||[])]
+        .flatMap(reference=>[reference.source_name,...reference.path,...reference.ru_path])].join(' ');
       const title=el('div',{class:'taxonomy-group-heading'},
         el('strong',{},typeName),el('span',{class:'muted'},group.parts.length+' дет. · Готово — '+group.ready));
       const details=el('div',{class:'taxonomy-proposal-summary'},title,
         paths.length ? el('details',{class:'taxonomy-proposed-paths',open:paths.length<=2},
           el('summary',{},'Предложенные пути · '+paths.length),
           el('ul',{},paths.map(path=>el('li',{},path)))):el('p',{class:'help'},'Рубрики пока не предложены.'),
+        referenceList('Совпадающие пути в снимках',group.references),
+        referenceList('Ориентиры, переданные при исследовании',group.input_references),
         reasons.length?el('p',{class:'help'},reasons.join(' · ')):null);
       const actions=el('div',{class:'actions'});
       if (manage&&group.proposed_type) {
@@ -274,7 +294,7 @@ async function taxonomyGroupsPage(data) {
       [data,report]=await Promise.all([api('/api/taxonomy'),api(endpoint+'/groups')]);
       if(page.isConnected) render(resultMessage);
     } catch(error) {
-      status((resultMessage?resultMessage+' ':'')+errorText(error),true);
+      status((resultMessage?resultMessage+' ':'')+errorText(error),'error');
       results.append(el('button',{type:'button',onClick:()=>reload(resultMessage)},'Повторить загрузку'));
     }
   }
@@ -282,85 +302,226 @@ async function taxonomyGroupsPage(data) {
     if(editor?.dataset.dirty&&!confirm('Закрыть форму с несохранёнными изменениями?')) return;
     editor?.remove();
     opener=button;
-    const names=pathList(group);
     const current=taxonomyTypeMatch(data.types,group.proposed_type);
     const typeField=catalogSelect('Тип запчасти','group_type',[['','Выберите тип…'],
       ...data.types.map(type=>[type.id,type.name]),['new','Создать новый тип']],current?.id||'');
     const type=typeField.querySelector('select');
     const newName=inputField('Название нового типа','group_type_name',group.proposed_type,{maxLength:200});
     const name=newName.querySelector('input');
-    const categoryField=catalogSelect('Рубрика','group_category',[['','Выберите рубрику…'],
-      ...data.categories.map(category=>[category.id,category.path]),['new','Создать новый путь']]);
-    const category=categoryField.querySelector('select');
-    const newPath=inputField('Новый путь по уровням, каждый с новой строки','group_category_path',
-      names.length===1?group.proposed_paths[0].join('\n'):'',{tag:'textarea',rows:4,maxLength:2411});
-    const path=newPath.querySelector('textarea');
-    const suggested=catalogSelect('Путь из предложения ИИ','group_path_suggestion',[['','Выберите для заполнения…'],
-      ...names.map((name,index)=>[String(index),name])]);
-    const preset=suggested.querySelector('select');
-    preset.addEventListener('change',()=>{
-      if(preset.value!=='') path.value=group.proposed_paths[Number(preset.value)].join('\n');
-    });
-    const categoryHint=el('div',{class:'help'});
     const typeHint=el('p',{class:'help'});
-    const error=el('div',{class:'notice error',role:'alert',tabIndex:-1});
-    const save=el('button',{type:'submit',class:'primary'},'Утвердить тип и рубрику');
+    const categoryHint=el('div',{class:'help'});
+    const error=el('div',{id:'group-rule-error',class:'notice error',role:'alert',tabIndex:-1});
+    const save=el('button',{type:'submit',class:'primary'},'Утвердить тип и рубрики');
     const close=el('button',{type:'button',onClick:()=>{
       editor.remove();
       editor=null;
       opener?.focus();
     }},'Отмена');
-    function selectCategory() {
-      const entry=data.types.find(item=>item.id===type.value);
-      if(entry?.category_ids.length===1) category.value=entry.category_ids[0];
-      else if(!category.value) {
-        const matches=data.categories.filter(item=>names.includes(item.path));
-        if(matches.length===1) category.value=matches[0].id;
-      }
+
+    const maxCategories=8;
+    const selectedCategories=[];
+    let nextField=0,invalidField;
+    const categoriesById=new Map(data.categories.map(category=>[category.id,category]));
+    const key=path=>JSON.stringify(path.map(label=>label.trim().toLowerCase()));
+    function fullPath(category) {
+      const names=[];
+      for(let item=category;item;item=categoriesById.get(item.parent_id)) names.unshift(item.name);
+      return names;
+    }
+    const pathsById=new Map(data.categories.map(category=>[category.id,fullPath(category)]));
+    const keysById=new Map(data.categories.map(category=>[category.id,key(pathsById.get(category.id))]));
+    const categoriesByPath=new Map(data.categories.map(category=>[keysById.get(category.id),category]));
+    const selectedList=el('div');
+    const selectedCount=el('p',{class:'help',role:'status'});
+    const categoryField=catalogSelect('Существующая рубрика','group_category',[['','Выберите рубрику…']]);
+    const category=categoryField.querySelector('select');
+    const categorySearch=el('input',{type:'search',id:'catalog-group_category_search',placeholder:'Название или путь',onInput:update});
+    const addExisting=el('button',{type:'button',onClick:()=>{
+      if(!category.value) return;
+      const id=category.value;
+      category.value='';
+      addCategory({id});
+      if(!category.disabled) category.focus();
+      else selectedCategories.at(-1)?.remove.focus();
+    }},'Добавить рубрику');
+    const addNew=el('button',{type:'button',onClick:()=>addCategory({path:[]},true)},'Создать новый путь');
+
+    const suggestions=group.proposed_paths.map(path=>({path,label:'ИИ · '+path.join(' / ')}));
+    const seenReferences=new Set();
+    for(const reference of [...(group.references||[]),...(group.input_references||[])]) {
+      const referenceKey=JSON.stringify([reference.source_name,reference.ru_path]);
+      if(seenReferences.has(referenceKey)) continue;
+      seenReferences.add(referenceKey);
+      suggestions.push({path:reference.ru_path,label:reference.source_name+' · '+reference.ru_path.join(' / ')});
+    }
+    const suggested=catalogSelect('Рубрика из предложений и снимков','group_path_suggestion',[
+      ['','Выберите предложенный путь…'],...suggestions.map((item,index)=>[String(index),item.label])]);
+    const preset=suggested.querySelector('select');
+    const addSuggested=el('button',{type:'button',onClick:()=>{
+      const item=suggestions[Number(preset.value)];
+      if(!item||preset.value==='') return;
+      preset.value='';
+      addPath(item.path,true);
+    }},'Добавить предложенный путь');
+
+    function clearValidation() {
+      if(!invalidField) return;
+      invalidField.removeAttribute('aria-invalid');
+      invalidField.removeAttribute('aria-describedby');
+      invalidField=null;
+      error.textContent='';
+    }
+    function showValidation(message,field) {
+      clearValidation();
+      error.textContent=message;
+      invalidField=field;
+      field.setAttribute('aria-invalid','true');
+      field.setAttribute('aria-describedby',error.id);
+      field.focus();
+    }
+    function selectionPath(item) {
+      return item.id?pathsById.get(item.id):item.input.value.split('\n').map(level=>level.trim()).filter(Boolean);
+    }
+    function removeCategory(item) {
+      selectedCategories.splice(selectedCategories.indexOf(item),1);
+      item.row.remove();
+    }
+    function addCategory({id,path=[],automatic=false,recommended=false},focus=false) {
+      if(id&&selectedCategories.some(item=>item.id===id)) return;
+      if(selectedCategories.length>=maxCategories&&!recommended) return;
+      const item={id,automatic,recommended};
+      const pathField=id?null:inputField('Новый путь по уровням, каждый с новой строки','group_category_path_'+(++nextField),
+        path.join('\n'),{tag:'textarea',rows:Math.min(6,Math.max(3,path.length)),maxLength:2411,required:true});
+      item.input=pathField?.querySelector('textarea');
+      if(item.input) item.input.addEventListener('input',()=>{
+        item.automatic=false;
+        if(invalidField===item.input) clearValidation();
+        update();
+      });
+      const remove=el('button',{type:'button',onClick:()=>{
+        removeCategory(item);
+        clearValidation();
+        form.dataset.dirty='true';
+        update();
+        (addNew.disabled?save:addNew).focus();
+      },'aria-label':id?'Убрать рубрику '+categoriesById.get(id).path:'Убрать новый путь'},'Убрать');
+      item.remove=remove;
+      item.note=el('p',{class:'help'});
+      item.row=el('div',{class:'tax-row'},
+        el('div',{class:'tax-label'},id?el('strong',{},categoriesById.get(id).path):pathField,item.note),
+        el('div',{class:'actions'},remove));
+      selectedCategories.push(item);
+      selectedList.append(item.row);
+      if(!automatic&&!recommended&&form.isConnected) form.dataset.dirty='true';
       update();
+      if(focus) (item.input||remove).focus();
+    }
+    function addPath(path,focus=false,automatic=false) {
+      const pathKey=key(path);
+      const existing=selectedCategories.find(item=>key(selectionPath(item))===pathKey);
+      if(existing) {
+        if(focus) (existing.input||existing.remove).focus();
+        return;
+      }
+      const match=categoriesByPath.get(pathKey);
+      addCategory(match?{id:match.id,automatic}:{path,automatic},focus);
     }
     function update() {
       newName.hidden=name.disabled=type.value!=='new';
       name.required=!name.disabled;
-      newPath.hidden=path.disabled=category.value!=='new';
-      path.required=!path.disabled;
-      suggested.hidden=preset.disabled=category.value!=='new'||!names.length;
       const entry=data.types.find(item=>item.id===type.value);
       const target=entry?.name||(type.value==='new'?name.value.trim():'');
       typeHint.textContent=target&&target.toLowerCase()!==group.proposed_type.trim().toLowerCase()?
         'Название «'+group.proposed_type+'» будет связано с типом «'+target+'» для будущих исследований.':'';
       typeHint.hidden=!typeHint.textContent;
       categoryHint.replaceChildren();
-      if(entry?.category_ids.length) {
-        const recommended=data.categories.filter(item=>entry.category_ids.includes(item.id)).map(item=>item.path);
-        categoryHint.append('Рекомендовано для типа — '+recommended.join(' · '),' ',
-          catalogLink('Открыть настройки типа',catalogPath('types',entry.id),{target:'_blank',rel:'noopener noreferrer'}));
+      if(entry?.category_ids.length) categoryHint.append('Уже рекомендованные рубрики сохранены. ',
+        catalogLink('Открыть настройки типа',catalogPath('types',entry.id),{target:'_blank',rel:'noopener noreferrer'}));
+
+      const count=selectedCategories.length;
+      const selectedKeys=new Set(selectedCategories.map(item=>key(selectionPath(item))));
+      const limitReached=count>=maxCategories;
+      for(const item of selectedCategories) {
+        item.remove.hidden=item.recommended;
+        item.note.textContent=item.recommended?'Рекомендовано для типа':item.id?'':'Путь будет создан, если его ещё нет в рубрикаторе.';
+        item.note.hidden=!item.note.textContent;
       }
-      save.disabled=!type.value||!category.value;
+      const countText=count>maxCategories
+        ?'Выбрано '+count+' рубрик. Групповое назначение допускает до '+maxCategories+'. Проверьте рекомендации в настройках типа.'
+        :'Выбрано рубрик — '+count+' из '+maxCategories;
+      if(selectedCount.textContent!==countText) selectedCount.textContent=countText;
+      const value=category.value;
+      const matches=data.categories.filter(item=>!selectedKeys.has(keysById.get(item.id))&&taxonomyMatches(item.path,categorySearch.value));
+      category.replaceChildren(el('option',{value:''},'Выберите рубрику…'),
+        ...matches.map(item=>el('option',{value:item.id,selected:item.id===value},item.path)));
+      category.disabled=categorySearch.disabled=limitReached;
+      addExisting.disabled=limitReached||!category.value;
+      addNew.disabled=limitReached;
+      for(const option of preset.options) {
+        if(option.value!=='') option.disabled=selectedKeys.has(key(suggestions[Number(option.value)].path));
+      }
+      if(preset.selectedOptions[0]?.disabled) preset.value='';
+      suggested.hidden=!suggestions.length;
+      preset.disabled=limitReached;
+      addSuggested.hidden=!suggestions.length;
+      addSuggested.disabled=limitReached||!preset.value;
+      save.disabled=!type.value||!count||count>maxCategories;
     }
-    type.addEventListener('change',selectCategory);
+    function selectCategories() {
+      clearValidation();
+      const entry=data.types.find(item=>item.id===type.value);
+      const recommended=new Set(entry?.category_ids||[]);
+      for(const item of [...selectedCategories]) {
+        const required=recommended.has(item.id);
+        if(!required&&(item.recommended||item.automatic&&recommended.size)) {
+          if(item.automatic) removeCategory(item);
+          else item.recommended=false;
+        } else item.recommended=required;
+      }
+      for(const id of recommended) {
+        const item=selectedCategories.find(item=>item.id===id);
+        if(item) item.recommended=true;
+        else if(categoriesById.has(id)) {
+          const draft=selectedCategories.find(item=>!item.id&&key(selectionPath(item))===keysById.get(id));
+          if(draft) removeCategory(draft);
+          addCategory({id,recommended:true,automatic:true});
+        }
+      }
+      if(!selectedCategories.length&&group.proposed_paths.length===1) addPath(group.proposed_paths[0],false,true);
+      update();
+    }
+    type.addEventListener('change',selectCategories);
     category.addEventListener('change',update);
-    name.addEventListener('input',update);
+    name.addEventListener('input',()=>{if(invalidField===name) clearValidation();update();});
+    preset.addEventListener('change',update);
     const form=el('form',{class:'taxonomy-group-rule tax-editor',onInput:()=>{form.dataset.dirty='true';},
       onSubmit:async event=>{
         event.preventDefault();
         if(busy||save.disabled) return;
-        const categoryPath=path.value.split('\n').map(level=>level.trim()).filter(Boolean);
         if(type.value==='new'&&!name.value.trim()) {
-          error.textContent='Укажите название типа.';
-          name.focus();
+          showValidation('Укажите название типа.',name);
           return;
         }
-        if(category.value==='new'&&(!categoryPath.length||categoryPath.length>12||categoryPath.some(level=>level.length>200))) {
-          error.textContent='Укажите до 12 уровней пути с названиями до 200 символов.';
-          path.focus();
-          return;
+        const categories=[];
+        const used=new Set();
+        for(const item of selectedCategories) {
+          const categoryPath=selectionPath(item);
+          if(!item.id&&(!categoryPath.length||categoryPath.length>12||categoryPath.some(level=>level.length>200))) {
+            showValidation('Укажите до 12 уровней пути с названиями до 200 символов.',item.input);
+            return;
+          }
+          const pathKey=key(categoryPath);
+          if(used.has(pathKey)) {
+            showValidation('Удалите повторяющуюся рубрику — '+categoryPath.join(' / ')+'.',item.input||item.remove);
+            return;
+          }
+          used.add(pathKey);
+          categories.push(item.id?{category_id:item.id}:{category_id:null,category_path:categoryPath});
         }
+        clearValidation();
         error.textContent='';
         const payload={proposed_type:group.proposed_type,type_id:type.value==='new'?null:type.value,
-          category_id:category.value==='new'?null:category.value,
-          ...(type.value==='new'?{type_name:name.value.trim()}:{}),
-          ...(category.value==='new'?{category_path:categoryPath}:{})};
+          ...(type.value==='new'?{type_name:name.value.trim()}:{}),categories};
         busy=true;
         results.inert=true;
         save.setAttribute('aria-busy','true');
@@ -369,7 +530,7 @@ async function taxonomyGroupsPage(data) {
         try {
           response=await api(endpoint+'/group-rule',{method:'POST',body:payload});
         } catch(err) {
-          status('Не удалось сохранить решение. Проверьте форму.',true);
+          status('Не удалось сохранить решение. Проверьте форму.','error');
           error.replaceChildren(errorText(err),err.status===409?
             el('div',{class:'actions'},el('button',{type:'button',onClick:()=>reload()},'Загрузить актуальные справочники')):null);
           results.inert=false;
@@ -383,13 +544,18 @@ async function taxonomyGroupsPage(data) {
           '». Деталей в группе — '+response.parts+'. Проверьте готовые назначения.');
       }},
       el('h3',{},'Назначение для группы'),
-      el('p',{class:'help'},'Выбранная рубрика используется для подтверждённых предложений этого типа. Проверьте назначения после сохранения.'),
-      error,el('div',{class:'fields'},typeField,newName,categoryField),typeHint,categoryHint,suggested,newPath,
+      error,el('div',{class:'fields'},typeField,newName),typeHint,
+      el('fieldset',{},el('legend',{},'Рубрики для назначения'),categoryHint,selectedList,selectedCount,
+        el('p',{class:'help'},'Все согласованные рубрики будут назначаться вместе при подтверждённом типе детали.'),
+        suggestions.length?el('div',{class:'tax-picker'},suggested,addSuggested):null,
+        el('div',{class:'fields'},el('div',{class:'field'},el('label',{htmlFor:'catalog-group_category_search'},'Поиск рубрики'),categorySearch),categoryField),
+        el('div',{class:'actions'},addExisting,addNew)),
       el('div',{class:'actions'},save,close));
-    type.required=category.required=true;
+    type.required=true;
     editor=form;
     row.append(editor);
-    selectCategory();
+    selectCategories();
+    form.dataset.dirty='';
     type.focus();
   }
   render();

@@ -7,6 +7,7 @@ import { researchClaim, saveLeads } from '../fitment/claims.js';
 import { normalizeRelationGuidance, saveRelations } from '../relations/claims.js';
 import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSources,
   classificationSourceRevisions } from '../enrichment/drafts.js';
+import { referencePaths, selectedReferences } from '../taxonomy/snapshots/references.js';
 import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
@@ -90,14 +91,16 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
     result=copy;
     apply=r=>draftText(db,r,copy,[...urls],language,from);
   } else if(input.classification) {
-    const proposal=structuredClone(input.classification);
+    const {snapshot_references:selection,...proposal}=structuredClone(input.classification);
+    const references=await selectedReferences(db,selection??[]);
+    if(selection && references.length!==selection.length) throw new Refusal('Путь внешнего снимка не найден или повторён. Перечитайте ориентиры.');
     const sourceUrl=proposal.source_url && canonical(proposal.source_url);
     if(proposal.source_url!==undefined) proposal.source_url=sourceUrl && urls.has(sourceUrl)?sourceUrl:'';
     if(proposal.certainty==='confirmed' && (!proposal.basis || !proposal.source_url)) {
       proposal.certainty='uncertain';
       notes.push('Проверьте назначение, обоснование и ссылку классификации.');
     }
-    result=matchDraft(await dictionary(db),proposal);
+    result={...matchDraft(await dictionary(db),proposal),snapshot_context:references,snapshot_references:await referencePaths(db,[proposal.part_type,...proposal.category_paths.flat()].join(' '),12)};
     // The classification itself stays in the run for taxonomy.pending and reviewDraft.
     apply=async()=>1;
   } else if(input.materials) {

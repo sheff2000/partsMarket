@@ -91,6 +91,7 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
     reasons.push('conflicting');
   const matching=(await c.query(`SELECT t.id,t.name,t.revision,
       ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS categories,
+      EXISTS(SELECT FROM taxonomy.type_category_rules WHERE type_id=t.id) AS joint,
       EXISTS(SELECT FROM taxonomy.type_aliases WHERE type_id=t.id AND alias_key=catalog.strict_key($1)) AS via_alias
     FROM taxonomy.part_types t WHERE catalog.strict_key(name)=catalog.strict_key($1)
       OR EXISTS(SELECT FROM taxonomy.type_aliases WHERE type_id=t.id AND alias_key=catalog.strict_key($1))
@@ -110,16 +111,18 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
     FROM (SELECT p.n, ARRAY(SELECT catalog.strict_key(value) FROM jsonb_array_elements_text(p.path)) AS keys
       FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY p(path,n)) q`,[JSON.stringify(draft.category_paths)])).rows[0]!.keys;
   const snapshots=[];
-  if(current?.categories.length===1) {
-    // A manager has chosen one category for the canonical type. The source
-    // must still confirm the type of this particular article.
-    const category=tree.find(node=>node.id===current.categories[0]);
-    if(!category) reasons.push('missing_path');
-    else {
-      result.resolution='type_rule';
-      result.category_ids=[category.id];
-      result.category_paths=[category.names];
-      snapshots.push(category);
+  if(current && (current.categories.length===1 || current.joint && current.categories.length>0)) {
+    // A manager has chosen one category or a joint set for this type. The
+    // source must still confirm the type of this particular article.
+    for(const id of current.categories) {
+      const category=tree.find(node=>node.id===id);
+      if(!category) reasons.push('missing_path');
+      else {
+        result.resolution='type_rule';
+        result.category_ids.push(category.id);
+        result.category_paths.push(category.names);
+        snapshots.push(category);
+      }
     }
   } else for(let index=0;index<keys.length;index++){
     let parent:string|null=null;

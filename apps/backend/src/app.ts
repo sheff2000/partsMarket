@@ -18,6 +18,7 @@ import { registerMedia } from './media/routes.js';
 import { registerSpecifications } from './specifications/routes.js';
 import { registerContent } from './content/routes.js';
 import { registerTaxonomy } from './taxonomy/routes.js';
+import { registerSnapshots } from './taxonomy/snapshots/routes.js';
 import { registerCatalog } from './catalog/routes.js';
 import { registerSupplierCatalog } from './suppliers/catalog-routes.js';
 
@@ -288,6 +289,8 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   registerPreview((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerRelations((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerContent((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
+  registerSnapshots((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, pool,
+    options.research ?? { credentials: { read: async () => '' } });
   registerTaxonomy((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
   registerSupplierCatalog((method, path, permission, action) => route(method, path, permission, action, false, false, 2, true), fail);

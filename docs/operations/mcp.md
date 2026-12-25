@@ -45,7 +45,7 @@ Codex ищет сведения в интернете. Сервер переда
 command = "/absolute/path/to/node"
 args = ["--import", "tsx", "apps/backend/src/mcp/stdio.ts"]
 cwd = "/absolute/path/to/E-commerce"
-enabled_tools = ["search_parts", "get_part", "get_pending_parts", "get_specification_rework", "get_specification_terms", "get_specification_assessment", "get_fitment_notes", "get_catalog_dictionaries", "get_type_template", "save_type_template_draft", "save_research_draft"]
+enabled_tools = ["search_parts", "get_part", "get_pending_parts", "get_specification_rework", "get_specification_terms", "get_specification_assessment", "get_fitment_notes", "get_catalog_dictionaries", "get_type_template", "save_type_template_draft", "save_research_draft", "get_taxonomy_snapshot", "save_taxonomy_snapshot_section", "get_taxonomy_references"]
 ```
 
 4. Проверьте регистрацию через `codex mcp get partsmarket`. Откройте новый
@@ -360,3 +360,9 @@ conditions остаются условия, важные покупателю. �
 ошибке. Сохранение через MCP не утверждает шаблон и не запускает его
 применение. Решение принимает менеджер в разделе «Типы запчастей» админки.
 Платный API для создания черновика не требуется.
+
+## Внешние снимки рубрикаторов
+
+С миграции 0051 активные внешние снимки доступны через get_taxonomy_references.
+Запись одного явно разрешённого чернового снимка и порядок проверки описаны
+в [инструкции по снимкам](taxonomy-snapshots.md).

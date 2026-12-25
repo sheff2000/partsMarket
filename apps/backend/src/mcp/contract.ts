@@ -3,6 +3,7 @@ import { optionalGuidance, proposed } from '../fitment/claims.js';
 import { typeTemplateDraft } from '../content/template-copy.js';
 import { z } from 'zod';
 import { dirname, resolve } from 'node:path';
+import { snapshotInput } from '../taxonomy/snapshots/contract.js';
 
 export const socketPath = resolve('tmp/mcp/catalog.sock');
 const field = (max:number) => z.string().trim().min(1).max(max).refine(x=>!x.includes('\0'));
@@ -12,6 +13,9 @@ export function partSocket(path:string,partId:string) {
 }
 export function typeSocket(path:string,typeId:string) {
   return resolve(dirname(path),'type-'+id.parse(typeId).toLowerCase()+'.sock');
+}
+export function snapshotSocket(path:string,snapshotId:string) {
+  return resolve(dirname(path),'snapshot-'+id.parse(snapshotId).toLowerCase()+'.sock');
 }
 const revision = z.string().regex(/^[1-9]\d{0,18}$/);
 const paging = { limit:z.int().min(1).max(20).optional(), after:id.optional() };
@@ -38,6 +42,7 @@ const classification=z.strictObject({
   basis:z.string().trim().max(600).refine(v=>!v.includes('\0')).optional(),
   source_url:z.string().trim().max(2048).refine(v=>!v.includes('\0')).optional(),
   certainty:z.enum(['confirmed','uncertain']).optional(),
+  snapshot_references:z.array(z.strictObject({snapshot_id:id,path:z.array(field(200)).min(1).max(12)})).max(12).optional(),
 });
 const material=z.strictObject({
   kind:z.enum(['photo','marking','installed','packaging','diagram','crop','location']),
@@ -62,6 +67,9 @@ const payloadFor={specifications:'attributes', text:'text',classification:'class
 const selection=z.array(id).min(1).max(20).refine(a=>new Set(a.map(s=>s.toLowerCase())).size===a.length);
 const reportPage={limit:paging.limit,after:z.string().regex(/^[0-9a-f]{64}\.[1-9][0-9]{0,5}$/).optional()};
 export const inputs = {
+  get_taxonomy_snapshot:z.strictObject({snapshot_id:id,offset:z.int().min(0).max(1000000).optional(),scope:z.array(field(200)).max(12).optional()}),
+  save_taxonomy_snapshot_section:snapshotInput,
+  get_taxonomy_references:z.strictObject({query:field(1000),limit:z.int().min(1).max(20).optional()}),
   get_fitment_notes:z.strictObject({parts:selection,unresolved_only:z.boolean().optional(),...reportPage}),
   get_specification_terms:z.strictObject({parts:selection,...reportPage}),
   get_specification_assessment:z.strictObject({part_id:id,...reportPage}),

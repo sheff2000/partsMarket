@@ -1045,3 +1045,17 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .supplier-rows-workspace :focus-visible{outline:2px solid #145e95;outline-offset:2px}
 @media(max-width:700px){.supplier-row-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.supplier-change-summary button{min-height:36px;white-space:normal}.supplier-row-check{min-width:36px;min-height:36px}.supplier-selection-scope .actions>button,.supplier-all-scope .actions>button{min-height:44px;flex:1 1 auto}.supplier-import-change{min-width:120px}}
 @media(max-width:420px){.supplier-row-filters{grid-template-columns:minmax(0,1fr)}}
+
+.snapshot-versions{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.snapshot-tree{border-top:1px solid #dce2e7;margin-top:12px}
+.snapshot-tree details,.snapshot-tree-leaf{border-bottom:1px solid #e5e9ed;padding:8px 0}
+.snapshot-tree summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+.snapshot-tree-children{margin-left:14px;padding-left:10px;border-left:1px solid #dce2e7}
+.snapshot-tree-leaf{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
+.snapshot-node-actions{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.snapshot-section{border-bottom:1px solid #dce2e7;padding:10px 0}
+.snapshot-section .toolbar{margin-bottom:4px}
+#snapshot-prompt{width:100%;resize:vertical;margin:8px 0}
+@media(max-width:520px){.snapshot-tree-children{margin-left:4px;padding-left:5px}}
+
+.taxonomy-snapshot-panel :focus-visible{outline:2px solid #145e95;outline-offset:2px}

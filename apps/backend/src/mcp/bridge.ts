@@ -1,15 +1,19 @@
 import express from 'express';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { createConnection } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import type pg from 'pg';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
-import { inputs, partSocket, typeSocket, Refusal, socketPath } from './contract.js';
+import { inputs, partSocket, typeSocket, snapshotSocket, Refusal, socketPath } from './contract.js';
 import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNotes } from './read.js';
 import { author, save } from './save.js';
+import { snapshot,sections,mergedNodes,saveMcpSection } from '../taxonomy/snapshots/store.js';
+import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
 
 function templateFail(_status:number,message?:string):never {
@@ -21,8 +25,25 @@ function mcpTypeTemplate(result:Awaited<ReturnType<typeof readTypeTemplate>>,all
   return {type,revision,draft,approved,approved_revision,status,writable:allowedTypes.get(type.id)===type.revision};
 }
 
-async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, tool:string, args:unknown) {
+async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, tool:string, args:unknown) {
   switch(tool) {
+    case 'get_taxonomy_references': {
+      const {query,limit}=inputs.get_taxonomy_references.parse(args);
+      return {items:await referencePaths(db,query,limit)};
+    }
+    case 'get_taxonomy_snapshot': {
+      const {snapshot_id,offset=0,scope=[]}=inputs.get_taxonomy_snapshot.parse(args);
+      const row=await snapshot(db,snapshot_id,templateFail);
+      const items=await sections(db,snapshot_id);
+      const nodes=mergedNodes(items).filter(node=>scope.every((name,index)=>name===node.path[index]));
+      return {snapshot:row,sections:items.map(({nodes,...item})=>({...item,count:nodes.length})),
+        nodes:nodes.slice(offset,offset+100),next:offset+100<nodes.length?offset+100:null,partial:offset+100<nodes.length,writable:allowedSnapshots.has(row.id)&&!row.activated_at};
+    }
+    case 'save_taxonomy_snapshot_section': {
+      const {snapshot_id,revision,...data}=inputs.save_taxonomy_snapshot_section.parse(args);
+      if(!allowedSnapshots.has(snapshot_id)) throw new Refusal('Запись этого снимка не разрешена.');
+      return saveMcpSection(db,snapshot_id,revision,data,await author(db),templateFail);
+    }
     case 'get_fitment_notes': return fitmentNotes(db,inputs.get_fitment_notes.parse(args));
     case 'get_specification_terms': return termGroups(db,inputs.get_specification_terms.parse(args));
     case 'get_specification_assessment': return assessment(db,inputs.get_specification_assessment.parse(args));
@@ -54,6 +75,23 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<st
   }
 }
 
+async function recoverInactiveSocket(path:string) {
+  if(!existsSync(path)) return;
+  const before=await lstat(path);
+  if(!before.isSocket()||before.uid!==process.getuid?.()) throw new Refusal('Недопустимый файл сокета MCP.');
+  const state=await new Promise<string>(resolve=>{
+    const connection=createConnection(path);
+    connection.setTimeout(1000);
+    connection.once('connect',()=>{connection.end();resolve('active');});
+    connection.once('error',(error:NodeJS.ErrnoException)=>resolve(error.code??'error'));
+    connection.once('timeout',()=>{connection.destroy();resolve('timeout');});
+  });
+  if(state!=='ECONNREFUSED') throw new Refusal('Сокет MCP занят или его состояние неизвестно.');
+  const after=await lstat(path);
+  if(!after.isSocket()||before.ino!==after.ino||before.dev!==after.dev) throw new Refusal('Сокет MCP изменился. Повторите запуск.');
+  await rename(path,path+'.inactive-'+randomUUID());
+}
+
 export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
 
   const role=(await pool.query(`SELECT FROM pg_roles WHERE rolname=current_user AND current_user='partsmarket_app'
@@ -61,6 +99,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
   if(!role) throw new Error('Unsafe runtime role');
   const allowed=new Set<string>();
   const allowedTypes=new Map<string,string>();
+  const allowedSnapshots=new Set<string>();
   if(ids[0]==='--part') {
     const [,brand,number]=z.tuple([z.literal('--part'),z.string().trim().min(1).max(200),
       z.string().trim().min(1).max(200)]).parse(ids);
@@ -79,6 +118,12 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     const type=match.rows[0];
     allowedTypes.set(type.id,type.revision);
     path=typeSocket(path,type.id);
+  } else if(ids[0]==='--snapshot') {
+    const [,id]=z.tuple([z.literal('--snapshot'),z.uuid()]).parse(ids);
+    const row=(await pool.query('SELECT id FROM taxonomy.snapshots WHERE id=$1 AND activated_at IS NULL',[id])).rows[0];
+    if(!row) throw new Refusal('Не найден редактируемый снимок.');
+    allowedSnapshots.add(row.id);
+    path=snapshotSocket(path,row.id);
   } else {
     for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.add(id);
   }
@@ -86,13 +131,14 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
   const dir=await lstat(dirname(path));
   if(!dir.isDirectory() || dir.uid!==process.getuid?.() || (dir.mode & 0o077)!==0)
     throw new Error('Private socket directory required');
+  await recoverInactiveSocket(path);
   const app=express();
   app.post('/:tool',express.json({limit:'256kb'}),async (req,res)=>{
     const db=await pool.connect();
     try {
       await db.query(req.params.tool==='get_fitment_notes'?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
       await db.query("SET LOCAL statement_timeout='8s'; SET LOCAL jit=off");
-      const result=await invoke(db,allowed,allowedTypes,req.params.tool!,req.body);
+      const result=await invoke(db,allowed,allowedTypes,allowedSnapshots,req.params.tool!,req.body);
       await db.query('COMMIT');
       res.json(result);
     } catch(error) {
@@ -116,8 +162,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   pool.on('error',()=>console.error('Соединение с БД прервано.'));
   try {
     const server=await startBridge(pool,socketPath,process.argv.slice(2));
-    console.error('partsMarket MCP · разрешено деталей для записи:',process.argv[2]==='--type'?0:process.argv[2]==='--part'?1:process.argv.length-2,
-      'типов для черновика шаблона:',process.argv[2]==='--type'?1:0);
+    console.error('partsMarket MCP · разрешено деталей для записи:',['--type','--snapshot'].includes(process.argv[2]??'')?0:process.argv[2]==='--part'?1:process.argv.length-2,
+      'типов для черновика шаблона:',process.argv[2]==='--type'?1:0,'снимков для записи:',process.argv[2]==='--snapshot'?1:0);
     const stop=()=>server.close(()=>void pool.end());
     process.once('SIGTERM',stop);
     process.once('SIGINT',stop);

@@ -145,7 +145,7 @@ async function researchSettings() {
     el('label',{class:'check'},el('input',{type:'checkbox',name:'enabled',checked:config.enabled,disabled:!config.admin}),'Включить поиск и перевод'),
     el('p',{class:'help'},'Для поиска отправляются бренд и номер. Для характеристик также передаются названия полей, единицы и варианты написания из каталога. Для перевода — сохранённые русские тексты. До 8 обращений к веб-поиску на запуск. Перед каждым запуском можно выбрать другого провайдера и модель. Изменение настроек по умолчанию не меняет задания в очереди.'),
     canLimit ? el('button',{type:'submit',class:'primary catalog-write'},config.admin?'Сохранить настройки':'Сохранить лимит') : null);
-  return section('Настройки ИИ',form);
+  return section('Настройки ИИ',form,catalogLink('Снимки рубрикаторов',snapshotPath(),{class:'catalog-action-link'}));
 }
 
 function specificationTable(result) {

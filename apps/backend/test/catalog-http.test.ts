@@ -2669,7 +2669,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await client.connect(new StdioClientTransport({command:process.execPath,
         args:['--import','tsx','apps/backend/src/mcp/stdio.ts',path]}));
       const {tools}=await client.listTools();
-      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_fitment_notes','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','get_type_template','save_research_draft','save_type_template_draft','search_parts']);
+      assert.deepEqual(tools.map(t=>t.name).sort(),['get_catalog_dictionaries','get_fitment_notes','get_part','get_pending_parts','get_specification_assessment','get_specification_rework','get_specification_terms','get_taxonomy_references','get_taxonomy_snapshot','get_type_template','save_research_draft','save_taxonomy_snapshot_section','save_type_template_draft','search_parts']);
       const call=async(name:string,args:Json,error=false)=>{
         const r=await client.callTool({name,arguments:args});
         const first=r.content[0];
