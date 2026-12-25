@@ -14,13 +14,11 @@ export async function referenceNodes(c:pg.Pool|pg.PoolClient,ids?:string[]):Prom
     source_name:string;snapshot_id:string;snapshot_date:string;section_id:string;scope:string[];nodes:SnapshotNode[];complete:boolean;coverage:string;
   }>(`SELECT s.name AS source_name,t.id AS snapshot_id,x.finished_at::date::text AS snapshot_date,x.id AS section_id,x.nodes,x.scope,x.complete,x.coverage
     FROM taxonomy.snapshot_sources s JOIN taxonomy.snapshots t ON t.source_id=s.id
-    JOIN taxonomy.snapshot_sections x ON x.snapshot_id=t.id AND x.state='completed'
+    JOIN taxonomy.snapshot_effective_sections x ON x.version_id=t.id
     WHERE CASE WHEN $1::uuid[] IS NULL THEN s.enabled AND t.active ELSE t.id=ANY($1) AND t.activated_at IS NOT NULL END
-    ORDER BY t.id,x.started_at,x.id`,[ids??null]);
-  const latest=new Map<string,typeof rows[number]>();
-  for(const row of rows) latest.set(JSON.stringify([row.snapshot_id,row.scope]),row);
+    ORDER BY t.id,x.inherited DESC,x.started_at,x.id`,[ids??null]);
   const nodes=new Map<string,SnapshotReference>();
-  for(const row of rows) if(latest.get(JSON.stringify([row.snapshot_id,row.scope]))===row) {
+  for(const row of rows) {
     const {source_name,snapshot_id,snapshot_date,section_id,complete,coverage}=row;
     for(const node of row.nodes) nodes.set(JSON.stringify([snapshot_id,node.path]),{...node,source_name,snapshot_id,snapshot_date,section_id,complete,coverage});
   }

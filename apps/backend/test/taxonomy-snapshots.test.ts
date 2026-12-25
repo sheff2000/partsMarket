@@ -142,7 +142,7 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.equal((await call('get_taxonomy_references',{query:'Радиатор'})).items.length,0);
     await request(endpoint+'/sources/'+source.id,'PUT',{revision:'2',enabled:true});
 
-    // Both model providers receive only the specified public URL and original branch.
+    // Both providers receive only the public URL, branch and already observed public paths when available.
     await db.query("UPDATE enrichment.settings SET enabled=true,daily_limit=2,model='gpt-5.4-mini'");
     const config=await request('/api/research/settings');
     const launch={scope:['Cooling'],revision:'1',settings_revision:config.revision,model:'gpt-5.4-mini'};
@@ -166,7 +166,7 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.equal(claude.sections.at(-1).state,'completed');
     assert.deepEqual(calls,[
       {model:'gpt-5.4-mini',input:{url:sourceUrl,scope:['Cooling']}},
-      {model:'claude-haiku-5-5',input:{url:sourceUrl,scope:['Cooling']}},
+      {model:'claude-haiku-5-5',input:{url:sourceUrl,scope:['Cooling'],known_paths:[fan.path]}},
     ]);
     assert.equal((await request('/api/research/settings')).used,2);
     await request(endpoint+'/'+second.id+'/research','POST',{...launch,revision:claude.snapshot.revision},429);

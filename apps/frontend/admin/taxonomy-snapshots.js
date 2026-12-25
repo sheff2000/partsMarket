@@ -62,39 +62,62 @@ function snapshotTree(nodes,onChoose) {
   return el('div',{},search,count,host);
 }
 
+function continueSnapshotButton(id) {
+  const button=el('button',{type:'button',class:'primary catalog-write',onClick:()=>catalogSubmit(button,async()=>{
+    const result=await api(snapshotsEndpoint+'/'+encodeURIComponent(id)+'/continue',{method:'POST',body:{}});
+    await catalogNavigate(snapshotPath(result.id),result.reused?'Открыт существующий черновик продолжения.':'Создан черновик с результатами предыдущего исследования.');
+  })},'Продолжить исследование');
+  return button;
+}
+
 async function snapshotSourcesPage() {
   const {sources}=await api(snapshotsEndpoint);
   const manage=has('catalog.manage');
   const rows=sources.map(source=>{
     const active=source.snapshots.find(item=>item.active);
+    const draft=source.snapshots.find(item=>!item.activated_at);
+    const previous=active||source.snapshots.find(item=>item.activated_at);
     const action=el('div',{class:'actions'});
-    const versions=el('div',{class:'snapshot-versions'},source.snapshots.map(v=>catalogLink(
-      date(v.created_at)+(v.active?' · Активный':v.activated_at?' · Архив':' · Черновик')+' · '+v.completed+' ветв.',
-      snapshotPath(v.id))));
+    const versions=el('div',{class:'snapshot-versions'},source.snapshots.map(v=>el('div',{},
+      catalogLink(date(v.created_at)+(v.active?' · Активный':v.activated_at?' · Архив':' · Черновик')+(v.continued_from?' · Продолжение':''),snapshotPath(v.id)),
+      el('p',{class:'help'},'Исследований — '+v.completed,
+        v.continued_from?' · Унаследовано — '+v.inherited_count:''))));
+    let primary;
     if(manage) {
       const create=el('button',{type:'button',class:'catalog-write',onClick:()=>catalogSubmit(create,async()=>{
         const value=await api(snapshotsEndpoint+'/sources/'+source.id+'/versions',{method:'POST',body:{}});
-        await catalogNavigate(snapshotPath(value.id));
-      })},'Новый снимок');
+        await catalogNavigate(snapshotPath(value.id),'Создан пустой снимок для исследования с нуля.');
+      })},'Новый снимок с нуля');
       const toggle=el('button',{type:'button',class:'catalog-write',onClick:()=>catalogSubmit(toggle,async()=>{
         await api(snapshotsEndpoint+'/sources/'+source.id,{method:'PUT',body:{revision:source.revision,enabled:!source.enabled}});
         await renderPage('Настройка источника сохранена.');
       })},source.enabled?'Исключить из ИИ':'Использовать в ИИ');
-      action.append(create,toggle);
+      if(active) primary=continueSnapshotButton(active.id);
+      else if(draft) primary=catalogLink('Продолжить исследование',snapshotPath(draft.id),{class:'catalog-action-link primary'});
+      else if(previous) primary=continueSnapshotButton(previous.id);
+      if(primary) action.append(create);
+      else {
+        create.classList.add('primary');
+        primary=create;
+      }
+      action.append(toggle);
     }
-    return el('tr',{},el('td',{},el('strong',{},source.name),el('div',{class:'help'},
-      el('a',{href:source.url,target:'_blank',rel:'noopener noreferrer'},source.url))),
-      el('td',{},source.enabled?'Включён':'Выключен'),
-      el('td',{},active?[
+    return el('tr',{},el('td',{},el('strong',{},source.name),el('div',{class:'help snapshot-source-url'},
+      el('a',{href:source.url,target:'_blank',rel:'noopener noreferrer'},source.url)),
+      primary?el('div',{class:'snapshot-source-primary'},primary):null),
+      el('td',{},el('span',{class:'snapshot-source-label'},'Использование'),source.enabled?'Включён':'Выключен'),
+      el('td',{},el('span',{class:'snapshot-source-label'},'Активный снимок'),active?[
         catalogLink(date(active.captured_at||active.created_at),snapshotPath(active.id)),
         el('p',{class:'help'},active.node_count+' рубрик · '+active.max_depth+' ур. · '+(active.coverage_complete?'Охват отмечен полным':'Частичный охват'))
       ]:'Нет активного снимка'),
-      el('td',{},versions,action));
+      el('td',{},el('span',{class:'snapshot-source-label'},'Версии и действия'),versions,action));
   });
-  const table=el('div',{class:'table-scroll'},el('table',{},el('thead',{},el('tr',{},
+  const table=el('div',{class:'table-scroll snapshot-source-table'},el('table',{},el('thead',{},el('tr',{},
     ['Источник','Использование','Активный снимок','Версии и действия'].map(label=>el('th',{scope:'col'},label)))),
     el('tbody',{},rows.length?rows:el('tr',{},el('td',{colSpan:4},'Источники ещё не добавлены.')))));
-  const body=el('div',{},snapshotSectionNav(),el('p',{class:'help'},'Активные снимки включённых источников помогают ИИ подбирать и предлагать рубрики. Проект рубрик утверждается отдельно.'),table);
+  const body=el('div',{},snapshotSectionNav(),
+    el('p',{class:'help'},'Чтобы расширить сохранённое дерево, нажмите «Продолжить исследование». Откроется черновик с имеющимися результатами. «Новый снимок с нуля» открывает пустой черновик.'),
+    el('p',{class:'help'},'Активные снимки включённых источников помогают ИИ подбирать и предлагать рубрики. Проект рубрик утверждается отдельно.'),table);
   if(manage) {
     const name=catalogField('Название','snapshot_source_name','',{required:true,maxLength:200});
     const url=catalogField('Публичный адрес','snapshot_source_url','',{required:true,type:'url',maxLength:2048});
@@ -125,10 +148,15 @@ async function snapshotVersionPage(id) {
   const {snapshot,sections,nodes}=await api(endpoint);
   const manage=has('catalog.manage'),editable=manage&&!snapshot.activated_at;
   const running=sections.filter(s=>s.state==='running').length;
+  const inherited=sections.filter(item=>item.inherited).length;
+  const inheritedEffective=sections.filter(item=>item.inherited&&item.effective).length;
+  const newCompleted=sections.filter(item=>!item.inherited&&item.state==='completed').length;
   const scopeField=catalogField('Область исследования · уровни с новой строки','snapshot_scope','',{tag:'textarea',rows:3,maxLength:2411});
   const scopeInput=scopeField.querySelector('textarea');
+  let invalidatePrompt=()=>{};
   const choose=path=>{
     scopeInput.value=path.join('\n');
+    invalidatePrompt();
     scopeInput.focus();
     scopeInput.scrollIntoView({block:'nearest'});
   };
@@ -141,7 +169,7 @@ async function snapshotVersionPage(id) {
       const lines=[['Оригинальный путь','Русский путь','URL'],...nodes.map(n=>[n.path.join(' / '),n.ru_path.join(' / '),n.source_url])];
       snapshotDownload('taxonomy-'+id+'.csv','\ufeff'+lines.map(row=>row.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
     }},'CSV'));
-  if(manage&&!snapshot.active&&nodes.length&&!running) actions.append(el('button',{type:'button',class:'primary catalog-write',onClick:event=>{
+  if(manage&&!snapshot.active&&nodes.length&&!running) actions.append(el('button',{type:'button',class:(snapshot.activated_at?'':'primary ')+'catalog-write',onClick:event=>{
     const button=event.currentTarget;
     if(!confirm('Сделать эту версию активным снимком для ИИ? Проверьте охват и пробелы.')) return;
     catalogSubmit(button,async()=>{
@@ -149,9 +177,17 @@ async function snapshotVersionPage(id) {
       await renderPage('Снимок активирован.');
     });
   }},'Активировать снимок'));
+  if(manage&&snapshot.activated_at) actions.prepend(continueSnapshotButton(snapshot.id));
   const status=el('p',{class:'notice',role:'status'},snapshot.active?'Активный снимок':snapshot.activated_at?'Архивный снимок':'Черновой снимок',' · В работе: '+running);
   const body=el('div',{},el('p',{},el('a',{href:snapshot.source_url,target:'_blank',rel:'noopener noreferrer'},snapshot.source_url),
-    ' · Создан '+date(snapshot.created_at)),status,actions);
+    ' · Создан '+date(snapshot.created_at)),status,
+    snapshot.continued_from?el('div',{class:'snapshot-continuation-info'},
+      el('strong',{},'Продолжение исследования'),el('p',{},'Основа — ',
+        catalogLink('предыдущий снимок',snapshotPath(snapshot.continued_from)),
+        ' · Унаследовано блоков — '+inherited+' · Новых завершённых исследований — '+newCompleted),
+      el('p',{class:'help'},'Всего рубрик в дереве — '+nodes.length+'. Унаследованных блоков в текущем результате — '+inheritedEffective+'.')):null,
+    actions,
+    manage&&snapshot.activated_at?el('p',{class:'help'},'Продолжение откроет черновик с сохранёнными результатами этой версии. Исследование запускается отдельно через MCP или API. После проверки черновик можно активировать.'):null);
 
   if(editable) {
     const config=await api('/api/research/settings');
@@ -161,8 +197,12 @@ async function snapshotVersionPage(id) {
       try {await navigator.clipboard.writeText(prompt.value);notice('Промпт скопирован.','success');}
       catch {prompt.focus();prompt.select();}
     }},'Скопировать');
+    invalidatePrompt=()=>{prompt.value='';prompt.hidden=copy.hidden=true;};
+    scopeInput.addEventListener('input',invalidatePrompt);
     const prepare=el('button',{type:'button',class:'catalog-write',onClick:()=>catalogSubmit(prepare,async()=>{
-      const result=await api(endpoint+'/prompt',{method:'POST',body:{scope:scope()}});
+      const requested=scope();
+      const result=await api(endpoint+'/prompt',{method:'POST',body:{scope:requested}});
+      if(!prompt.isConnected||JSON.stringify(requested)!==JSON.stringify(scope())) return;
       prompt.value=result.prompt;prompt.hidden=copy.hidden=false;prompt.focus();prompt.select();
     })},'Подготовить задание MCP');
     const launch=el('button',{type:'button',class:'catalog-write',onClick:()=>{
@@ -174,19 +214,26 @@ async function snapshotVersionPage(id) {
       });
     }},'Исследовать через API');
     body.append(el('div',{class:'tax-editor'},el('h3',{},'Исследовать рубрикатор'),scopeField,
-      el('p',{class:'help'},'Пустое поле — верхние уровни. Для продолжения выберите ветвь в дереве или введите полный оригинальный путь.'),
+      el('p',{class:'help'},'Пустое поле — верхние уровни. Для продолжения нажмите «Исследовать ветвь» в дереве или введите полный оригинальный путь.'),
+      el('p',{class:'help'},'Частичное исследование дополняет сохранённые пути. Полная повторная проверка может заменить результаты выбранной области.'),
       el('div',{class:'actions'},prepare),prompt,copy,
       modelField,el('p',{class:'help'},'API: '+config.used+' из '+config.daily_limit+' запусков сегодня.'),
       el('div',{class:'actions'},launch)));
   }
   const history=el('div',{},sections.map(item=>el('div',{class:'snapshot-section'},
     el('div',{class:'toolbar'},el('strong',{},item.scope.join(' / ')||'Верхние уровни'),
-      el('span',{class:'pm-state '+(item.state==='running'?'running':item.state==='failed'?'failed':item.complete?'ready':'review')},
-        item.state==='running'?'В работе':item.state==='failed'?'Ошибка':item.complete?'Полное покрытие':'Частичное покрытие')),
-    el('p',{class:'help'},date(item.started_at)+' · '+(item.model||'MCP')+' · '+item.count+' рубрик'),
+      el('div',{class:'snapshot-section-states'},
+        item.inherited?el('span',{class:'pm-state'},'Унаследовано'):null,
+        el('span',{class:'pm-state '+(item.state==='running'?'running':item.state==='failed'?'failed':item.complete?'ready':'review')},
+          item.state==='running'?'В работе':item.state==='failed'?'Ошибка':item.complete?'Полное покрытие':'Частичное покрытие'),
+        item.state==='completed'&&typeof item.effective==='boolean'?
+          el('span',{class:'pm-state'},item.effective?'В текущем дереве':'В истории'):null)),
+    el('p',{class:'help'},date(item.started_at)+' · '+(item.model||'MCP')+' · '+item.count+' рубрик',
+      item.inherited&&item.origin_snapshot_id?[' · ',catalogLink('Исходный снимок',snapshotPath(item.origin_snapshot_id))]:null),
     item.coverage?el('p',{},item.coverage):null,item.error?el('p',{class:'error'},item.error):null,
     editable?el('button',{type:'button',onClick:()=>choose(item.scope)},'Выбрать область'):null)));
-  body.append(el('details',{open:running>0},el('summary',{},'История исследования · '+sections.length),history),
+  body.append(el('details',{open:running>0},el('summary',{},'История исследования · '+sections.length+
+    (inherited?' · Унаследовано — '+inherited:'')),history),
     el('h3',{},'Дерево рубрик'),snapshotTree(nodes,editable?choose:null));
   const page=section(snapshot.source_name,body,catalogLink('← Снимки рубрикаторов',snapshotPath()));
   page.classList.add('taxonomy-snapshot-panel');

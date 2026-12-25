@@ -19,12 +19,12 @@ const responseSchema=z.object({
   content:z.array(z.object({type:z.string(),text:z.string().optional(),content:z.unknown().optional()})).optional(),
 });
 
-export async function researchSection(options:ResearchOptions,model:string,url:string,branch:string[]):Promise<Section> {
+export async function researchSection(options:ResearchOptions,model:string,url:string,branch:string[],knownPaths:string[][]=[]):Promise<Section> {
   const key=await secret(options,model)?.read();
   if(!key) throw new SearchError('Для модели нет ключа.');
   const claude=providerOf(model)==='anthropic';
-  const input=JSON.stringify({url,scope:branch});
-  const instructions=snapshotPrompt+'\nВерни scope в точности из задания. До 250 путей. Для корня начни с верхних уровней. Для ветви сохраняй полный путь.';
+  const input=JSON.stringify({url,scope:branch,...(knownPaths.length?{known_paths:knownPaths}:{})});
+  const instructions=snapshotPrompt+'\nВерни scope в точности из задания. До 250 путей. Для корня начни с верхних уровней. Для ветви сохраняй полный путь. known_paths — выборка уже наблюдавшихся публичных путей. Ищи новые рубрики и недостающие подветви, не трать поиск на повтор без необходимости. При частичном охвате верни найденные пути с complete=false. complete=true допустимо только после полной повторной проверки области с перечислением всех наблюдавшихся путей; старые пути сохраняй в ответе, если они ещё существуют.';
   const body=claude?{
     model,max_tokens:12000,system:instructions+'\nВерни JSON по схеме: '+JSON.stringify(schema),
     messages:[{role:'user',content:input}],tools:[{type:'web_search_20250305',name:'web_search',max_uses:8}],

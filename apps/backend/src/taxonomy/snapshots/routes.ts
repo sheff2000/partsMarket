@@ -5,7 +5,7 @@ import { secret, type ResearchOptions } from '../../enrichment/queue.js';
 import { providerOf } from '../../enrichment/models.js';
 import { SearchError } from '../../enrichment/search.js';
 import { revision, scope, sourceInput, snapshotPrompt } from './contract.js';
-import { activate, closeInterrupted, editable, mergedNodes, sections, snapshot, sources } from './store.js';
+import { activate, closeInterrupted, continueSnapshot, editable, mergedNodes, sections, snapshot, sources } from './store.js';
 import { researchSection } from './provider.js';
 import { registerRubric } from './rubric.js';
 
@@ -15,9 +15,9 @@ const select=z.strictObject({revision,scope,model:z.string().refine(value=>!!pro
 const daily=`SELECT (SELECT count(*) FROM enrichment.runs WHERE origin='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv'))
   +(SELECT count(*) FROM taxonomy.snapshot_sections WHERE method='api' AND started_at>=date_trunc('day',now(),'Europe/Kyiv')) AS used`;
 
-async function finishSection(pool:pg.Pool,options:ResearchOptions,job:string,id:string,model:string,url:string,branch:string[]) {
+async function finishSection(pool:pg.Pool,options:ResearchOptions,job:string,id:string,model:string,url:string,branch:string[],knownPaths:string[][]) {
   let result,error;
-  try { result=await researchSection(options,model,url,branch); }
+  try { result=await researchSection(options,model,url,branch,knownPaths); }
   catch(e) {error=e instanceof SearchError?e.message:'Не удалось завершить исследование. Повторите запуск ветви.';}
   const c=await pool.connect();
   try {
@@ -70,6 +70,13 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
     const id=uuid.parse(req.params.id),row=await snapshot(c,id,fail),items=await sections(c,id);
     return {snapshot:row,sections:items.map(({nodes,...item})=>({...item,count:nodes.length})),nodes:mergedNodes(items)};
   });
+  write('post','/:id/continue',async(c,req,_res,actor)=>{
+    const id=uuid.parse(req.params.id);
+    z.strictObject({}).parse(req.body);
+    const result=await continueSnapshot(c,id,actor.id,fail);
+    if(!result.reused) await audit(c,actor,'taxonomy.snapshot.continued','taxonomy.snapshots',result.id,'success',{base:id});
+    return result;
+  });
   write('post','/:id/activate',async(c,req,_res,actor)=>{
     const id=uuid.parse(req.params.id),d=z.strictObject({revision}).parse(req.body);
     await activate(c,id,d.revision,actor.id,fail);
@@ -83,7 +90,7 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
       'Создай снимок рубрикатора в локальном MCP partsMarket. '+snapshotPrompt,
       'Сайт: '+row.source_url,'Область: '+JSON.stringify(d.scope),
       'Снимок: '+id,'Запусти при необходимости мост записи только снимка: npm run mcp:bridge -- --snapshot '+id,
-      'Прочитай get_taxonomy_snapshot, затем сохраняй исследованные ветви через save_taxonomy_snapshot_section с актуальной revision и scope. Размер блока — до 250 путей. Не утверждай снимок. Закрой только запущенный тобой мост записи.',
+      'Прочитай get_taxonomy_snapshot с нужным scope и посмотри уже известные пути. Продолжай по недостающим рубрикам и подветвям; частичное повторное исследование дополняет прежний результат. complete=true ставь только при полном повторном охвате области, включая ранее найденные пути. Затем сохраняй исследованные ветви через save_taxonomy_snapshot_section с актуальной revision и scope. Размер блока — до 250 путей. Не утверждай снимок. Закрой только запущенный тобой мост записи.',
     ].join('\n\n')};
   });
   write('post','/:id/research',async(c,req,res,actor)=>{
@@ -94,11 +101,21 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
     if(Number((await c.query(daily)).rows[0].used)>=Number(config.daily_limit)) fail(429,'Дневной лимит исчерпан.');
     const row=await editable(c,id,d.revision,fail);
     await closeInterrupted(c,id);
+    const knownPaths:string[][]=[];
+    let budget=9000;
+    for(const node of mergedNodes(await sections(c,id))) {
+      if(!d.scope.every((name,index)=>name===node.path[index])) continue;
+      const size=JSON.stringify(node.path).length+1;
+      if(size>budget) continue;
+      knownPaths.push(node.path);
+      budget-=size;
+      if(knownPaths.length===100) break;
+    }
     const {rows:[job]}=await c.query(`INSERT INTO taxonomy.snapshot_sections(snapshot_id,scope,method,model,state,actor_id)
       VALUES($1,$2,'api',$3,'running',$4) RETURNING id`,[id,d.scope,d.model,actor.id]);
     await c.query('UPDATE taxonomy.snapshots SET revision=revision+1 WHERE id=$1',[id]);
     await audit(c,actor,'taxonomy.snapshot.research.started','taxonomy.snapshots',id,'success',{job:job.id,model:d.model,scope:JSON.stringify(d.scope)});
-    res.locals.afterCommit=()=>finishSection(pool,options,job.id,id,d.model,row.source_url,d.scope);
+    res.locals.afterCommit=()=>finishSection(pool,options,job.id,id,d.model,row.source_url,d.scope,knownPaths);
     return {id:job.id};
   });
 }
