@@ -89,6 +89,11 @@ function snapshotDeleteDialog(trigger,target,id) {
   const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
   const retry=el('button',{type:'button',hidden:true,onClick:preview},'Перепроверить');
   const remove=el('button',{type:'button',class:'danger',disabled:true,onClick:commit},all?'Удалить источник и версии':'Удалить снимок');
+  const confirmHistory=el('input',{type:'checkbox',onChange:()=>{
+    remove.disabled=!plan?.allowed||loading||committing||!confirmHistory.checked;
+  }});
+  const confirmation=el('label',{class:'check snapshot-delete-confirmation'},confirmHistory,
+    all?'Подтверждаю удаление источника с использованными снимками.':'Подтверждаю удаление использованного снимка.');
   let plan=null,loading=false,committing=false;
   const dialog=el('dialog',{class:'tax-merge','aria-labelledby':title.id,
     onCancel:event=>{if(committing)event.preventDefault();},
@@ -108,6 +113,7 @@ function snapshotDeleteDialog(trigger,target,id) {
   async function preview() {
     if(loading||committing)return;
     loading=true;plan=null;retry.hidden=true;remove.disabled=true;error.hidden=true;
+    confirmHistory.checked=false;confirmHistory.disabled=false;
     info.textContent='Проверяем объём удаления…';details.replaceChildren();
     try {
       const result=await api(endpoint+'/delete-preview',{method:'POST',body:{}});
@@ -123,25 +129,27 @@ function snapshotDeleteDialog(trigger,target,id) {
         result.dependencies?el('p',{class:'help'},'Зависимых версий — '+result.dependencies):null,
         el('p',{class:'help'},'История использования · Классификации — '+history.classifications+
           ' · Обновления проекта — '+history.rubric_updates+' · Согласования групп — '+history.group_rules),
-        el('p',{class:'help'},'Заполненные карточки, утверждённые рубрики и использованный лимит запросов ИИ сохраняются.'),
-        result.allowed?el('p',{},el('strong',{},'Удаление без возможности восстановления.')):null));
+        el('p',{class:'help'},'История исследований, согласованные рубрики, карточки и использованный лимит запросов ИИ сохраняются.'),
+        result.allowed?el('p',{},el('strong',{},'Удаление без возможности восстановления.')):null,
+        result.allowed&&result.requires_history_confirmation?confirmation:null));
       if(!result.allowed)showError(result.blockers);
-      else remove.disabled=false;
+      else remove.disabled=result.requires_history_confirmation;
     } catch(err) {
       if(dialog.open)showError([errorText(err)]);
     } finally {loading=false;}
   }
   async function commit() {
-    if(!plan?.allowed||loading||committing)return;
+    if(!plan?.allowed||loading||committing||(plan.requires_history_confirmation&&!confirmHistory.checked))return;
     committing=true;remove.disabled=cancel.disabled=retry.disabled=true;error.hidden=true;
+    confirmHistory.disabled=true;
     remove.setAttribute('aria-busy','true');
     try {
-      await api(endpoint,{method:'DELETE',body:{token:plan.token}});
+      await api(endpoint,{method:'DELETE',body:{token:plan.token,...(plan.requires_history_confirmation?{confirm_history:true}:{})}});
       if(!dialog.open)return;
       dialog.close();
       await catalogNavigate(snapshotPath(),all?'Источник и его снимки удалены.':'Снимок удалён.');
     } catch(err) {
-      if(dialog.open)showError([errorText(err)]);
+      if(dialog.open){plan=null;confirmHistory.checked=false;showError([errorText(err)]);}
     } finally {
       committing=false;cancel.disabled=retry.disabled=false;
       remove.removeAttribute('aria-busy');

@@ -56,16 +56,21 @@ export function registerSnapshots(route:Route,fail:Fail,audit:Audit,pool:pg.Pool
       return deletionPlan(c,target,uuid.parse(req.params.id),fail);
     });
     write('delete',path,async(c,req,_res,actor)=>{
-      const id=uuid.parse(req.params.id),{token}=z.strictObject({token:z.string().regex(/^[0-9a-f]{64}$/)}).parse(req.body);
+      const id=uuid.parse(req.params.id),{token,confirm_history}=z.strictObject({
+        token:z.string().regex(/^[0-9a-f]{64}$/),confirm_history:z.boolean().optional(),
+      }).parse(req.body);
       const plan=await deletionPlan(c,target,id,fail);
       if(token!==plan.token) fail(409,'Снимок или зависимости изменились. Проверьте условия удаления заново.');
       if(!plan.allowed) fail(409,plan.blockers.join(' '));
+      if(plan.requires_history_confirmation&&!confirm_history)
+        fail(409,'Подтвердите отдельно удаление снимка, использованного в исследованиях или согласовании рубрик.');
       await deleteSnapshot(c,plan);
       await audit(c,actor,'taxonomy.snapshot.'+(target==='source'?'source.':'')+'deleted',
         target==='source'?'taxonomy.snapshot_sources':'taxonomy.snapshots',id,'success',
         {source:plan.source.name,url:plan.source.url,versions:String(plan.versions.length),
           sections:String(plan.observations.sections),paths:String(plan.paths),
-          history:JSON.stringify(plan.history),active:String(plan.versions.some(version=>version.active))});
+          history:JSON.stringify(plan.history),history_confirmed:String(plan.requires_history_confirmation&&confirm_history===true),
+          active:String(plan.versions.some(version=>version.active))});
       return {ok:true};
     });
   }

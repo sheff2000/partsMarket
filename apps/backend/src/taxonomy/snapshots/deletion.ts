@@ -56,9 +56,9 @@ export async function deletionPlan(c:pg.PoolClient,target:Target,id:string,fail:
   if(observations.running) blockers.push('Дождитесь завершения исследований этого снимка.');
   if(classification_running) blockers.push('Дождитесь завершения уже запущенной классификации ИИ.');
   if(dependencies) blockers.push('Другие версии используют эти результаты. Сначала удалите зависимые версии или проверьте удаление источника целиком.');
-  if(history.classifications||history.rubric_updates||history.group_rules)
-    blockers.push('Снимок уже используется в истории классификации или обновлениях рекомендуемого рубрикатора. Для исключения из новых исследований выключите источник.');
-  const plan={target,source,versions,observations,paths,dependencies,history,classification_running,blockers,allowed:!blockers.length};
+  const requires_history_confirmation=Object.values(history).some(count=>count>0);
+  const plan={target,source,versions,observations,paths,dependencies,history,requires_history_confirmation,
+    classification_running,blockers,allowed:!blockers.length};
   const token=createHash('sha256').update(JSON.stringify({...plan,section_ids})).digest('hex');
   return {...plan,token};
 }

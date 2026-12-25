@@ -760,6 +760,8 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .tax-merge::backdrop{background:#0b222bb3}
 .tax-merge .field,.tax-merge select{min-width:0;max-width:100%}
 .tax-merge .actions{justify-content:flex-end;margin-top:18px;gap:10px}
+.snapshot-delete-confirmation{min-height:44px;align-items:center;cursor:pointer;font-weight:600}
+.snapshot-delete-confirmation input{width:17px;height:17px;margin:0;flex:none}
 .tax-plan:not(:empty){border-top:1px solid #dce2e7;padding-top:16px}
 .tax-plan p{margin:0 0 10px}
 .tax-plan details{margin-bottom:12px;font-size:14px}

@@ -65,7 +65,7 @@ function taxonomyRecommendationEvidence(entry,shownPath=entry.path) {
       const original=reference.path.join(' / '),translated=reference.ru_path.join(' / ');
       const source=[reference.source_name,reference.snapshot_date,reference.complete===false?'Частичный охват':null].filter(Boolean).join(' · ');
       return el('div',{class:'tax-recommendation-source'},
-        el('div',{},reference.snapshot_id?catalogLink(source,snapshotPath(reference.snapshot_id),{target:'_blank',rel:'noopener noreferrer'}):source,
+        el('div',{},reference.current&&reference.snapshot_id?catalogLink(source,snapshotPath(reference.snapshot_id),{target:'_blank',rel:'noopener noreferrer'}):source,
           /^https?:\/\//i.test(reference.source_url||'')?[' · ',el('a',{href:reference.source_url,target:'_blank',rel:'noopener noreferrer'},'Страница источника')]:null),
         taxonomyPathKey(reference.ru_path)!==taxonomyPathKey(shownPath)?el('div',{},translated):null,
         original!==translated?el('div',{},'Оригинал — '+original):null,

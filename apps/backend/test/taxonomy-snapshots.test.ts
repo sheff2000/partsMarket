@@ -257,18 +257,39 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     assert.ok(!failedSection.error.includes('synthetic private'));
     assert.deepEqual(failure.nodes,beforeFailure.nodes);
 
-    // Historical evidence stays intact and prevents removal of an already used version.
-    await request(endpoint+'/rubric/updates','POST',{scope:[]});
+    // Used versions require a separate confirmation; their self-contained evidence survives deletion.
+    const prepared=await request(endpoint+'/rubric/updates','POST',{scope:[]});
+    const history=(await db.query('SELECT context FROM taxonomy.rubric_updates WHERE id=$1',[prepared.id])).rows[0].context;
+    const groupAudit=(await db.query("SELECT details FROM staff.audit_events WHERE event_code='taxonomy.group_rule.accepted' AND resource_id=$1",[rule.type_id])).rows[0].details;
+    const beforeUsedQuota=(await request('/api/research/settings')).used;
     const used=await request(endpoint+'/'+first.id+'/delete-preview','POST',{});
-    assert.equal(used.allowed,false);
+    assert.equal(used.allowed,true);
+    assert.equal(used.requires_history_confirmation,true);
     assert.equal(used.history.classifications,1);
     assert.equal(used.history.group_rules,1);
     await request(endpoint+'/'+first.id,'DELETE',{token:used.token},409);
+    await request(endpoint+'/'+first.id,'DELETE',{token:used.token,confirm_history:false},409);
+    await request(endpoint+'/'+first.id,'DELETE',{token:used.token,confirm_history:true});
+    await request(endpoint+'/'+first.id,'GET',undefined,404);
+    await call('get_taxonomy_snapshot',{snapshot_id:first.id},true);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.snapshot_sections WHERE snapshot_id=$1',[first.id])).rows[0].n,0);
+    assert.equal((await request(endpoint+'/'+second.id)).snapshot.active,true);
     const usedSource=await request(endpoint+'/sources/'+source.id+'/delete-preview','POST',{});
-    assert.equal(usedSource.allowed,false);
+    assert.equal(usedSource.allowed,true);
+    assert.equal(usedSource.requires_history_confirmation,true);
     assert.equal(usedSource.history.rubric_updates,1);
     await request(endpoint+'/sources/'+source.id,'DELETE',{token:usedSource.token},409);
+    await request(endpoint+'/sources/'+source.id,'DELETE',{token:usedSource.token,confirm_history:true});
+    assert.equal((await request(endpoint)).sources.some((item:Json)=>item.id===source.id),false);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.snapshots WHERE source_id=$1',[source.id])).rows[0].n,0);
+    assert.equal((await call('get_taxonomy_references',{query:'Насос'})).items.length,0);
     assert.deepEqual((await db.query('SELECT result FROM enrichment.runs WHERE id=$1',[saved.run_id])).rows[0].result,evidence);
+    assert.deepEqual((await db.query('SELECT context FROM taxonomy.rubric_updates WHERE id=$1',[prepared.id])).rows[0].context,history);
+    assert.deepEqual((await call('get_rubric_update',{update_id:prepared.id,kind:'references',detail:true})).items,history.references);
+    assert.deepEqual((await db.query("SELECT details FROM staff.audit_events WHERE event_code='taxonomy.group_rule.accepted' AND resource_id=$1",[rule.type_id])).rows[0].details,groupAudit);
+    assert.equal((await request('/api/research/settings')).used,beforeUsedQuota);
+    assert.deepEqual((await db.query('SELECT category_id FROM taxonomy.type_categories WHERE type_id=$1 ORDER BY category_id',[rule.type_id])).rows.map(r=>r.category_id),[...rule.category_ids].sort());
+    assert.equal((await db.query("SELECT details->>'history_confirmed' AS confirmed FROM staff.audit_events WHERE event_code='taxonomy.snapshot.source.deleted' AND resource_id=$1",[source.id])).rows[0].confirmed,'true');
 
     // An independent unused source can be deleted, including all continuations,
     // while API accounting and ordinary catalog records survive.
@@ -277,6 +298,7 @@ it('keeps external snapshots isolated, validates provider evidence and applies o
     const victimEndpoint=endpoint+'/'+victim.id;
     const emptyPlan=await request(victimEndpoint+'/delete-preview','POST',{});
     assert.equal(emptyPlan.allowed,true);
+    assert.equal(emptyPlan.requires_history_confirmation,false);
     const section=(await db.query(`INSERT INTO taxonomy.snapshot_sections(snapshot_id,scope,method,model,state,actor_id)
       VALUES($1,'{}','api','gpt-5.4-mini','running',$2) RETURNING id`,[victim.id,actor])).rows[0].id;
     await request(victimEndpoint,'DELETE',{token:emptyPlan.token},409);
