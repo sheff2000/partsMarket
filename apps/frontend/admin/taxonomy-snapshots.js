@@ -320,6 +320,61 @@ function rubricUpdateHistory(updates) {
         update.state==='completed'?el('p',{class:'help'},'Принято — '+update.accepted_count+' из '+update.change_count):null)))));
 }
 
+function rubricLinkDialog(page,node,projectPath,data,onSaved,returnFocus) {
+  const catalog=data.catalog||[],byId=new Map(catalog.map(category=>[category.id,category]));
+  const linked=new Map(data.nodes.filter(item=>item.category_id&&item.code!==node.code).map(item=>[item.category_id,item.ru]));
+  const title=el('h2',{id:'rubric-link-title'},node.category_id?'Изменить связь с каталогом':'Связать с существующей категорией');
+  const searchField=catalogField('Поиск действующей категории','rubric_link_search','',
+    {type:'search',placeholder:'Название или полный путь'});
+  const search=searchField.querySelector('input');
+  const select=el('select',{id:'rubric-link-category',required:true});
+  const categoryField=el('div',{class:'field'},el('label',{htmlFor:select.id},'Действующая категория'),select);
+  const found=el('p',{class:'help',role:'status'}),result=el('p',{class:'rubric-link-target',role:'status'});
+  const error=el('div',{class:'notice error',role:'alert',tabIndex:-1});
+  const save=el('button',{type:'submit',class:'primary'},node.category_id?'Изменить связь':'Связать');
+  const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
+  const current=byId.get(node.category_id);
+  const label=category=>category.names?.join(' / ')||category.path;
+  let selected=node.category_id||'',busy=false;
+  function showChoice() {
+    selected=select.value;
+    const target=byId.get(selected);
+    save.disabled=busy||!target||selected===node.category_id||linked.has(selected);
+    result.textContent=target?'Будет связано с — '+label(target):'';
+  }
+  function filter() {
+    const matches=catalog.filter(category=>taxonomyMatches(label(category),search.value));
+    const visible=matches.some(category=>category.id===selected)||!byId.has(selected)?matches:[byId.get(selected),...matches];
+    select.replaceChildren(el('option',{value:''},'Выберите категорию'),...visible.map(category=>el('option',
+      {value:category.id,disabled:linked.has(category.id)},label(category)+(linked.has(category.id)?' · Уже связана с «'+linked.get(category.id)+'»':''))));
+    select.value=selected;
+    found.textContent='Найдено — '+matches.length+' из '+catalog.length;
+    showChoice();
+  }
+  search.addEventListener('input',filter);select.addEventListener('change',showChoice);
+  const form=el('form',{onSubmit:async event=>{
+    event.preventDefault();
+    const target=byId.get(select.value);
+    if(save.disabled||busy||!target)return;
+    busy=save.disabled=cancel.disabled=true;select.disabled=search.disabled=true;error.textContent='';
+    save.setAttribute('aria-busy','true');
+    try {
+      await api(snapshotsEndpoint+'/rubric/'+encodeURIComponent(node.code)+'/link',{method:'POST',body:{
+        revision:node.revision,category_id:target.id,category_revision:target.revision}});
+      if(!page.isConnected)return;
+      try {await onSaved();} catch(err) {notice('Связь сохранена. Обновите страницу. '+errorText(err),'error');}
+      dialog.close();
+    } catch(err) {error.textContent=errorText(err);error.focus();}
+    finally {busy=cancel.disabled=select.disabled=search.disabled=false;save.removeAttribute('aria-busy');showChoice();}
+  }},el('p',{},el('strong',{},'В проекте — '),projectPath.join(' / ')),
+    node.category_id?el('p',{class:'help'},'Текущая связь — '+(current?label(current):node.category_path||'Не найдена')):null,
+    el('p',{class:'help'},'Меняется соответствие в проекте рубрикатора. Действующие категории, привязки карточек и дочерние связи сохраняются.'),
+    error,searchField,categoryField,found,result,el('div',{class:'actions'},save,cancel));
+  const dialog=el('dialog',{class:'tax-merge rubric-link-dialog','aria-labelledby':title.id,
+    onCancel:event=>{if(busy)event.preventDefault();},onClose:()=>{dialog.remove();returnFocus()?.focus();}},title,form);
+  filter();page.append(dialog);dialog.showModal();search.focus();
+}
+
 async function recommendedRubricPage() {
   const endpoint=snapshotsEndpoint+'/rubric',manage=has('catalog.manage');
   let data=await api(endpoint),nodes=data.nodes;
@@ -457,6 +512,10 @@ async function recommendedRubricPage() {
             el('small',{class:'muted'},'В каталоге — '+node.category_path):null));
       const action=manage&&!node.category_id?el('button',{type:'button','aria-label':'Изменить названия «'+node.ru+'»',
         onClick:()=>edit(node)},'Изменить'):null;
+      const link=manage?el('button',{type:'button','aria-label':(node.category_id?'Изменить связь «':'Связать с существующей «')+node.ru+'»',
+        onClick:()=>rubricLinkDialog(page,node,paths.get(node.code).ru,data,async()=>{
+          await refresh();status('Связь рубрики сохранена.','success');
+        },()=>controls.get(node.code)?.link||search)},node.category_id?'Изменить связь':'Связать с существующей'):null;
       const branchAction=manage&&children.has(node.code)&&pending.length?el('button',{type:'button',
         title:'Изменить выбор всей ветви, включая скрытые подрубрики.',onClick:()=>{
           const all=pending.every(code=>selected.has(code));
@@ -482,11 +541,11 @@ async function recommendedRubricPage() {
           disclose.textContent=open?'▾':'▸';
         }},opened?'▾':'▸'):el('span',{'aria-hidden':'true'});
       if(container) container.hidden=!opened;
-      controls.set(node.code,{checkbox,branch:branchAction,pending,edit:action});
+      controls.set(node.code,{checkbox,branch:branchAction,pending,edit:action,link});
       return el('li',{},el('div',{class:'rubric-row'},disclose,label,
         el('div',{class:'rubric-node-actions'},
           el('span',{class:'pm-state '+(node.category_id?'ready':'review')},node.category_id?'Утверждена':'На согласовании'),
-          branchAction,action)),container);
+          branchAction,action,link)),container);
     }
     const roots=(children.get(null)||[]).filter(node=>visible.has(node.code)).map(item);
     tree.replaceChildren(roots.length?el('ul',{},roots):el('p',{class:'muted'},nodes.length?'Ничего не найдено.':'Рекомендуемый рубрикатор пока пуст.'));
@@ -677,7 +736,9 @@ function rubricChangeSources(sources=[]) {
 async function rubricUpdatePage(id) {
   const endpoint=rubricUpdatesEndpoint+'/'+encodeURIComponent(id),manage=has('catalog.manage');
   let data=await api(endpoint),update=data.update,busy=false;
-  const selected=new Set();
+  const selected=new Set(),expanded=new Set(),searchCollapsed=new Set();
+  let query='',showWholeTree=false;
+  const pathKey=path=>JSON.stringify(path.map(value=>value.trim().toLowerCase()));
   const status=el('div',{class:'notice',role:'status',tabIndex:-1});
   const metadata=el('div');
   const stage=el('div');
@@ -754,41 +815,326 @@ async function rubricUpdatePage(id) {
     const pending=new Set(available.map(change=>change.id));
     for(const id of selected) if(!pending.has(id)) selected.delete(id);
     const count=el('strong',{role:'status'});
-    const checks=new Map();
+    const tree=el('div',{class:'rubric-tree rubric-update-tree'}),found=el('p',{class:'help',role:'status'});
+    const checks=new Map(),branchChecks=[];
+    const searchField=catalogField('Поиск по названиям RU / UA','rubric_update_search',query,
+      {type:'search',placeholder:'Название или полный путь'});
+    const search=searchField.querySelector('input');
+    const whole=el('input',{type:'checkbox',checked:showWholeTree,onChange:event=>{
+      showWholeTree=event.target.checked;renderTree();
+    }});
+    let foundIds=new Set();
+    const nodes=new Map(),roots=[];
+    function insertPath(path,ukPath=[]) {
+      let parent=null;
+      for(let index=0;index<path.length;index++) {
+        const key=pathKey(path.slice(0,index+1));
+        let node=nodes.get(key);
+        if(!node) {
+          node={key,parent,name:path[index],uk:ukPath[index],path:path.slice(0,index+1),ukPath:ukPath.slice(0,index+1),changes:[],children:[]};
+          nodes.set(key,node);
+          (parent?parent.children:roots).push(node);
+        } else if(!node.uk&&ukPath[index]) {
+          node.uk=ukPath[index];node.ukPath=ukPath.slice(0,index+1);
+        }
+        parent=node;
+      }
+      return parent;
+    }
+    for(const entry of data.parents?.project||[]) insertPath(entry.path,entry.uk_path).project=entry;
+    for(const entry of data.parents?.catalog||[]) insertPath(entry.path,entry.uk_path).catalog=entry;
+    for(const change of data.changes) insertPath(change.path,change.uk_path).changes.push(change);
+    function prepareNode(node) {
+      node.children.forEach(prepareNode);
+      node.children.sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+      node.allIds=[...node.changes.map(change=>change.id),...node.children.flatMap(child=>child.allIds)];
+      node.pending=node.allIds.filter(id=>pending.has(id));
+    }
+    roots.forEach(prepareNode);
+    roots.sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+    const expandAll=el('button',{type:'button',onClick:()=>{
+      for(const node of nodes.values()) if(node.children.length) expanded.add(node.key);
+      searchCollapsed.clear();renderTree();
+    }},'Развернуть все');
+    const collapseAll=el('button',{type:'button',onClick:()=>{
+      expanded.clear();for(const node of nodes.values()) if(node.children.length) searchCollapsed.add(node.key);
+      renderTree();
+    }},'Свернуть все');
     const previewButton=el('button',{type:'button',class:'primary catalog-write',disabled:true,onClick:preview},'Проверить выбранные изменения');
     const selectAll=el('button',{type:'button',onClick:()=>{
-      for(const item of available) selected.add(item.id);
+      for(const id of foundIds) selected.add(id);
       sync();
       if(selectAll.disabled) previewButton.focus();
     }},'Выбрать все');
-    const clear=el('button',{type:'button',onClick:()=>{selected.clear();sync();selectAll.focus();}},'Снять выбор');
+    const clear=el('button',{type:'button',onClick:()=>{selected.clear();sync();(selectAll.disabled?search:selectAll).focus();}},'Снять выбор');
     function sync() {
       for(const [id,check] of checks) check.checked=selected.has(id);
+      for(const {node,button} of branchChecks) {
+        const remaining=node.pending.filter(id=>!selected.has(id)).length;
+        button.textContent=remaining?'Выбрать ветвь · '+remaining:'Снять выбор ветви';
+        button.setAttribute('aria-label',(remaining?'Выбрать ветвь «':'Снять выбор ветви «')+node.name+'»'+(remaining?' · '+remaining:''));
+      }
       count.textContent='Выбрано — '+selected.size+' из '+available.length;
       previewButton.disabled=clear.disabled=!selected.size;
-      selectAll.disabled=!available.length||selected.size===available.length;
+      const foundCount=[...foundIds].filter(id=>!selected.has(id)).length;
+      selectAll.disabled=!foundCount;
+      selectAll.textContent=(query.trim()?'Выбрать найденные':'Выбрать все')+' · '+foundCount;
     }
-    const list=el('ul',{class:'rubric-change-list'},data.changes.map(change=>{
+
+    function catalogContext(node) {
+      const actual=node.catalog?.catalog_path||node.project?.catalog_path;
+      return actual&&pathKey(actual)!==pathKey(node.path)?el('small',{},'В каталоге — '+actual.join(' / ')):null;
+    }
+    function changeLabel(change,node) {
       const check=manage&&!change.accepted?el('input',{type:'checkbox',checked:selected.has(change.id),
         'aria-label':'Выбрать изменение «'+change.path.join(' / ')+'»',onChange:event=>{
           if(event.target.checked) selected.add(change.id);else selected.delete(change.id);
           sync();
         }}):null;
       if(check) checks.set(change.id,check);
-      return el('li',{class:'rubric-change-row'},
-        check?el('label',{class:'rubric-change-check'},check,el('span',{},rubricChangeLabels[change.kind])):
-          el('div',{class:'rubric-change-check'},el('span',{},rubricChangeLabels[change.kind])),
-        el('div',{class:'rubric-change-content'},rubricChangePaths(change),
-          el('p',{class:'rubric-change-reason'},change.reason),rubricChangeSources(change.sources)),
-        el('span',{class:'pm-state '+(change.accepted?'ready':'review')},change.accepted?'Принято':'На согласовании'));
-    }));
+      return el(check?'label':'div',{class:'rubric-node-label'},check,
+        el('span',{class:'rubric-node-names'},el('strong',{lang:'ru'},change.path.at(-1)),
+          el('small',{lang:'uk'},change.uk_path.at(-1)),catalogContext(node)));
+    }
+    function changeActions(change) {
+      return [el('span',{class:'pm-state '+(change.accepted?'ready':'review')},rubricChangeLabels[change.kind]),
+        change.edited?el('span',{class:'pm-state review'},'Изменено'):null,
+        change.accepted?el('span',{class:'pm-state ready'},'Принято'):null,
+        manage&&!change.accepted?el('button',{type:'button','data-rubric-edit':change.id,
+          'aria-label':'Изменить предложение «'+change.path.join(' / ')+'»',onClick:()=>editProposal(change)},'Изменить'):null];
+    }
+    function changeDetails(change) {
+      return el('details',{class:'rubric-proposal-details'},el('summary',{},
+        'Обоснование'+(change.sources?.length?' · Источников — '+change.sources.length:'')),
+        rubricChangePaths(change),change.edited&&change.original?el('p',{class:'help'},'Исходное предложение ИИ — '+change.original.path.join(' / ')):null,
+        el('p',{class:'rubric-change-reason'},change.reason),rubricChangeSources(change.sources));
+    }
+    function currentBadge(node) {
+      return node.catalog?el('span',{class:'pm-state ready'},'В каталоге'):
+        node.project?el('span',{class:'pm-state'},'В проекте'):
+        !node.changes.length?el('span',{class:'muted rubric-context-label'},'Предложенный уровень'):null;
+    }
+    function renderTree() {
+      checks.clear();branchChecks.length=0;
+      const visible=new Set();foundIds=new Set();
+      const term=query.trim();
+      for(const node of nodes.values()) {
+        if(!showWholeTree&&!node.allIds.length) continue;
+        const text=[...node.path,...node.ukPath,...(node.catalog?.catalog_path||[]),...(node.project?.catalog_path||[]),
+          ...node.changes.flatMap(change=>[...change.uk_path,...(change.original?.path||[]),...(change.original?.uk_path||[]),...change.from_path])].join(' ');
+        if(!taxonomyMatches(text,term)) continue;
+        for(const change of node.changes) if(pending.has(change.id)) foundIds.add(change.id);
+        for(let item=node;item;item=item.parent) visible.add(item.key);
+      }
+      function renderNode(node) {
+        const children=node.children.filter(child=>visible.has(child.key));
+        const single=node.changes.length===1?node.changes[0]:null;
+        const levelProposal=manage&&!node.project&&!node.catalog&&!node.changes.length?
+          data.changes.find(change=>change.kind==='add'&&node.pending.includes(change.id)&&
+            pathKey((change.original||change).path.slice(0,node.path.length))===node.key):null;
+        const levelAction=levelProposal?el('button',{type:'button',
+          'aria-label':'Использовать уровень «'+node.name+'»',title:'Подготовить только этот уровень из предложенного пути.',
+          onClick:()=>editProposal(levelProposal,node.path.length-1)},'Использовать уровень'):null;
+        const linkAction=manage&&node.project?el('button',{type:'button','data-rubric-link':node.project.id,
+          'aria-label':'Связь с каталогом «'+node.name+'»',onClick:async()=>{
+            if(busy)return;
+            busy=linkAction.disabled=true;
+            try {
+              const current=await api(snapshotsEndpoint+'/rubric');
+              const projectNode=current.nodes.find(item=>item.code===node.project.id);
+              if(!page.isConnected)return;
+              if(!projectNode) {showStatus('Рубрика проекта изменилась. Обновите дерево.','error');return;}
+              const byCode=new Map(current.nodes.map(item=>[item.code,item])),projectPath=[];
+              for(let item=projectNode;item;item=byCode.get(item.parent_code)) projectPath.unshift(item.ru);
+              rubricLinkDialog(page,projectNode,projectPath,current,async()=>{
+                await refresh(true);showStatus('Связь рубрики сохранена.','success');
+              },()=>[...stage.querySelectorAll('[data-rubric-link]')].find(button=>button.dataset.rubricLink===projectNode.code)||search);
+            } catch(err) {if(page.isConnected)showStatus(errorText(err),'error');}
+            finally {busy=linkAction.disabled=false;}
+          }},node.project.catalog_path?'Связь с каталогом':'Связать с существующей'):null;
+        const isOpen=term?!searchCollapsed.has(node.key):expanded.has(node.key);
+        const list=children.length?el('ul',{class:'rubric-tree-children',hidden:!isOpen},children.map(renderNode)):null;
+        const disclose=list?el('button',{type:'button',class:'rubric-disclose','aria-expanded':String(isOpen),
+          'aria-label':(isOpen?'Свернуть':'Развернуть')+' ветвь «'+node.name+'»',onClick:()=>{
+            const open=list.hidden;list.hidden=!open;
+            if(term) {if(open) searchCollapsed.delete(node.key);else searchCollapsed.add(node.key);}
+            else if(open) expanded.add(node.key);else expanded.delete(node.key);
+            disclose.setAttribute('aria-expanded',String(open));disclose.textContent=open?'▾':'▸';
+            disclose.setAttribute('aria-label',(open?'Свернуть':'Развернуть')+' ветвь «'+node.name+'»');
+          }},isOpen?'▾':'▸'):el('span',{'aria-hidden':'true'});
+        const groupSelect=manage&&node.children.length&&node.pending.length?el('button',{type:'button',
+          title:'Выбор всех предложений ветви, включая скрытые подрубрики.',onClick:()=>{
+            const all=node.pending.every(id=>selected.has(id));
+            for(const id of node.pending) {if(all) selected.delete(id);else selected.add(id);}
+            sync();
+          }}):null;
+        if(groupSelect) branchChecks.push({node,button:groupSelect});
+        return el('li',{},el('div',{class:'rubric-row'},disclose,
+          single?changeLabel(single,node):el('div',{class:'rubric-node-label'},el('span',{class:'rubric-node-names'},
+            el('strong',{lang:'ru'},node.name),node.uk?el('small',{lang:'uk'},node.uk):null,catalogContext(node))),
+          el('div',{class:'rubric-node-actions'},currentBadge(node),single?changeActions(single):null,levelAction,linkAction,
+            node.children.length&&node.allIds.length?el('span',{class:'muted rubric-context-label'},'Изменений — '+node.allIds.length):null,groupSelect)),
+          single?changeDetails(single):node.changes.map(change=>el('div',{class:'rubric-multiple-change'},
+            el('div',{class:'rubric-row'},el('span',{'aria-hidden':'true'}),changeLabel(change,node),
+              el('div',{class:'rubric-node-actions'},changeActions(change))),changeDetails(change))),list);
+      }
+      const rendered=roots.filter(node=>visible.has(node.key)).map(renderNode);
+      tree.replaceChildren(rendered.length?el('ul',{},rendered):el('p',{class:'muted'},'Ничего не найдено.'));
+      found.textContent=term?'Найдено предложений на согласовании — '+foundIds.size:
+        'Раскройте ветвь для просмотра предложений.';
+      expandAll.disabled=collapseAll.disabled=!rendered.length;
+      sync();
+    }
+    search.addEventListener('input',()=>{query=search.value;searchCollapsed.clear();renderTree();});
     stage.replaceChildren(el('div',{class:'rubric-update-step'},el('h3',{},'Предложенные изменения · '+data.changes.length),
       el('p',{class:'help'},'Принято — '+(data.changes.length-available.length)+' · На согласовании — '+available.length),
-      update.note?el('p',{class:'rubric-update-note'},update.note):null,
+      update.note?el('details',{class:'rubric-update-note'},el('summary',{},'Выводы исследования'),el('p',{},update.note)):null,
+      data.changes.length?el('div',{class:'rubric-update-filters'},searchField,
+        el('label',{class:'check'},whole,'Показать весь рубрикатор'),
+        el('div',{class:'actions rubric-view-actions'},expandAll,collapseAll),found):null,
       manage&&available.length?el('div',{class:'rubric-selection'},count,el('div',{class:'actions'},selectAll,clear,previewButton),
-        el('p',{class:'help'},'Утверждение изменит проект рубрикатора. Создание действующих категорий согласуется отдельно.')):null,
-      data.changes.length?list:el('p',{class:'help'},'Изменения не предложены.')));
-    sync();
+        el('p',{class:'help'},'Редактируйте пути перед проверкой. Действующий справочник согласуется отдельно.')):null,
+      data.changes.length?tree:el('p',{class:'help'},'Изменения не предложены.')));
+    renderTree();
+
+    function editProposal(change,initialLevel) {
+      const original=change.original||change;
+      const addition=original.kind==='add';
+      const revision=update.revision;
+      let saving=false;
+      const parentOptions=new Map();
+      for(const kind of ['project','catalog']) for(const entry of data.parents?.[kind]||[]) {
+        parentOptions.set(kind+':'+entry.id,{...entry,kind});
+      }
+      function parentLabel(entry) {
+        const actual=entry.catalog_path||entry.path;
+        if(pathKey(entry.path)===pathKey(actual)) return entry.path.join(' / ');
+        return entry.kind==='project'?entry.path.join(' / ')+' (в каталоге: '+actual.join(' / ')+')':
+          actual.join(' / ')+' (в проекте: '+entry.path.join(' / ')+')';
+      }
+      const levelField=addition?catalogSelect('Уровень исходного предложения','rubric_edit_level',
+        original.path.map((name,index)=>[String(index),(index+1)+'. '+name]),String(original.path.length-1)):null;
+      const levelInput=levelField?.querySelector('select');
+      const suffix=addition?el('input',{type:'checkbox'}):null;
+      const suffixLabel=addition?el('label',{class:'check'},suffix,'Вместе с оставшимися подуровнями'):null;
+      const parentSelect=el('select',{id:'rubric-edit-parent',name:'parent'},
+        el('option',{value:'manual'},'Указать полный путь вручную'),el('option',{value:'root'},'Корень рубрикатора'),
+        ...['project','catalog'].map(kind=>el('optgroup',{label:kind==='project'?'Рекомендуемый проект':'Действующий каталог'},
+          [...parentOptions].filter(([,entry])=>entry.kind===kind).map(([value,entry])=>el('option',{value},
+            parentLabel(entry))))));
+      const initialParent=change.parent?change.parent.kind+':'+change.parent.id:'manual';
+      parentSelect.value=initialLevel===undefined&&parentOptions.has(initialParent)?initialParent:'manual';
+      const parentField=el('div',{class:'field'},el('label',{htmlFor:parentSelect.id},'Родительская рубрика'),parentSelect);
+      const parentSearch=el('input',{type:'search',placeholder:'Найти родительскую рубрику',
+        'aria-label':'Поиск родительской рубрики',onInput:()=>{
+          for(const option of parentSelect.options) {
+            const entry=parentOptions.get(option.value);
+            option.hidden=Boolean(entry)&&!taxonomyMatches([...entry.path,...entry.uk_path,...(entry.catalog_path||[])].join(' '),
+              parentSearch.value)&&option.value!==parentSelect.value;
+          }
+        }});
+      parentField.insertBefore(parentSearch,parentSelect);
+      const fields=el('div',{class:'rubric-edit-levels'});
+      const warning=el('p',{class:'help'}),targetPreview=el('p',{class:'rubric-edit-target',role:'status'});
+      const error=el('div',{class:'notice error',role:'alert',tabIndex:-1});
+      const save=el('button',{type:'submit',class:'primary'},'Сохранить изменение');
+      const reset=el('button',{type:'button',onClick:()=>submit(true),hidden:!change.edited},'Вернуть предложение ИИ');
+      const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
+      const title=el('h2',{id:'rubric-proposal-edit-title'},'Изменить предложение');
+      const activeParent=()=>parentOptions.get(parentSelect.value);
+      let prefixLength=activeParent()?.path.length??(change.path.length-1);
+      let rows=change.path.map((ru,index)=>({ru,uk:change.uk_path[index]||''}));
+      function readRows() {
+        return [...fields.querySelectorAll('.rubric-edit-level')].map(row=>({
+          ru:row.querySelector('input[lang=ru]').value.trim(),uk:row.querySelector('input[lang=uk]').value.trim()
+        }));
+      }
+      function updatePreview() {
+        const levels=readRows();
+        targetPreview.textContent='Итоговый путь: '+levels.map(row=>row.ru||'…').join(' / ');
+        warning.textContent=levels.some((row,index)=>index<(activeParent()?.path.length||0)&&!row.uk)?
+          'У родителя отсутствует украинский перевод. Заполните недостающие названия UA.':'';
+      }
+      function renderLevels() {
+        const parent=activeParent(),locked=parent?.path.length||0;
+        fields.replaceChildren(...rows.map((row,index)=>{
+          const fixed=index<locked;
+          const ru=catalogField('Уровень '+(index+1)+' · RU','rubric_path_ru_'+index,row.ru,
+            {lang:'ru',required:true,maxLength:200,readOnly:fixed});
+          const uk=catalogField('Уровень '+(index+1)+' · UA','rubric_path_uk_'+index,row.uk,
+            {lang:'uk',required:true,maxLength:200,readOnly:fixed&&Boolean(parent.uk_path[index])});
+          const remove=el('button',{type:'button','aria-label':'Удалить уровень '+(index+1),
+            disabled:fixed||rows.length<=locked+1,onClick:()=>{
+              rows=readRows();rows.splice(index,1);
+              if(index<prefixLength) prefixLength--;
+              prefixLength=Math.min(prefixLength,rows.length-1);
+              renderLevels();fields.querySelectorAll('input[lang=ru]')[Math.min(index,rows.length-1)]?.focus();
+            }},'Удалить');
+          return el('div',{class:'rubric-edit-level'},ru,uk,fixed?null:remove);
+        }));
+        if(rows.length<12) fields.append(el('button',{type:'button',class:'rubric-add-level',onClick:()=>{
+          rows=readRows();rows.push({ru:'',uk:''});renderLevels();fields.querySelectorAll('input[lang=ru]')[rows.length-1]?.focus();
+        }},'Добавить уровень'));
+        updatePreview();
+      }
+      fields.addEventListener('input',updatePreview);
+      function parentRows(parent) {
+        return parent.path.map((ru,index)=>({ru,uk:parent.uk_path[index]||''}));
+      }
+      function applyParent() {
+        rows=readRows();const part=rows.slice(prefixLength),parent=activeParent();
+        if(parent) {rows=[...parentRows(parent),...part];prefixLength=parent.path.length;}
+        else if(parentSelect.value==='root') {rows=part;prefixLength=0;}
+        renderLevels();
+      }
+      parentSelect.addEventListener('change',applyParent);
+      function chooseLevel() {
+        const index=Number(levelInput.value),end=suffix.checked?original.path.length:index+1,parent=activeParent();
+        const originalRows=original.path.map((ru,index)=>({ru,uk:original.uk_path[index]||''}));
+        const prefix=parent?parentRows(parent):parentSelect.value==='root'?[]:originalRows.slice(0,index);
+        prefixLength=prefix.length;rows=[...prefix,...originalRows.slice(index,end)];
+        suffix.disabled=index===original.path.length-1;
+        renderLevels();
+      }
+      if(levelInput) {
+        if(initialLevel!==undefined) levelInput.value=String(initialLevel);
+        suffix.disabled=Number(levelInput.value)===original.path.length-1;
+        levelInput.addEventListener('change',chooseLevel);suffix.addEventListener('change',chooseLevel);
+      }
+      async function submit(restore=false) {
+        if(saving) return;
+        const levels=readRows();
+        if(!restore&&(!levels.length||levels.length>12||levels.some(row=>!row.ru||!row.uk))) {
+          error.textContent='Укажите от одного до 12 уровней полного пути. Заполните названия RU и UA.';error.focus();return;
+        }
+        const parent=activeParent();
+        saving=save.disabled=reset.disabled=cancel.disabled=true;error.textContent='';busy=true;
+        save.setAttribute('aria-busy','true');
+        try {
+          await api(endpoint+'/changes/'+encodeURIComponent(change.id),{method:'PUT',body:restore?{revision,reset:true}:{revision,
+            path:levels.map(row=>row.ru),uk_path:levels.map(row=>row.uk),parent:parent?{kind:parent.kind,id:parent.id}:null}});
+          if(!page.isConnected) return;
+          const path=restore?original.path:levels.map(row=>row.ru);
+          for(let index=1;index<path.length;index++) expanded.add(pathKey(path.slice(0,index)));
+          searchCollapsed.clear();
+          busy=false;
+          const refreshed=await refresh(true);
+          dialog.close();
+          showStatus(refreshed?'Предложение обновлено.':'Изменение сохранено. Нажмите «Обновить», чтобы загрузить результат.',refreshed?'success':'error');
+        } catch(err) {error.textContent=errorText(err);error.focus();}
+        finally {saving=busy=save.disabled=reset.disabled=cancel.disabled=false;save.removeAttribute('aria-busy');}
+      }
+      const form=el('form',{onSubmit:event=>{event.preventDefault();submit();}},
+        el('p',{class:'help'},'Предложение ИИ — '+original.path.join(' / ')),
+        original.from_path?.length?el('p',{class:'help'},'Исходная ветвь — '+original.from_path.join(' / ')):null,
+        levelField,suffixLabel,parentField,error,fields,warning,targetPreview,el('div',{class:'actions'},save,reset,cancel));
+      const dialog=el('dialog',{class:'tax-merge rubric-proposal-edit','aria-labelledby':title.id,
+        onCancel:event=>{if(saving)event.preventDefault();},onClose:()=>{
+          dialog.remove();(stage.querySelector('[data-rubric-edit="'+change.id+'"]')||stage.querySelector('input[type=search]')||refreshButton).focus();
+        }},title,form);
+      if(initialLevel!==undefined&&levelInput) chooseLevel();else renderLevels();
+      page.append(dialog);dialog.showModal();(levelInput||parentSelect).focus();
+    }
 
     function preview() {
       if(!selected.size)return;

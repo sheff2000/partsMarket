@@ -6,9 +6,9 @@ import { providerOf } from '../../enrichment/models.js';
 import { dailyResearchUsage } from '../../enrichment/quota.js';
 import { SearchError } from '../../enrichment/search.js';
 import { revision,scope } from './contract.js';
-import { rubricUpdatePrompt,type RubricUpdateContext,type RubricUpdateResult } from './rubric-update-contract.js';
+import { rubricUpdatePrompt,rubricManagerEdit,type RubricUpdateContext,type RubricUpdateResult } from './rubric-update-contract.js';
 import { researchRubricUpdate } from './rubric-update-provider.js';
-import { prepareRubricUpdate,readRubricUpdate,updateDetails,listRubricUpdates,validateRubricResult,
+import { prepareRubricUpdate,readRubricUpdate,updateDetails,listRubricUpdates,validateRubricResult,editRubricUpdate,
   planRubricUpdate,approveRubricUpdate } from './rubric-update-store.js';
 
 const uuid=z.uuid();
@@ -45,7 +45,17 @@ export function registerRubricUpdates(route:Route,fail:Fail,audit:Audit,pool:pg.
     });
   }
   route('get',base,'catalog.read',async c=>listRubricUpdates(c));
-  route('get',base+'/:id','catalog.read',async(c,req)=>updateDetails(await readRubricUpdate(c,uuid.parse(req.params.id),fail)));
+  route('get',base+'/:id','catalog.read',async(c,req)=>{
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    return updateDetails(c,await readRubricUpdate(c,uuid.parse(req.params.id),fail));
+  });
+  route('put',base+'/:id/changes/:change_id','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const id=uuid.parse(req.params.id),changeId=z.coerce.number().int().min(1).max(80).parse(req.params.change_id);
+    const d=rubricManagerEdit.parse(req.body);
+    await c.query('SELECT pg_advisory_xact_lock_shared(742001,8)');
+    return editRubricUpdate(c,await readRubricUpdate(c,id,fail,true),changeId,d,actor.id,fail);
+  });
   write('',async(c,req,_res,actor)=>{
     const input=z.strictObject({scope}).parse(req.body);
     const result=await prepareRubricUpdate(c,input.scope,actor.id,fail);

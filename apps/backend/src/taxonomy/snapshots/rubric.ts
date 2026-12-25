@@ -9,6 +9,7 @@ const code=z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 const selection=z.strictObject({codes:z.array(code).min(1).max(500).refine(codes=>new Set(codes).size===codes.length)});
 const approval=selection.extend({token:z.string().regex(/^[a-f0-9]{64}$/)});
 const update=z.strictObject({revision,ru:label,uk:label});
+const link=z.strictObject({revision,category_id:z.uuid(),category_revision:revision});
 type DraftNode={code:string;parent_code:string|null;ru:string;uk:string;sort_order:number;category_id:string|null;revision:string;ru_key:string};
 
 async function readNodes(c:pg.PoolClient) {
@@ -21,9 +22,11 @@ async function readNodes(c:pg.PoolClient) {
 
 async function rubric(c:pg.PoolClient) {
   const nodes=await readNodes(c);
-  const current=new Map((await categoryTree(c)).map(row=>[row.id,row.path]));
+  const tree=await categoryTree(c);
+  const current=new Map(tree.map(row=>[row.id,row.path]));
   return {
     nodes:nodes.map(({ru_key,...node})=>({...node,category_path:node.category_id?current.get(node.category_id)??null:null})),
+    catalog:tree.map(({id,path,names,revision})=>({id,path,names,revision})),
     summary:{total:nodes.length,approved:nodes.filter(node=>node.category_id).length},
     basis:{date:'2026-12-25',source_count:7,observed_paths:293},
   };
@@ -139,6 +142,27 @@ export function registerRubric(route:Route,fail:Fail,audit:Audit,root:string) {
     }
     await audit(c,actor,'taxonomy.rubric.draft.updated','taxonomy.rubric_draft_nodes',key,'success',
       {before:JSON.stringify({ru:before.ru,uk:before.uk}),after:JSON.stringify({ru:input.ru,uk:input.uk})});
+    return {node:(await rubric(c)).nodes.find(node=>node.code===key)};
+  });
+  route('post',base+'/:code/link','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const key=code.parse(req.params.code),input=link.parse(req.body);
+    await c.query('SELECT pg_advisory_xact_lock(742001,8)');
+    const nodes=await readNodes(c),before=nodes.find(node=>node.code===key);
+    if(!before) fail(404,'Рубрика проекта не найдена.');
+    if(before.revision!==input.revision) fail(409,'Рубрика проекта изменилась. Обновите дерево.');
+    const tree=await categoryTree(c),target=tree.find(node=>node.id===input.category_id.toLowerCase());
+    if(!target) fail(404,'Категория каталога не найдена.');
+    if(target.revision!==input.category_revision) fail(409,'Категория каталога изменилась. Повторите выбор.');
+    if(nodes.some(node=>node.code!==key&&node.category_id===target.id))
+      fail(409,'Эта категория уже связана с другой рубрикой проекта.');
+    if(before.category_id!==target.id) {
+      await c.query('UPDATE taxonomy.rubric_draft_nodes SET category_id=$2,revision=revision+1 WHERE code=$1',[key,target.id]);
+      await audit(c,actor,'taxonomy.rubric.draft.linked','taxonomy.rubric_draft_nodes',key,'success',{
+        before:JSON.stringify({category_id:before.category_id,path:tree.find(node=>node.id===before.category_id)?.path??null}),
+        after:JSON.stringify({category_id:target.id,path:target.path}),
+      });
+    }
     return {node:(await rubric(c)).nodes.find(node=>node.code===key)};
   });
   route('post',base+'/preview','catalog.read',async(c,req)=>{

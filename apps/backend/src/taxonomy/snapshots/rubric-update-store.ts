@@ -1,15 +1,19 @@
 import type pg from 'pg';
 import type { Fail } from '../../catalog/routes.js';
 import { sameIdentifiers } from '../../preview/translations.js';
-import { categoryTree, fingerprint } from '../tree.js';
+import { categoryTree, fingerprint,type Category } from '../tree.js';
 import { pathResolver } from '../review.js';
 import { pathRanker,referenceNodes } from './references.js';
-import type { RubricChange,RubricUpdateContext,RubricUpdateResult } from './rubric-update-contract.js';
+import type { RubricChange,RubricUpdateContext,RubricUpdateResult,RubricManagerEdit,RubricParentSelection } from './rubric-update-contract.js';
 
 type Node={code:string;parent_code:string|null;ru:string;uk:string;sort_order:number;category_id:string|null;revision:string};
 type ProjectNode=Node & {path:string[];uk_path:string[]};
+type ParentChoice={id:string;path:string[];uk_path:(string|null)[];catalog_path?:string[]};
+type ManagerEdit={kind:RubricChange['kind'];path:string[];uk_path:string[];parent:RubricParentSelection|null;
+  parent_path:string[]|null;catalog_path:string[]|null};
 type UpdateRow={id:string;scope:string[];context:RubricUpdateContext;state:'draft'|'running'|'completed'|'failed';
   method:'api'|'mcp'|null;model:string|null;note:string|null;error:string|null;changes:RubricChange[];accepted_ids:number[];
+  manager_edits:Record<string,ManagerEdit>;
   revision:string;created_by:string;created_at:Date;started_at:Date|null;finished_at:Date|null};
 const key=(path:string[])=>JSON.stringify(path.map(name=>name.trim().toLowerCase()));
 const same=(a:string[],b:string[])=>key(a)===key(b);
@@ -75,16 +79,97 @@ export async function readRubricUpdate(c:pg.PoolClient,id:string,fail:Fail,lock=
 }
 
 export function updateMetadata(row:UpdateRow) {
-  const {context,changes,accepted_ids,created_by,...metadata}=row;
+  const {context,changes,accepted_ids,created_by,manager_edits,...metadata}=row;
   const expired=row.state==='running'&&row.started_at&&Date.now()-new Date(row.started_at).valueOf()>300000;
   return {...metadata,state:expired?'failed':row.state,error:expired?'Исследование прервано. Подготовьте новое обновление.':row.error,
     basis:context.basis,change_count:changes.length,accepted_count:accepted_ids.length};
 }
 
-export function updateDetails(row:UpdateRow) {
+export function updateChanges(row:UpdateRow) {
+  return row.changes.map((original,index)=>{
+    const id=index+1,edit=row.manager_edits?.[id];
+    const {kind,path,uk_path}=edit??original;
+    return {...original,kind,path,uk_path,id,original:{kind:original.kind,from_path:original.from_path,path:original.path,uk_path:original.uk_path},
+      edited:Boolean(edit),parent:edit?.parent??null,accepted:row.accepted_ids.includes(id)};
+  });
+}
+
+// Resolve current directory identities in the same parent-first manner as
+// ordinary project approval, including paths under a renamed linked parent.
+function projectedCategories(nodes:Iterable<Node>,tree:Category[]) {
+  const byCode=new Map([...nodes].map(node=>[node.code,node]));
+  const byId=new Map(tree.map(node=>[node.id,node]));
+  const siblings=new Map(tree.map(node=>[JSON.stringify([node.parent_id,key([node.name])]),node]));
+  const resolved=new Map<string,Category|null>();
+  function visit(node:Node):Category|null {
+    if(resolved.has(node.code)) return resolved.get(node.code)!;
+    const linked=node.category_id?byId.get(node.category_id):undefined;
+    const parent=node.parent_code?visit(byCode.get(node.parent_code)!):null;
+    const actual=linked??(!node.parent_code||parent?siblings.get(JSON.stringify([parent?.id??null,key([node.ru])])):undefined)??null;
+    resolved.set(node.code,actual);
+    return actual;
+  }
+  for(const node of byCode.values()) visit(node);
+  return resolved;
+}
+
+async function parentChoices(c:pg.PoolClient,project?:ProjectNode[],catalog?:Category[]) {
+  const nodes=project??await projectNodes(c),tree=catalog??await categoryTree(c);
+  const catalogById=new Map(tree.map(node=>[node.id,node]));
+  const projected=projectedCategories(nodes,tree);
+  const projectByCategory=new Map<string,ProjectNode>();
+  for(const node of nodes) {
+    const actual=projected.get(node.code);
+    if(actual&&(!projectByCategory.has(actual.id)||node.category_id===actual.id)) projectByCategory.set(actual.id,node);
+  }
+  const keys=[...new Set(tree.map(node=>fingerprint([null,'Рубрика',node.name])))];
+  const {rows}=await c.query<{phrase_key:string;value:string}>(`SELECT phrase_key,value FROM content.card_translations WHERE phrase_key=ANY($1::text[])`,[keys]);
+  const translations=new Map(rows.map(row=>[row.phrase_key,row.value]));
+  const projectParents:ParentChoice[]=nodes.map(node=>{
+    const actual=projected.get(node.code);
+    return {id:node.code,path:node.path,uk_path:node.uk_path,...(actual&&{catalog_path:actual.names})};
+  });
+  const catalogParents:ParentChoice[]=tree.map(node=>{
+    let ancestor:Category|undefined=node;
+    while(ancestor&&!projectByCategory.has(ancestor.id)) ancestor=ancestor.parent_id?catalogById.get(ancestor.parent_id):undefined;
+    const matched=ancestor&&projectByCategory.get(ancestor.id);
+    const suffix=node.names.slice(ancestor?.names.length??0);
+    const translated=suffix.map(name=>translations.get(fingerprint([null,'Рубрика',name]))||null);
+    return {id:node.id,path:[...(matched?.path??[]),...suffix],uk_path:[...(matched?.uk_path??[]),...translated],catalog_path:node.names};
+  });
+  return {project:projectParents,catalog:catalogParents};
+}
+
+export async function updateDetails(c:pg.PoolClient,row:UpdateRow) {
   const sources=new Map(row.context.references.map(item=>[item.ref,item]));
-  return {update:updateMetadata(row),changes:row.changes.map((change,index)=>({...change,id:index+1,
-    accepted:row.accepted_ids.includes(index+1),sources:change.references.map(ref=>sources.get(ref)!)}))};
+  return {update:updateMetadata(row),parents:await parentChoices(c),changes:updateChanges(row).map(change=>({...change,
+    sources:change.references.map(ref=>sources.get(ref)!)}))};
+}
+
+export async function editRubricUpdate(c:pg.PoolClient,row:UpdateRow,id:number,d:RubricManagerEdit,actor:string,fail:Fail) {
+  const original=row.changes[id-1];
+  if(row.state!=='completed'||!original||row.accepted_ids.includes(id)) fail(409,'Предложение недоступно для изменения.');
+  if(row.revision!==d.revision) fail(409,'Обновление изменилось. Перечитайте предложения.');
+  const edits={...row.manager_edits};
+  const before=edits[id]??null;
+  if('reset' in d) delete edits[id];
+  else {
+    const parents=d.parent?await parentChoices(c):null;
+    const parent=d.parent&&parents?.[d.parent.kind].find(item=>item.id===d.parent!.id);
+    if(d.parent&&!parent) fail(409,'Выбранная родительская категория изменилась. Обновите список.');
+    if(parent) {
+      if(d.path.length<=parent.path.length||!within(d.path,parent.path)) fail(400,'Итоговый путь должен находиться внутри выбранного родителя.');
+      if(parent.uk_path.some((name,index)=>name!==null&&!same([name],[d.uk_path[index]!])))
+        fail(400,'Сохраните известные названия UA выбранного родителя.');
+    }
+    const kind=original.kind==='add'?'add':same(original.from_path.slice(0,-1),d.path.slice(0,-1))?'rename':'move';
+    edits[id]={kind,path:d.path,uk_path:d.uk_path,parent:d.parent,parent_path:parent?.path??null,catalog_path:parent?.catalog_path??null};
+  }
+  const {rows:[saved]}=await c.query<{revision:string}>(`UPDATE taxonomy.rubric_updates SET manager_edits=$2,revision=revision+1
+    WHERE id=$1 RETURNING revision`,[row.id,edits]);
+  await c.query(`INSERT INTO staff.audit_events(actor_user_id,event_code,outcome,resource_type,resource_id,details)
+    VALUES($1,'taxonomy.rubric.update.edited','success','taxonomy.rubric_updates',$2,$3)`,[actor,row.id,{id,before,after:edits[id]??null}]);
+  return {revision:saved!.revision};
 }
 
 export async function listRubricUpdates(c:pg.PoolClient) {
@@ -148,12 +233,15 @@ export async function planRubricUpdate(c:pg.PoolClient,row:UpdateRow,ids:number[
   if(ids.some(id=>!row.changes[id-1]||row.accepted_ids.includes(id))) fail(409,'Выбрано недоступное или уже утверждённое предложение.');
   const initial=await projectNodes(c),tree=await categoryTree(c);
   const actual=new Set(tree.map(node=>key(node.names))),resolve=await pathResolver(c,tree);
+  const parents=await parentChoices(c,initial,tree);
   const original=new Map(row.context.project.map(node=>[key(node.path),node]));
+  const changes=updateChanges(row);
   let nodes=new Map<string,Node>(initial.map(({path,uk_path,...node})=>[node.code,node]));
   let sort=Math.max(-1,...initial.map(node=>node.sort_order))+1;
   const items:PlanItem[]=[];
   for(const id of [...ids].sort((a,b)=>a-b)) {
-    const change=row.changes[id-1]!;
+    const change=changes[id-1]!;
+    const manager=row.manager_edits?.[id];
     const local=new Map(nodes),operations:Operation[]=[];
     const pathMap=()=>pathsFor(local);
     const byPath=(path:string[])=>[...pathMap()].find(([,value])=>same(value.path,path))?.[0]??null;
@@ -173,6 +261,8 @@ export async function planRubricUpdate(c:pg.PoolClient,row:UpdateRow,ids:number[
           if(!same(pathMap().get(found)!.uk_path,ukPrefix)) reject('Название UA существующей рубрики отличается.');
           parent=found;continue;
         }
+        if(changes.some(other=>other.id!==id&&!other.accepted&&other.kind!=='add'&&same(other.path,prefix)))
+          reject('Этот путь связан с отдельным переименованием или переносом. Согласуйте его сначала или выберите нужного родителя.');
         checkLabel(ru,uk,parent);
         const code='update-'+fingerprint([row.id,key(prefix)]).slice(0,40);
         if(local.has(code)) reject('Путь уже менялся. Подготовьте новое обновление.');
@@ -184,6 +274,19 @@ export async function planRubricUpdate(c:pg.PoolClient,row:UpdateRow,ids:number[
       return parent;
     }
     try {
+      if(manager?.parent) {
+        const parent=parents[manager.parent.kind].find(item=>item.id===manager.parent!.id);
+        if(!parent||!manager.parent_path||!same(parent.path,manager.parent_path)||
+          (manager.catalog_path&&!same(parent.catalog_path??[],manager.catalog_path)))
+          reject('Выбранная родительская категория изменилась. Снова отредактируйте предложение.');
+        if(parent!.uk_path.some((name,index)=>name!==null&&!same([name],[change.uk_path[index]!])) )
+          reject('Украинское название выбранного родителя изменилось. Снова отредактируйте предложение.');
+        if(manager.parent.kind==='project') {
+          const currentParent=pathMap().get(manager.parent.id);
+          if(!currentParent||!same(currentParent.path,manager.parent_path!)||!same(currentParent.uk_path,change.uk_path.slice(0,currentParent.path.length)))
+            reject('Выбранный родитель изменяется этой же партией.');
+        }
+      }
       if(change.kind==='add') ensurePath(change.path,change.uk_path);
       else {
         const base=original.get(key(change.from_path));
@@ -195,8 +298,11 @@ export async function planRubricUpdate(c:pg.PoolClient,row:UpdateRow,ids:number[
         } else {
           if(source!.revision!==base!.revision||!same(current.path,change.from_path)||!same(current.uk_path,base!.uk_path)) reject('Исходная рубрика изменилась.');
           const subtree=[...pathMap()].filter(([,value])=>within(value.path,current.path));
-          if(subtree.some(([code,value])=>Boolean(local.get(code)?.category_id)||actual.has(key(resolve({category_paths:[value.path]})[0]!.names))))
+          const projected=projectedCategories(local.values(),tree);
+          if(subtree.some(([code,value])=>Boolean(projected.get(code))||actual.has(key(resolve({category_paths:[value.path]})[0]!.names))))
             reject('Ветвь связана с действующим рубрикатором. Измените её в разделе «Категории».');
+          if(items.some(item=>item.status!=='blocked'&&within(item.path,current.path)))
+            reject('Эта ветвь уже используется другим выбранным изменением. Согласуйте перенос или переименование отдельно.');
           const parentPath=change.path.slice(0,-1),parentUk=change.uk_path.slice(0,-1);
           const oldParent=current.path.slice(0,-1);
           if(change.kind==='rename'?!same(parentPath,oldParent):same(parentPath,oldParent)) reject('Тип изменения не соответствует исходному и новому родителю.');
@@ -210,11 +316,16 @@ export async function planRubricUpdate(c:pg.PoolClient,row:UpdateRow,ids:number[
             from_path:current.path,path:change.path,uk_path:change.uk_path});
         }
       }
+      if(manager?.parent?.kind==='catalog') {
+        const parentCode=byPath(manager.parent_path!);
+        if(!parentCode||projectedCategories(local.values(),tree).get(parentCode)?.id!==manager.parent.id)
+          reject('Путь проекта связан с другой категорией каталога. Выберите подходящего родителя проекта.');
+      }
       nodes=local;
-      items.push({id,...change,status:operations.length?'apply':'exists',message:operations.length?'Будет внесено в проект.':'Такой путь уже есть в проекте.',operations});
+      items.push({...change,status:operations.length?'apply':'exists',message:operations.length?'Будет внесено в проект.':'Такой путь уже есть в проекте.',operations});
     } catch(error) {
       if(!(error instanceof ProposalConflict)) throw error;
-      items.push({id,...change,status:'blocked',message:error.message,operations:[]});
+      items.push({...change,status:'blocked',message:error.message,operations:[]});
     }
   }
   const conflicts=items.filter(item=>item.status==='blocked').map(item=>item.path.join(' / ')+' — '+item.message);

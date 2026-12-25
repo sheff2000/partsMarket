@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { path,scope } from './contract.js';
+import { path,scope,revision } from './contract.js';
 import type { SnapshotReference } from './references.js';
 
 export const rubricChange=z.strictObject({
@@ -15,6 +15,17 @@ export const rubricUpdateResult=z.strictObject({
 });
 export type RubricUpdateResult=z.infer<typeof rubricUpdateResult>;
 export type RubricChange=z.infer<typeof rubricChange>;
+const parentSelection=z.discriminatedUnion('kind',[
+  z.strictObject({kind:z.literal('project'),id:z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/)}),
+  z.strictObject({kind:z.literal('catalog'),id:z.uuid()}),
+]);
+export const rubricManagerEdit=z.union([
+  z.strictObject({revision,reset:z.literal(true)}),
+  z.strictObject({revision,path,uk_path:path,parent:parentSelection.nullable()})
+    .refine(edit=>edit.path.length===edit.uk_path.length,{message:'Пути RU и UA должны содержать одинаковое число уровней.'}),
+]);
+export type RubricManagerEdit=z.infer<typeof rubricManagerEdit>;
+export type RubricParentSelection=z.infer<typeof parentSelection>;
 export type RubricUpdateContext={
   scope:string[];
   project:{code:string;revision:string;path:string[];uk_path:string[];linked:boolean}[];

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rmdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rmdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { it } from 'node:test';
@@ -16,6 +16,7 @@ import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { hashPassword } from '../src/password.js';
 import { startBridge } from '../src/mcp/bridge.js';
+import { readRubricUpdate, updateDetails } from '../src/taxonomy/snapshots/rubric-update-store.js';
 
 type Json = Record<string, any>;
 const snapshots='/api/taxonomy/snapshots';
@@ -366,12 +367,292 @@ it('researches own rubric updates from recorded active references and approves s
     const currentRecommendations=await call('get_taxonomy_references',{query:'Тестовые корпуса'});
     assert.ok(currentRecommendations.recommended_paths.some((item:Json)=>samePath(item.path,additions)&&item.state==='proposed'));
     assert.deepEqual(await liveState(),before);
+
+    // Manager edits remain separate from the received proposals and require no new AI run.
+    // This job was prepared before the manager created the actual categories used below.
+    await new Promise<void>(resolve=>writer!.close(()=>resolve()));
+    writer=undefined;
+    writer=await startBridge(pool,socket,['--rubric-update',exhausted]);
+    const originalAdditions=[
+      suggestion('add',[],[...cooling,'Предложенная группа термостатов','Предложенные детали термостатов'],
+        [...coolingUk,'Запропонована група термостатів','Запропоновані деталі термостатів'],'Исходное предложение о трёхуровневом пути.'),
+      suggestion('add',[],[...cooling,'Предложенная группа контуров','Предложенные детали контуров'],
+        [...coolingUk,'Запропонована група контурів','Запропоновані деталі контурів'],'Исходное предложение для существующей ветви проекта.'),
+      suggestion('add',[],[...cooling,'Предложенная группа креплений','Предложенные детали креплений'],
+        [...coolingUk,'Запропонована група кріплень','Запропоновані деталі кріплень'],'Исходное предложение для проверки смены родителя.'),
+      suggestion('rename',renamed,[...cooling,'Предложенные патрубки контура'],
+        [...coolingUk,'Запропоновані патрубки контуру'],'Исходное предложение о переименовании существующей проектной позиции.'),
+    ];
+    await saveMcp(exhausted,exhaustedDetail.update.revision,originalAdditions);
+    const rawProposals=async()=> (await db.query('SELECT changes FROM taxonomy.rubric_updates WHERE id=$1',[exhausted])).rows[0].changes;
+    assert.deepEqual(await rawProposals(),originalAdditions);
+    const unedited=await detail(exhausted);
+    assert.equal(unedited.update.state,'completed');
+    assert.equal(unedited.changes.length,4);
+    assert.ok(unedited.changes.every((change:Json)=>!change.edited&&!change.accepted));
+
+    const actualParent=(await request('/api/taxonomy/categories','POST',{
+      name:'Тестовый раздел для родителей',parent_id:null,sort_order:32,
+    })).category;
+    const otherActualParent=(await request('/api/taxonomy/categories','POST',{
+      name:'Тестовая временная родительская рубрика',parent_id:null,sort_order:33,
+    })).category;
+    const choices=await detail(exhausted);
+    const catalogChoice=choices.parents.catalog.find((item:Json)=>item.id===actualParent.id);
+    assert.ok(catalogChoice);
+    assert.deepEqual(catalogChoice.path,[actualParent.name]);
+    assert.deepEqual(catalogChoice.uk_path,[null]);
+    const projectChoice=choices.parents.project.find((item:Json)=>item.id==='cooling');
+    assert.ok(projectChoice);
+    assert.deepEqual(projectChoice.path,cooling);
+    assert.deepEqual(projectChoice.uk_path,coolingUk);
+    assert.ok(!choices.parents.project.some((item:Json)=>samePath(item.path,catalogChoice.path)));
+    const unchangedProposal=choices.changes[0];
+    const editEndpoint=(id:number)=>endpoint+'/'+exhausted+'/changes/'+id;
+    const edit=(id:number,revision:string,fields:Json,expected=200)=>request(editEndpoint(id),'PUT',{revision,...fields},expected);
+    const editPreview=(revision:string,ids:number[],expected=200)=>request(endpoint+'/'+exhausted+'/preview','POST',{revision,ids},expected);
+    const editApprove=(revision:string,ids:number[],token:string,expected=200)=>request(endpoint+'/'+exhausted+'/approve','POST',{revision,ids,token},expected);
+
+    const beforeEditReview=await editPreview(choices.update.revision,[1]);
+    assert.deepEqual(beforeEditReview.conflicts,[]);
+    const chosenPath=[actualParent.name,'Узлы термостатов независимые'];
+    const chosenUk=['Тестовий розділ для батьківських рубрик','Вузли термостатів незалежні'];
+    const chosenEdit={path:chosenPath,uk_path:chosenUk,parent:{kind:'catalog',id:actualParent.id}};
+    await view.request(editEndpoint(1),'PUT',{revision:choices.update.revision,...chosenEdit},403);
+    await request(editEndpoint(1),'PUT',{revision:choices.update.revision,...chosenEdit},403,false);
+    const editedRevision=(await edit(1,choices.update.revision,chosenEdit)).revision;
+    assert.notEqual(editedRevision,choices.update.revision);
+    await edit(1,choices.update.revision,chosenEdit,409);
+    await editApprove(editedRevision,[1],beforeEditReview.token,409);
+    const edited=await detail(exhausted);
+    const changed=edited.changes[0];
+    assert.equal(changed.edited,true);
+    assert.deepEqual(changed.path,chosenPath);
+    assert.deepEqual(changed.uk_path,chosenUk);
+    assert.deepEqual(changed.parent,chosenEdit.parent);
+    assert.deepEqual(changed.original.path,originalAdditions[0]!.path);
+    assert.deepEqual(changed.original.uk_path,originalAdditions[0]!.uk_path);
+    assert.equal(changed.reason,unchangedProposal.reason);
+    assert.deepEqual(changed.sources,unchangedProposal.sources);
+    assert.deepEqual(await rawProposals(),originalAdditions);
+    const resetRevision=(await edit(1,editedRevision,{reset:true})).revision;
+    const reset=(await detail(exhausted)).changes[0];
+    assert.equal(reset.edited,false);
+    assert.deepEqual(reset.path,originalAdditions[0]!.path);
+    assert.deepEqual(reset.uk_path,originalAdditions[0]!.uk_path);
+    assert.equal(reset.parent,null);
+
+    // Select only one intermediate level of the original proposal and rename it under an actual-only parent.
+    const restoredEdit=(await edit(1,resetRevision,chosenEdit)).revision;
+    // Select only the leaf of a separate three-level proposal and reuse an already linked project parent.
+    const leafPath=[...cooling,'Детали контуров испытательные'];
+    const leafUk=[...coolingUk,'Деталі контурів випробувальні'];
+    const projectEdit={path:leafPath,uk_path:leafUk,parent:{kind:'project',id:'cooling'}};
+    const projectRevision=(await edit(2,restoredEdit,projectEdit)).revision;
+    const pendingPath=[otherActualParent.name,'Испытательные крепления'];
+    const pendingUk=['Тестова тимчасова батьківська рубрика','Випробувальні кріплення'];
+    const pendingEdit={path:pendingPath,uk_path:pendingUk,parent:{kind:'catalog',id:otherActualParent.id}};
+    const managerRevision=(await edit(3,projectRevision,pendingEdit)).revision;
+    const pendingReview=await editPreview(managerRevision,[3]);
+    assert.deepEqual(pendingReview.conflicts,[]);
+
+    // An explicitly chosen parent must not silently be recreated under its old name after the actual tree changes.
+    await request('/api/taxonomy/categories/'+otherActualParent.id,'PUT',{
+      revision:otherActualParent.revision,parent_id:null,name:'Измененная тестовая родительская рубрика',
+      expected_path:[otherActualParent.name],expected_parent:[],
+    });
+    await editApprove(managerRevision,[3],pendingReview.token,409);
+    const staleParentReview=await editPreview(managerRevision,[3]);
+    assert.equal(staleParentReview.items[0].status,'blocked');
+    assert.ok(staleParentReview.conflicts.length);
+    await editApprove(managerRevision,[3],staleParentReview.token,409);
+
+    const beforeManagerApproval=await liveState();
+    const managerReview=await editPreview(managerRevision,[1,2]);
+    assert.deepEqual(managerReview.conflicts,[]);
+    assert.deepEqual(managerReview.items.map((item:Json)=>item.path),[chosenPath,leafPath]);
+    const actualParentOps=managerReview.items[0].operations;
+    assert.deepEqual(actualParentOps.map((op:Json)=>op.path),[[actualParent.name],chosenPath]);
+    assert.deepEqual(managerReview.items[1].operations.map((op:Json)=>op.path),[leafPath]);
+    const managerApproved=await editApprove(managerRevision,[1,2],managerReview.token);
+    assert.equal(managerApproved.accepted,2);
+    assert.deepEqual(await liveState(),beforeManagerApproval,'manager approval only updates the project');
+    assert.deepEqual(await rawProposals(),originalAdditions);
+    const managerResult=await detail(exhausted);
+    assert.ok(managerResult.changes[0].accepted&&managerResult.changes[0].edited&&managerResult.changes[1].accepted);
+    assert.equal(managerResult.changes[2].accepted,false);
+    await edit(1,managerResult.update.revision,{reset:true},409);
+    await edit(1,managerResult.update.revision,chosenEdit,409);
+    assert.equal(await used(),3);
+
+    // The resulting project-only representation can subsequently be approved into real categories.
+    const editedProject=await project();
+    const actualParentDraft=editedProject.nodes.find((row:Json)=>row.ru===actualParent.name);
+    const intermediate=editedProject.nodes.find((row:Json)=>row.ru===chosenPath.at(-1));
+    const leaf=editedProject.nodes.find((row:Json)=>row.ru===leafPath.at(-1));
+    assert.ok(actualParentDraft&&intermediate&&leaf);
+    assert.equal(intermediate.parent_code,actualParentDraft.code);
+    assert.equal(intermediate.uk,chosenUk.at(-1));
+    assert.equal(leaf.parent_code,'cooling');
+    assert.equal(leaf.uk,leafUk.at(-1));
+    assert.ok(!editedProject.nodes.some((row:Json)=>originalAdditions.some(change=>change.path.slice(1).includes(row.ru))));
+    const actualApproval=await request(rubric+'/preview','POST',{codes:[intermediate.code]});
+    assert.deepEqual(actualApproval.conflicts,[]);
+    assert.equal(actualApproval.summary.existing,1);
+    assert.equal(actualApproval.summary.create,1);
+    const parentItem=actualApproval.items.find((item:Json)=>item.code===actualParentDraft.code);
+    assert.equal(parentItem.category_id,actualParent.id);
+    assert.equal(parentItem.status,'existing');
+    await request(rubric+'/approve','POST',{codes:[intermediate.code],token:actualApproval.token});
+    const finalParent=code(await project(),actualParentDraft.code);
+    const finalChild=code(await project(),intermediate.code);
+    assert.equal(finalParent.category_id,actualParent.id);
+    assert.ok(finalChild.category_id);
+    assert.equal((await db.query('SELECT parent_id FROM taxonomy.categories WHERE id=$1',[finalChild.category_id])).rows[0].parent_id,actualParent.id);
+
+    // A linked ancestor can be renamed in the real catalog independently of the project.
+    // A real child under that ancestor still projects to the existing unlinked project path.
+    const liveCooling=(await db.query('SELECT revision,name FROM taxonomy.categories WHERE id=$1',[linked.category_id])).rows[0];
+    const renamedCooling='Испытательная система охлаждения';
+    await request('/api/taxonomy/categories/'+linked.category_id,'PUT',{
+      revision:liveCooling.revision,parent_id:null,name:renamedCooling,expected_path:[liveCooling.name],expected_parent:[],
+    });
+    const projectedParent=(await request('/api/taxonomy/categories','POST',{
+      name:leafPath.at(-1),parent_id:linked.category_id,sort_order:43,
+    })).category;
+    const conflictingRoot=(await request('/api/taxonomy/categories','POST',{
+      name:cooling[0],parent_id:null,sort_order:44,
+    })).category;
+    const projected=await detail(exhausted);
+    const actualChildChoice=projected.parents.catalog.find((item:Json)=>item.id===projectedParent.id);
+    assert.ok(actualChildChoice);
+    assert.deepEqual(actualChildChoice.path,leafPath);
+    assert.deepEqual(actualChildChoice.catalog_path,[renamedCooling,leafPath.at(-1)]);
+    assert.deepEqual(actualChildChoice.uk_path,leafUk);
+
+    // A separate real category sharing the former raw project path must not accidentally attach to the renamed linked category.
+    const collisionPath=[...cooling,'Испытательные крепления'];
+    const collisionUk=[...coolingUk,'Випробувальні кріплення'];
+    const collisionEdit=await edit(3,projected.update.revision,{path:collisionPath,uk_path:collisionUk,parent:{kind:'catalog',id:conflictingRoot.id}});
+    const collisionReview=await editPreview(collisionEdit.revision,[3]);
+    assert.equal(collisionReview.items[0].status,'blocked');
+    assert.ok(collisionReview.conflicts.length);
+    await editApprove(collisionEdit.revision,[3],collisionReview.token,409);
+
+    // Selecting the actual child under the renamed linked ancestor reuses its project counterpart and creates only the new leaf.
+    const projectedPath=[...leafPath,'Испытательные крепления'];
+    const projectedUk=[...leafUk,'Випробувальні кріплення'];
+    const projectedEdit=await edit(3,collisionEdit.revision,{path:projectedPath,uk_path:projectedUk,parent:{kind:'catalog',id:projectedParent.id}});
+    const projectionReview=await editPreview(projectedEdit.revision,[3]);
+    assert.deepEqual(projectionReview.conflicts,[]);
+    assert.deepEqual(projectionReview.items[0].operations.map((op:Json)=>op.path),[projectedPath]);
+    const liveBeforeProjection=await liveState();
+    assert.equal((await editApprove(projectedEdit.revision,[3],projectionReview.token)).accepted,3);
+    assert.deepEqual(await liveState(),liveBeforeProjection);
+    const projectedProject=await project();
+    const projectedLeaf=projectedProject.nodes.find((row:Json)=>row.ru===projectedPath.at(-1));
+    assert.ok(projectedLeaf);
+    assert.equal(projectedLeaf.parent_code,leaf.code);
+    const projectedCatalogPlan=await request(rubric+'/preview','POST',{codes:[projectedLeaf.code]});
+    assert.deepEqual(projectedCatalogPlan.conflicts,[]);
+    assert.equal(projectedCatalogPlan.items.find((item:Json)=>item.code===leaf.code).category_id,projectedParent.id);
+    await request(rubric+'/approve','POST',{codes:[projectedLeaf.code],token:projectedCatalogPlan.token});
+    const projectedFinal=code(await project(),projectedLeaf.code);
+    assert.equal((await db.query('SELECT parent_id FROM taxonomy.categories WHERE id=$1',[projectedFinal.category_id])).rows[0].parent_id,projectedParent.id);
+
+    // The manager can also change an AI rename into a move; the original source and AI decision stay recorded.
+    const beforeMove=await detail(exhausted);
+    const bodyChoice=beforeMove.parents.project.find((item:Json)=>item.id==='body');
+    assert.ok(bodyChoice);
+    const movePath=[...bodyChoice.path,'Тестовые кузовные патрубки'];
+    const moveUk=[...bodyChoice.uk_path,'Тестові кузовні патрубки'];
+    const moveEdit=await edit(4,beforeMove.update.revision,{path:movePath,uk_path:moveUk,parent:{kind:'project',id:'body'}});
+    const editedMove=(await detail(exhausted)).changes[3];
+    assert.equal(editedMove.kind,'move');
+    assert.equal(editedMove.original.kind,'rename');
+    assert.deepEqual(editedMove.from_path,renamed);
+    assert.deepEqual(editedMove.original.path,originalAdditions[3]!.path);
+    const moveReview=await editPreview(moveEdit.revision,[4]);
+    assert.deepEqual(moveReview.conflicts,[]);
+    assert.deepEqual(moveReview.items[0].operations.map((op:Json)=>op.kind),['move']);
+    const liveBeforeMove=await liveState();
+    assert.equal((await editApprove(moveEdit.revision,[4],moveReview.token)).accepted,4);
+    const movedNode=code(await project(),'cooling.pipes');
+    assert.equal(movedNode.parent_code,'body');
+    assert.equal(movedNode.ru,movePath.at(-1));
+    assert.equal(movedNode.uk,moveUk.at(-1));
+    assert.deepEqual(await rawProposals(),originalAdditions);
+    assert.deepEqual(await liveState(),liveBeforeMove);
   } finally {
     if(client) await client.close();
     if(writer) await new Promise<void>(resolve=>writer!.close(()=>resolve()));
     if(reader) await new Promise<void>(resolve=>reader!.close(()=>resolve()));
     if(dir) await rmdir(dir);
     if(server) await new Promise<void>(resolve=>server!.close(()=>resolve()));
+    if(pool) await pool.end();
+    await db.end();
+    if(created) await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+    await admin.end();
+  }
+});
+
+it('preserves stored AI suggestions and accepted selections from before manager edits were introduced',async()=>{
+  const database='partsmarket_test_'+randomUUID().replaceAll('-','');
+  assert.notEqual(database,process.env.POSTGRES_DB);
+  const admin=createClient('postgres'),db=createClient(database);
+  let created=false,pool:pg.Pool|undefined,connection:pg.PoolClient|undefined;
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE "${database}"`);
+    created=true;
+    await db.connect();
+    const directory=new URL('../migrations/',import.meta.url);
+    const files=(await readdir(directory)).filter(file=>/^\d{4}_.*\.sql$/.test(file)&&file<'0055').sort();
+    assert.equal(files.length,54);
+    await db.query('CREATE TABLE public.partsmarket_migrations(name text PRIMARY KEY,checksum text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())');
+    for(const name of files) {
+      const sql=await readFile(new URL(name,directory),'utf8');
+      await db.query('BEGIN');
+      try {
+        await db.query(sql);
+        await db.query('INSERT INTO public.partsmarket_migrations(name,checksum) VALUES($1,$2)',
+          [name,createHash('sha256').update(sql).digest('hex')]);
+        await db.query('COMMIT');
+      } catch(error) {await db.query('ROLLBACK');throw error;}
+    }
+    await bootstrapOwner(db,{login:'synthetic_editor',displayName:'Synthetic manager',password:randomUUID()});
+    const actor=(await db.query("SELECT id FROM staff.users WHERE login='synthetic_editor'")).rows[0].id;
+    const context={scope:[],project:[],catalog:[],references:[],basis:{project_count:0,catalog_count:0,reference_count:0,
+      reference_total:0,source_count:0,project_partial:false,catalog_partial:false,reference_partial:false}};
+    const changes=[suggestion('add',[],['Новая первая рубрика'],['Нова перша рубрика'],'Давнее предложение.',[]),
+      suggestion('add',[],['Новая вторая рубрика'],['Нова друга рубрика'],'Ещё одно давнее предложение.',[])];
+    const {rows:[before]}=await db.query(`INSERT INTO taxonomy.rubric_updates(scope,context,state,method,note,changes,
+      accepted_ids,revision,created_by,started_at,finished_at) VALUES('{}',$1,'completed','mcp','Историческая проверка',$2,
+      ARRAY[1],3,$3,clock_timestamp(),clock_timestamp()) RETURNING *`,[context,JSON.stringify(changes),actor]);
+    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql']);
+    const {rows:[after]}=await db.query('SELECT * FROM taxonomy.rubric_updates WHERE id=$1',[before.id]);
+    const {manager_edits,...unchanged}=after;
+    assert.deepEqual(manager_edits,{});
+    assert.deepEqual(unchanged,before);
+    await db.query('BEGIN');
+    try {
+      await db.query('SELECT pg_advisory_xact_lock(742001,3)');
+      await provisionRuntimeRole(db,process.env.APP_DB_PASSWORD!);
+      await db.query('COMMIT');
+    } catch(error) {await db.query('ROLLBACK');throw error;}
+    pool=new pg.Pool(runtimeDatabaseConfig(database));
+    connection=await pool.connect();
+    const row=await readRubricUpdate(connection,before.id,(_status,message)=>{throw Error(message);});
+    const result=await updateDetails(connection,row);
+    assert.equal(result.update.revision,'3');
+    assert.equal(result.update.accepted_count,1);
+    assert.deepEqual(result.changes.map(item=>({path:item.path,accepted:item.accepted,edited:item.edited,parent:item.parent})),[
+      {path:changes[0]!.path,accepted:true,edited:false,parent:null},
+      {path:changes[1]!.path,accepted:false,edited:false,parent:null},
+    ]);
+    assert.deepEqual(result.changes[1]!.original.path,changes[1]!.path);
+  } finally {
+    connection?.release();
     if(pool) await pool.end();
     await db.end();
     if(created) await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);

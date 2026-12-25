@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash,randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp,rmdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { it } from 'node:test';
 import pg from 'pg';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createApp } from '../src/app.js';
 import { applyMigrations } from '../src/db/migrations.js';
 import { createClient } from '../src/db/client.js';
@@ -12,6 +15,7 @@ import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { hashPassword } from '../src/password.js';
 import { localize } from '../src/preview/translations.js';
+import { startBridge } from '../src/mcp/bridge.js';
 
 type Json = Record<string,any>;
 const endpoint='/api/taxonomy/snapshots/rubric';
@@ -21,7 +25,8 @@ it('approves only selected own rubric paths with ancestors and preserves existin
   const database='partsmarket_test_'+randomUUID().replaceAll('-','');
   assert.notEqual(database,process.env.POSTGRES_DB);
   const admin=createClient('postgres'),db=createClient(database);
-  let created=false,pool:pg.Pool|undefined,server:Server|undefined;
+  let created=false,pool:pg.Pool|undefined,server:Server|undefined,bridge:Server|undefined;
+  let dir:string|undefined,mcp:Client|undefined;
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE "${database}"`);
@@ -233,7 +238,115 @@ it('approves only selected own rubric paths with ancestors and preserves existin
     assert.equal(await categoryCount(),3);
     assert.equal((await request(endpoint)).summary.approved,3);
     assert.deepEqual(await catalogState(),before);
+
+    // A manager can link a project node to an existing actual category with another name.
+    const actualOne=(await request('/api/taxonomy/categories','POST',{
+      name:'Кузов и Составляющие',parent_id:null,description:'Existing body directory',sort_order:93,
+    })).category;
+    const actualTwo=(await request('/api/taxonomy/categories','POST',{
+      name:'Кузовные элементы тестовые',parent_id:null,description:'Another existing body directory',sort_order:94,
+    })).category;
+    const projectBeforeLink=await request(endpoint);
+    const body=node(projectBeforeLink,'body'), bumpers=node(projectBeforeLink,'body.bumpers'), grilles=node(projectBeforeLink,'body.grilles');
+    assert.equal(body.ru,'Кузов');
+    assert.equal(body.category_id,null);
+    const actualChoice=(id:string,data:Json=projectBeforeLink)=>{
+      const choice=data.catalog.find((entry:Json)=>entry.id===id);
+      assert.ok(choice,id);
+      return choice as Json;
+    };
+    assert.deepEqual(actualChoice(actualOne.id),{id:actualOne.id,path:actualOne.name,names:[actualOne.name],revision:actualOne.revision});
+    const link=(code:string,revision:string,category_id:string,category_revision:string,expected=200)=>
+      request(endpoint+'/'+code+'/link','POST',{revision,category_id,category_revision},expected);
+    const linkPayload={revision:body.revision,category_id:actualOne.id,category_revision:actualChoice(actualOne.id).revision};
+    await reader.request(endpoint+'/'+body.code+'/link','POST',linkPayload,403);
+    await request(endpoint+'/'+body.code+'/link','POST',linkPayload,403,false);
+    await link(body.code,'999999',actualOne.id,actualOne.revision,409);
+    await link(body.code,body.revision,actualOne.id,'999999',409);
+    await link(body.code,body.revision,randomUUID(),'1',404);
+    const liveDirectory=async()=> (await db.query(`SELECT
+      (SELECT coalesce(jsonb_agg(x ORDER BY id),'[]') FROM taxonomy.categories x) AS categories,
+      (SELECT coalesce(jsonb_agg(x ORDER BY phrase_key),'[]') FROM content.card_translations x) AS translations`)).rows[0];
+    const beforeLink=await liveDirectory();
+    const linkedBody=(await link(body.code,body.revision,actualOne.id,actualOne.revision)).node;
+    assert.equal(linkedBody.category_id,actualOne.id);
+    assert.equal(linkedBody.category_path,actualOne.name);
+    assert.equal(linkedBody.ru,body.ru);
+    assert.equal(linkedBody.uk,body.uk);
+    assert.notEqual(linkedBody.revision,body.revision);
+    assert.deepEqual(await liveDirectory(),beforeLink);
+    assert.deepEqual(await catalogState(),before);
+    // The same actual category cannot be claimed by another recommended node.
+    await link(grilles.code,grilles.revision,actualOne.id,actualOne.revision,409);
+    assert.equal(node(await request(endpoint),grilles.code).category_id,null);
+
+    const bumperPlan=await request(endpoint+'/preview','POST',{codes:[bumpers.code]});
+    assert.deepEqual(bumperPlan.conflicts,[]);
+    assert.equal(byCode(bumperPlan,body.code).status,'approved');
+    assert.equal(byCode(bumperPlan,body.code).category_id,actualOne.id);
+    assert.deepEqual(byCode(bumperPlan,bumpers.code).path,[actualOne.name,bumpers.ru]);
+    assert.equal(byCode(bumperPlan,bumpers.code).status,'create');
+    assert.deepEqual(await request(endpoint+'/approve','POST',{codes:[bumpers.code],token:bumperPlan.token}),
+      {created:1,existing:0,approved:1});
+    const linkedBumpers=node(await request(endpoint),bumpers.code);
+    assert.ok(linkedBumpers.category_id);
+    assert.equal((await db.query('SELECT parent_id FROM taxonomy.categories WHERE id=$1',[linkedBumpers.category_id])).rows[0].parent_id,actualOne.id);
+
+    dir=await mkdtemp('/tmp/pm-rubric-link-');
+    const socket=dir+'/test.sock';
+    bridge=await startBridge(pool,socket,[]);
+    mcp=new Client({name:'partsmarket-rubric-link-test',version:'1'});
+    await mcp.connect(new StdioClientTransport({command:process.execPath,args:['--import','tsx','apps/backend/src/mcp/stdio.ts',socket]}));
+    async function recommended(query:string) {
+      const response=await mcp!.callTool({name:'get_taxonomy_references',arguments:{query,limit:20}});
+      const content=response.content[0];
+      assert.ok(content?.type==='text');
+      assert.equal(!!response.isError,false,content.text);
+      return JSON.parse(content.text).recommended_paths as Json[];
+    }
+    assert.ok((await recommended(bumpers.ru)).some(item=>item.category_id===linkedBumpers.category_id&&
+      item.state==='existing'&&JSON.stringify(item.path)===JSON.stringify([actualOne.name,bumpers.ru])));
+    assert.ok((await recommended(grilles.ru)).some(item=>item.state==='proposed'&&
+      JSON.stringify(item.path)===JSON.stringify([actualOne.name,grilles.ru])));
+
+    // Rebinding the parent preserves all previously approved descendants and their actual card assignments.
+    const bodyType=(await request('/api/taxonomy/types','POST',{name:'Synthetic body type',category_ids:[linkedBumpers.category_id]})).type;
+    await request('/api/taxonomy/parts/'+untouched.id,'PUT',{revision:'0',part_revision:untouched.revision,
+      type_id:bodyType.id,category_ids:[linkedBumpers.category_id],primary_id:linkedBumpers.category_id});
+    const beforeRelink=await liveDirectory(),beforeRelinkCards=await catalogState(),beforeRelinkProject=await request(endpoint);
+    const previousPlan=await request(endpoint+'/preview','POST',{codes:[grilles.code]});
+    assert.deepEqual(byCode(previousPlan,grilles.code).path,[actualOne.name,grilles.ru]);
+    await link(body.code,body.revision,actualTwo.id,actualTwo.revision,409);
+    const relinked=(await link(body.code,linkedBody.revision,actualTwo.id,actualTwo.revision)).node;
+    assert.equal(relinked.category_id,actualTwo.id);
+    assert.equal(relinked.category_path,actualTwo.name);
+    assert.equal(relinked.ru,body.ru);
+    assert.equal(relinked.uk,body.uk);
+    const afterRelinkProject=await request(endpoint);
+    assert.deepEqual(afterRelinkProject.nodes.filter((row:Json)=>row.code!==body.code),
+      beforeRelinkProject.nodes.filter((row:Json)=>row.code!==body.code));
+    assert.deepEqual(await liveDirectory(),beforeRelink);
+    assert.deepEqual(await catalogState(),beforeRelinkCards);
+    await request(endpoint+'/approve','POST',{codes:[grilles.code],token:previousPlan.token},409);
+    const grillePlan=await request(endpoint+'/preview','POST',{codes:[grilles.code]});
+    assert.deepEqual(grillePlan.conflicts,[]);
+    assert.deepEqual(byCode(grillePlan,grilles.code).path,[actualTwo.name,grilles.ru]);
+    assert.equal(byCode(grillePlan,grilles.code).status,'create');
+    const existingChildPlan=await request(endpoint+'/preview','POST',{codes:[bumpers.code]});
+    assert.equal(byCode(existingChildPlan,bumpers.code).category_id,linkedBumpers.category_id);
+    assert.deepEqual(byCode(existingChildPlan,bumpers.code).path,[actualOne.name,bumpers.ru]);
+    assert.ok((await recommended(grilles.ru)).some(item=>item.state==='proposed'&&
+      JSON.stringify(item.path)===JSON.stringify([actualTwo.name,grilles.ru])));
+    assert.ok((await recommended(bumpers.ru)).some(item=>item.category_id===linkedBumpers.category_id&&
+      JSON.stringify(item.path)===JSON.stringify([actualOne.name,bumpers.ru])));
+    await request(endpoint+'/approve','POST',{codes:[grilles.code],token:grillePlan.token});
+    const linkedGrilles=node(await request(endpoint),grilles.code);
+    assert.equal((await db.query('SELECT parent_id FROM taxonomy.categories WHERE id=$1',[linkedGrilles.category_id])).rows[0].parent_id,actualTwo.id);
+    assert.deepEqual(await catalogState(),beforeRelinkCards);
   } finally {
+    if(mcp) await mcp.close();
+    if(bridge) await new Promise<void>(resolve=>bridge!.close(()=>resolve()));
+    if(dir) await rmdir(dir);
     if(server) await new Promise<void>(resolve=>server!.close(()=>resolve()));
     if(pool) await pool.end();
     await db.end();

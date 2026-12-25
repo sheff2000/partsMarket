@@ -15,7 +15,7 @@ import { author, save } from './save.js';
 import { snapshot,sections,mergedNodes,saveMcpSection } from '../taxonomy/snapshots/store.js';
 import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
-import { readRubricUpdate,saveRubricMcp,updateMetadata } from '../taxonomy/snapshots/rubric-update-store.js';
+import { readRubricUpdate,saveRubricMcp,updateMetadata,updateChanges } from '../taxonomy/snapshots/rubric-update-store.js';
 import { readTypeTemplate, saveTypeTemplateDraft } from '../content/type-templates.js';
 
 function templateFail(_status:number,message?:string):never {
@@ -32,7 +32,7 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<st
     case 'get_rubric_update': {
       const {update_id,kind='project',offset=0}=inputs.get_rubric_update.parse(args);
       const row=await readRubricUpdate(db,update_id.toLowerCase(),templateFail);
-      const all=kind==='changes'?row.changes.map((change,index)=>({...change,id:index+1,accepted:row.accepted_ids.includes(index+1)})):row.context[kind];
+      const all=kind==='changes'?updateChanges(row):row.context[kind];
       const items=[];
       let budget=24000;
       for(const item of all.slice(offset,offset+50)) {
