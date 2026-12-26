@@ -306,7 +306,7 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
       el('input',{type:'checkbox',name:'parameter_ids',value:p.id,checked:entry?.parameter_ids.includes(p.id) || false}),
       p.name,p.unit?' · '+p.unit:''));
     form.append(el('details',{class:'pm-type-specs'},el('summary',{},'Набор характеристик'),
-      el('p',{class:'help'},'Отметьте поля для этого типа. При снятии отметки введённые значения в карточках сохраняются.'),
+      el('p',{class:'help'},'Здесь все параметры общего справочника. Отмеченные входят в набор этого типа. При снятии отметки введённые значения в карточках сохраняются.'),
       taxonomySearch('Найти параметр', query=>parameters.forEach(item=>{item.hidden=!taxonomyMatches(item.textContent,query);})),
       el('div',{class:'checklist'},parameters)));
   }

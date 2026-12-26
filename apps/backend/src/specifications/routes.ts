@@ -37,6 +37,16 @@ async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<type
 }
 
 export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
+  async function addTypeParameters(c:pg.PoolClient,actor:Parameters<Audit>[1],typeId:string,parameterIds:string[]) {
+    const {rows}=await c.query<{parameter_id:string}>(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
+      SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING RETURNING parameter_id`,[typeId,parameterIds,actor.id]);
+    if (rows.length) {
+      // Protect an already-open editor of the full type set.
+      await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=$1',[typeId]);
+      for (const row of rows) await audit(c,actor,'specs.type.assigned','specs.type_parameters',typeId,'success',{parameter_id:row.parameter_id});
+    }
+    return rows.length;
+  }
   async function createParameter(c:pg.PoolClient,actor:Parameters<Audit>[1],d:z.infer<typeof parameter>) {
     const {name,kind,unit,options,common}=d;
     if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
@@ -80,6 +90,16 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
   route('post','/api/specifications/rework','catalog.read',async(c,req)=>{
     await c.query('SET LOCAL jit=off');
     return rework(c,reworkQuery.parse(req.body));
+  });
+  route('post','/api/specifications/rework/type-parameters','catalog.manage',async(c,req,_res,actor)=>{
+    if (!actor.permissions.includes('catalog.read')) fail(403);
+    const {type_id,parameter_ids}=z.strictObject({type_id:uuid,
+      parameter_ids:z.array(uuid).min(1).refine(values=>new Set(values).size===values.length)}).parse(req.body);
+    if (!(await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[type_id])).rowCount)
+      fail(404,'Тип запчасти не найден.');
+    const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification',[parameter_ids]);
+    if (fields.rowCount!==parameter_ids.length) fail(400,'Выберите существующие технические характеристики.');
+    return {added:await addTypeParameters(c,actor,type_id,parameter_ids)};
   });
   registerActions(route,fail);
   registerTerms(route,fail,audit);
@@ -129,15 +149,7 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     }
     if (value && def.kind==='choice' && !def.options.includes(value)) fail(400,'Выберите вариант из списка.');
     if (value && def.kind==='boolean' && !['Да','Нет'].includes(value)) fail(400,'Выберите «Да» или «Нет».');
-    if (d.recommend_for) {
-      const link=await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
-        VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,[d.recommend_for,def.id,actor.id]);
-      if (link.rowCount) {
-        // Advance the type revision so an already-open type editor cannot discard this addition.
-        await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=$1',[d.recommend_for]);
-        await audit(c,actor,'specs.type.assigned','specs.type_parameters',d.recommend_for,'success',{parameter_id:def.id});
-      }
-    }
+    if (d.recommend_for) await addTypeParameters(c,actor,d.recommend_for,[def.id]);
     await c.query(`INSERT INTO specs.part_values AS v
       (part_id,parameter_id,kind,state,value,note,brand_id,brand_name,number,updated_by,reviewed_by,reviewed_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN $10::uuid END,CASE WHEN $11 THEN clock_timestamp() END)

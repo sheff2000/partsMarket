@@ -105,10 +105,57 @@ async function specificationReworkPage(params) {
     el('div',{class:'actions'},after?catalogLink('В начало',href(type.id,field?.id)):null,
       data.next?catalogLink('Далее →',href(type.id,field?.id,data.next)):null));
   host.append(nav);
-  if (data.suggestions.length) host.append(el('details',{},
-    el('summary',{},'Предложения для набора · '+data.suggestions.length),
-    el('p',{},'Эти параметры встречаются у деталей типа или сопоставлены менеджером. В список заданий они попадут после включения в набор.'),
-    el('ul',{},data.suggestions.map(f=>el('li',{},fieldName(f),f.occurrences?' · деталей с данными — '+f.occurrences:' · сопоставлено название')))));
+  if (data.suggestions.length) {
+    const checks = data.suggestions.map(f => el('input', { type:'checkbox', value:f.id }));
+    const choices = data.suggestions.map((f,index) => {
+      const usage = f.occurrences ? 'Деталей с данными — '+f.occurrences : 'Сопоставлено название';
+      return manage ? el('label',{class:'check'},checks[index],el('span',{},fieldName(f),el('small',{class:'muted'},usage)))
+        : el('li',{},fieldName(f),' · ',usage);
+    });
+    const status = el('p',{class:'notice error',role:'alert',tabIndex:-1,hidden:true});
+    const add = el('button',{type:'button',class:'primary',disabled:true},'Добавить в набор типа');
+    let saving=false;
+    function updateSuggestions() {
+      const count=checks.filter(check=>check.checked).length;
+      add.disabled=saving||!count;
+      add.textContent=saving?'Сохраняем…':'Добавить в набор типа'+(count?' · '+count:'');
+    }
+    checks.forEach(check=>check.addEventListener('change',updateSuggestions));
+    add.addEventListener('click',async()=>{
+      if(saving) return;
+      const selected=checks.filter(check=>check.checked).map(check=>check.value);
+      if(!selected.length) return;
+      saving=true;status.hidden=true;updateSuggestions();
+      checks.forEach(check=>check.disabled=true);
+      try {
+        const response=await api(path+'/type-parameters',{method:'POST',body:{type_id:type.id,parameter_ids:selected}});
+        if(host.isConnected) {
+          const next=href(type.id);
+          await catalogNavigate(next);
+          const updated=location.hash===next?document.querySelector('.rework'):null;
+          if(updated) {
+            const feedback=el('p',{class:'notice success',role:'status',tabIndex:-1},response.added
+              ?'Добавлено в набор типа — '+response.added+'.':'Выбранные характеристики уже в наборе типа.');
+            updated.firstElementChild.after(feedback);
+            feedback.focus({preventScroll:true});
+            feedback.scrollIntoView({block:'nearest'});
+          }
+        }
+      } catch(error) {
+        status.textContent=error.status===404&&errorText(error)==='Не найдено.'
+          ?'Для добавления из предложений перезапустите админку и обновите страницу.':errorText(error);
+        status.hidden=false;status.focus();
+      } finally {
+        saving=false;checks.forEach(check=>check.disabled=false);updateSuggestions();
+      }
+    });
+    host.append(el('details',{class:'rework-suggestions',open:true},
+      el('summary',{},'Предложения для набора · '+data.suggestions.length),
+      el('p',{class:'help'},manage?'Выберите характеристики, которые должны входить в набор этого типа. После добавления список заданий пересчитается.':
+        'Эти характеристики встречаются у деталей типа или сопоставлены менеджером.'),
+      manage?el('div',{class:'checklist'},choices):el('ul',{},choices),
+      manage?el('div',{class:'actions'},add):null,manage?status:null));
+  }
   return host;
 }
 

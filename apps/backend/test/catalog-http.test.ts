@@ -3538,6 +3538,42 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.deepEqual(ok(await owner.request(specs(a.p))).values,[a.v]);
     assert.deepEqual(ok(await owner.request(specs(b.p))).values,[b.v]);
   });
+  it('adds selected rework suggestions to the type set without changing existing values',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true,true),b=await researched(batch,true);
+    const parameters=ok(await owner.request(specs(a.p))).parameters;
+    const field=(name:string)=>parameters.find((p:Json)=>p.name===name).id;
+    const width=field('Ширина'),height=field('Высота'),length=field('Длина');
+    const root=await category('Rework suggestion root'),leaf=await category('Rework suggestion leaf',root.id);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Add suggestions '+randomUUID(),description:'Keep this',
+      category_ids:[root.id,leaf.id],category_rule_joint:true,parameter_ids:[width]})).type;
+    for(const item of [a,b]) ok(await classify(item.p,'0',type.id,[]));
+    const values=async()=>Promise.all([a,b].map(async item=>ok(await owner.request(specs(item.p))).values));
+    const initial=await values(),read=async()=>ok(await owner.request('/api/specifications/rework','POST',{type_id:type.id}));
+    const current=async()=>ok(await owner.request(tax)).types.find((t:Json)=>t.id===type.id);
+    const before=await current();
+    assert.deepEqual(new Set((await read()).suggestions.map((s:Json)=>s.id)),new Set([height,length]));
+    const path='/api/specifications/rework/type-parameters',body={type_id:type.id,parameter_ids:[height,length]};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(path,'POST',body),403);
+    status(await owner.request(path,'POST',body,{csrf:false}),403);
+    status(await owner.request(path,'POST',{...body,parameter_ids:[height,randomUUID()]}),400);
+    status(await owner.request(path,'POST',{...body,parameter_ids:[height,field('Производитель')]}),400);
+    assert.deepEqual(await current(),before);
+    assert.deepEqual(ok(await owner.request(path,'POST',body)),{added:2});
+    const updated=await current();
+    assert.deepEqual(new Set(updated.parameter_ids),new Set([width,height,length]));
+    assert.deepEqual({...updated,parameter_ids:before.parameter_ids,revision:before.revision},before);
+    assert.equal(BigInt(updated.revision),BigInt(before.revision)+1n);
+    assert.deepEqual(await values(),initial);
+    const report=await read();
+    assert.deepEqual(report.suggestions,[]);
+    assert.deepEqual(new Set(report.items.find((p:Json)=>p.id===a.p.id).gaps.map((g:Json)=>g.parameter_id)),new Set([width]));
+    assert.deepEqual(new Set(report.items.find((p:Json)=>p.id===b.p.id).gaps.map((g:Json)=>g.parameter_id)),new Set([width,length]));
+    assert.deepEqual(ok(await owner.request(path,'POST',body)),{added:0});
+    assert.deepEqual(await current(),updated);
+    status(await owner.request(tax+'/types/'+type.id,'PUT',{name:type.name,description:type.description,
+      category_ids:type.category_ids,parameter_ids:[],revision:before.revision}),409);
+  });
   it('lists only approved type gaps and rematches exact own evidence with reversible drafts',async()=>{
     const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,true),
       empty=await researched(batch,true),changed=await researched(batch,true),legacy=await researched(batch,false),
