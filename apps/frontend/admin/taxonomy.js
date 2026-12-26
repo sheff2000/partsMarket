@@ -140,7 +140,7 @@ async function taxonomyDirectory({ kind, id, params }) {
       el('button',{type:'button',onClick:()=>renderPage()},'Обновить')) : null,
     filterStatus ? el('div',{class:'fields type-template-filter'},
       el('div',{class:'field'},el('label',{htmlFor:'type-template-search'},'Поиск по названию типа'),search),filterStatus) : search, results),
-    el('div',{class:'actions'},!categories ? catalogLink('Группы предложений ИИ',catalogPath('types','',new URLSearchParams({groups:'1'})),{class:'catalog-action-link'}) : null,
+    el('div',{class:'actions'},!categories ? catalogLink('Согласовать типы и рубрики',catalogPath('types','',new URLSearchParams({groups:'1'})),{class:'catalog-action-link'}) : null,
       manage ? catalogLink(add, catalogPath(kind, 'new'), {class:'catalog-action-link primary'}) : null));
 }
 

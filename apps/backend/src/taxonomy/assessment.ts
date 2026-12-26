@@ -19,7 +19,7 @@ const draftSchema = z.object({
   changes: z.array(z.unknown()).optional(),
   sources: z.array(z.object({
     url:z.string(),brand:z.string().optional(),number:z.string().optional(),
-    origin:z.string().optional(),findings:z.string().optional(),original_name:z.string().optional(),
+    origin:z.string().optional(),findings:z.string().optional(),original_name:z.string().optional(),source_name:z.string().optional(),
   })).optional(),
   source_revisions:z.array(z.object({id:z.uuid(),revision:z.string(),url:z.string()})).optional(),
 });
@@ -42,6 +42,8 @@ export type Assessment = {
   evidence?:{id:string;revision:string;url:string};
   type_revision?:string;
   resolution?:'exact'|'type_rule';
+  review_context?:{certainty?:'confirmed'|'uncertain';basis?:string;notes?:string;source_url?:string;
+    sources:{url:string;name:string;original_name:string;findings:string}[]};
 };
 
 const suspicious = /(?:не (?:подтверж|установ|ясно|совпада)|нет подтверж|неизвест|предполож|возможн[оа]|противореч|расхожд|неоднознач|приблизительн|uncertain|unconfirmed|possibly|not confirmed|conflict)/iu;
@@ -69,6 +71,11 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
     type_id:null,type_name:null,category_ids:[],category_paths:[],primary_id:null,
   };
   const finish=(...snapshot:unknown[])=>{
+    if(draft&&result.outcome==='review') result.review_context={
+      certainty:draft.certainty,basis:draft.basis,notes:draft.uncertainty?.slice(0,2000),source_url:draft.source_url,
+      sources:(draft.sources??[]).slice(0,8).map(source=>({url:source.url,name:source.source_name??'',
+        original_name:source.original_name?.slice(0,250)??'',findings:source.findings?.slice(0,350)??''})),
+    };
     result.token=fingerprint([classificationRule,part,run,result,...snapshot]);
     return result;
   };
@@ -179,7 +186,7 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
     evidence=sources.map(source=>({source,row:matches(source.url)})).find(({source,row})=>
       row?.revision==='1' && quality(source) && legacyTitleSupports(current.name,source.original_name??''))?.row;
     if(!evidence) reasons.push('legacy_evidence');
-  } else reasons.push('legacy_evidence');
+  } else if(draft.certainty!=='uncertain') reasons.push(draft.certainty?'evidence':'legacy_evidence');
   if(evidence) result.evidence={id:evidence.id,revision:evidence.revision,url:evidence.url};
   // An old note about VIN or dimensions does not decide classification.
   // A note explicitly disputing the kind of part still does.

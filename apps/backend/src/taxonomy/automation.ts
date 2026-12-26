@@ -4,10 +4,14 @@ import type pg from 'pg';
 import type { Fail } from '../catalog/routes.js';
 import { assessClassification, classificationRule } from './assessment.js';
 import { fingerprint } from './tree.js';
+import { dictionary } from '../enrichment/drafts.js';
+import { acceptGroupRule, type GroupRule } from './group-rule.js';
 
 type Client = pg.PoolClient;
 type Assessment = Awaited<ReturnType<typeof assessClassification>>;
 type Apply = {command_id:string;parts:string[];token:string;reason:string};
+type GroupSelection={parts:string[];rule:GroupRule};
+type GroupApply=GroupSelection & Apply;
 type Rollback = {command_id:string;action_id:string;reason:string};
 type Applied = {action_id:string;applied:number;skipped:number};
 type Restored = {action_id:string;restored:number;skipped:number};
@@ -97,7 +101,7 @@ async function commit(c:Client,id:string,actor:string,method:string,request:obje
   return result;
 }
 
-async function priorResult<T extends Applied|Restored>(c:Client,input:Apply|Rollback,actor:string,method:string,fail:Fail) {
+async function priorResult<T extends Applied|Restored>(c:Client,input:Apply|Rollback|GroupApply,actor:string,method:string,fail:Fail) {
   // Identical retries return the recorded result, including after a rollback.
   await c.query('SELECT pg_advisory_xact_lock(742046,hashtext($1))',[input.command_id]);
   const prior=(await c.query<{result:T;same:boolean}>(`SELECT result,
@@ -116,6 +120,54 @@ export async function applyClassification(c:Client,input:Apply,actor:string,fail
   const plan=await planClassification(c,parts);
   if(plan.token!==input.token) fail(409,'Изменились сведения или рубрикатор. Повторите расчёт.');
   if(!plan.summary.ready) fail(409,'Нет однозначных предложений для сохранения.');
+  return commit(c,input.command_id,actor,'batch',input,plan.items);
+}
+
+async function groupContext(c:Client,input:GroupSelection,fail:Fail) {
+  // Match the snapshot/tree lock order of the group-rule editor.
+  await c.query('SELECT pg_advisory_xact_lock_shared(742001,12)');
+  await lock(c,input.parts,fail);
+  const pending=await c.query(`SELECT p.part_id FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id
+    WHERE p.part_id=ANY($1::uuid[]) AND catalog.strict_key(r.result->>'part_type')=catalog.strict_key($2)`,
+    [input.parts,input.rule.proposed_type]);
+  if(pending.rowCount!==input.parts.length) fail(409,'Группа предложений изменилась. Обновите список.');
+  const before=await planClassification(c,input.parts);
+  return fingerprint([before.token,input.rule,await dictionary(c)]);
+}
+
+function groupResult(context:string,plan:Awaited<ReturnType<typeof planClassification>>) {
+  // Newly created rows receive different IDs in the preview and apply
+  // transactions. Compare the concrete paths and individual decisions.
+  const token=fingerprint([context,plan.items.map(item=>[item.part_id,item.outcome,item.type_name,
+    item.category_paths.map(path=>JSON.stringify(path)).sort(),[...item.reasons].sort()])]);
+  return {token,summary:plan.summary,items:plan.items.map(item=>({part_id:item.part_id,brand:item.brand,number:item.number,
+    outcome:item.outcome,type_name:item.type_name,category_paths:item.category_paths,reasons:item.reasons,
+    review_context:item.review_context}))};
+}
+
+export async function previewGroupClassification(c:Client,input:GroupSelection,actor:string,fail:Fail) {
+  const context=await groupContext(c,input,fail);
+  // Exercise the same rule and per-part assessment without committing any
+  // dictionary entries, assignments or history during the preview.
+  await c.query('SAVEPOINT taxonomy_group_preview');
+  try {
+    await acceptGroupRule(c,input.rule,actor,fail,true);
+    return groupResult(context,await planClassification(c,input.parts));
+  } finally {
+    await c.query('ROLLBACK TO SAVEPOINT taxonomy_group_preview');
+    await c.query('RELEASE SAVEPOINT taxonomy_group_preview');
+  }
+}
+
+export async function applyGroupClassification(c:Client,input:GroupApply,actor:string,fail:Fail):Promise<Applied> {
+  input={...input,parts:[...new Set(input.parts)].sort()};
+  const prior=await priorResult<Applied>(c,input,actor,'batch',fail);
+  if(prior) return prior;
+  const context=await groupContext(c,input,fail);
+  await acceptGroupRule(c,input.rule,actor,fail);
+  const plan=await planClassification(c,input.parts);
+  if(groupResult(context,plan).token!==input.token)
+    fail(409,'Изменились сведения или рубрикатор. Повторите расчёт.');
   return commit(c,input.command_id,actor,'batch',input,plan.items);
 }
 

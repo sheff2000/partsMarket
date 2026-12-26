@@ -286,21 +286,23 @@ it('shares the own rubric across classification channels and keeps every suggest
     assert.equal(candidate?.state,'proposed');
 
     // Explicit manager approval creates only the chosen path and then normal repeatable assignment becomes possible.
-    const rule=await request('/api/taxonomy/actions/group-rule','POST',{proposed_type:type,type_id:null,type_name:type,
-      categories:[{category_id:null,category_path:candidate.path}]});
+    const groupInput={parts,rule:{proposed_type:type,type_id:null,type_name:type,
+      categories:[{category_id:null,category_path:candidate.path}]}};
+    const after=await request('/api/taxonomy/actions/group-preview','POST',groupInput);
+    assert.equal(after.summary.ready,3);
+    assert.equal(await liveCount('categories'),0);
+    assert.equal(await liveCount('part_types'),0);
+    assert.equal(await liveCount('part_categories'),0);
+    const approved=await request('/api/taxonomy/actions/group-apply','POST',{
+      ...groupInput,token:after.token,command_id:randomUUID(),reason:'Synthetic explicit group approval'});
+    assert.equal(approved.applied,3);
     assert.equal(await liveCount('categories'),ownPath.length);
     assert.equal(await liveCount('part_types'),1);
-    assert.equal(await liveCount('part_categories'),0);
-    const after=await request('/api/taxonomy/actions/preview','POST',{parts});
-    assert.equal(after.summary.ready,3);
-    assert.deepEqual(after.recommendations,[]);
-    const approved=await request('/api/taxonomy/actions/apply','POST',{parts,token:after.token,command_id:randomUUID(),reason:'Synthetic explicit group approval'});
-    assert.equal(approved.applied,3);
     assert.equal(await liveCount('part_categories'),3);
     const updatedRefs=await call('get_taxonomy_references',{query:type});
     const existing=ownHint(updatedRefs.recommended_paths);
     assert.equal(existing?.state,'existing');
-    assert.equal(existing.category_id,rule.category_ids[0]);
+    assert.equal(existing.category_id,(await request('/api/taxonomy/parts/'+first.id)).category_ids[0]);
     assert.deepEqual(existing.uk_path,ukPath);
 
     // Single-card managers also confirm a selected own path explicitly; changes in the project invalidate old reviews.

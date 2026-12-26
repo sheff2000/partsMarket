@@ -7,7 +7,8 @@ import { createClient } from '../src/db/client.js';
 import { runtimeDatabaseConfig } from '../src/db/runtime.js';
 import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
-import { applyClassification, classificationHistory, planClassification, undoClassification } from '../src/taxonomy/automation.js';
+import { applyClassification, classificationHistory, planClassification, undoClassification,
+  previewGroupClassification,applyGroupClassification } from '../src/taxonomy/automation.js';
 import { processClassificationJob } from '../src/taxonomy/worker.js';
 
 const fail=(status:number,message?:string):never=>{throw Object.assign(new Error(message),{status});};
@@ -180,6 +181,50 @@ it('automates only untouched, current taxonomy proposals, retries atomic failure
     assert.equal(notesPlan.items.find(item=>item.part_id===separate.id)?.outcome,'ready');
     assert.ok(notesPlan.items.find(item=>item.part_id===conflicting.id)?.reasons.includes('conflicting'));
     assert.equal(notesPlan.items.find(item=>item.part_id===conflicting.id)?.outcome,'review');
+
+    const groupReady=await makePart(),groupReview=await makePart();
+    const groupReadyRun=await observation(groupReady),groupReviewRun=await observation(groupReview);
+    await db.query(`UPDATE enrichment.runs SET result=result || '{"part_type":"Combined group","type_anchor":null}'::jsonb
+      WHERE id=ANY($1::uuid[])`,[[groupReadyRun.run,groupReviewRun.run]]);
+    await db.query(`UPDATE enrichment.runs SET result=result || '{"certainty":"uncertain","basis":"Two sources report different functions."}'::jsonb
+      WHERE id=$1`,[groupReviewRun.run]);
+    const groupSelection={parts:[groupReady.id,groupReview.id],rule:{proposed_type:'Combined group',type_id:null,type_name:'Combined type',
+      categories:[{category_id:null,category_path:['Cooling','Combined path A']},{category_id:null,category_path:['Cooling','Combined path B']}]}};
+    const groupPreview=await transaction(c=>previewGroupClassification(c,groupSelection,actor,fail));
+    assert.deepEqual(groupPreview.summary,{parts:2,ready:1,review:1,none:0});
+    const reviewItem=groupPreview.items.find(item=>item.part_id===groupReview.id);
+    assert.deepEqual(reviewItem?.reasons,['conflicting']);
+    assert.equal(reviewItem?.review_context?.basis,'Two sources report different functions.');
+    assert.equal(reviewItem?.review_context?.certainty,'uncertain');
+    assert.equal((await db.query("SELECT FROM taxonomy.part_types WHERE name='Combined type'")).rowCount,0);
+    assert.equal((await db.query("SELECT FROM taxonomy.categories WHERE name LIKE 'Combined path %'")).rowCount,0);
+    assert.equal((await transaction(c=>previewGroupClassification(c,groupSelection,actor,fail))).token,groupPreview.token);
+    const oldCommand={...groupSelection,command_id:randomUUID(),token:groupPreview.token,reason:'Combined approval'};
+    await db.query("INSERT INTO taxonomy.part_types(name,created_by) VALUES('Concurrent type',$1)",[actor]);
+    await assert.rejects(transaction(c=>applyGroupClassification(c,oldCommand,actor,fail)),{status:409});
+    assert.equal((await db.query("SELECT FROM taxonomy.part_types WHERE name='Combined type'")).rowCount,0);
+    const newPreview=await transaction(c=>previewGroupClassification(c,groupSelection,actor,fail));
+    const groupCommand={...oldCommand,command_id:randomUUID(),token:newPreview.token};
+    const groupApply=await transaction(c=>applyGroupClassification(c,groupCommand,actor,fail));
+    assert.deepEqual(groupApply,{action_id:groupCommand.command_id,applied:1,skipped:1});
+    assert.deepEqual(await transaction(c=>applyGroupClassification(c,groupCommand,actor,fail)),groupApply);
+    assert.equal((await assignment(groupReady.id)).categories.length,2);
+    assert.equal(await assignment(groupReview.id),undefined);
+    assert.equal((await transaction(c=>classificationHistory(c,groupReady.id))).items[0].id,groupCommand.command_id);
+    const ruleOnly=await makePart(),ruleOnlyRun=await observation(ruleOnly);
+    await db.query(`UPDATE enrichment.runs SET result=result || '{"part_type":"Rule only","type_anchor":null,
+      "certainty":"uncertain","basis":"Specific function remains uncertain."}'::jsonb WHERE id=$1`,[ruleOnlyRun.run]);
+    const ruleOnlyInput={parts:[ruleOnly.id],rule:{proposed_type:'Rule only',type_id:null,type_name:'Rule only',
+      categories:[{category_id:leaf}]}};
+    const ruleOnlyPreview=await transaction(c=>previewGroupClassification(c,ruleOnlyInput,actor,fail));
+    assert.deepEqual(ruleOnlyPreview.summary,{parts:1,ready:0,review:1,none:0});
+    const ruleOnlyCommand={...ruleOnlyInput,command_id:randomUUID(),token:ruleOnlyPreview.token,reason:'Approve directory only'};
+    const ruleOnlyResult=await transaction(c=>applyGroupClassification(c,ruleOnlyCommand,actor,fail));
+    assert.deepEqual(ruleOnlyResult,{action_id:ruleOnlyCommand.command_id,applied:0,skipped:1});
+    assert.deepEqual(await transaction(c=>applyGroupClassification(c,ruleOnlyCommand,actor,fail)),ruleOnlyResult);
+    assert.equal((await db.query("SELECT FROM taxonomy.part_types WHERE name='Rule only'")).rowCount,1);
+    assert.equal(await assignment(ruleOnly.id),undefined);
+    assert.deepEqual((await transaction(c=>classificationHistory(c,ruleOnly.id))).items,[]);
     await assert.rejects(transaction(c=>acceptGroupRule(c,{...groupInput,category_id:root},actor,fail)),{status:409});
     const drift=await makePart();
     await observation(drift);

@@ -932,6 +932,27 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .taxonomy-group-rule>.actions{margin-top:14px}
 .taxonomy-group-rule .help{margin-bottom:10px}
 .taxonomy-groups :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.tax-recommendation-inline{display:block;color:#647684;font-size:12px;margin-top:2px}
+.tax-group-agreed{color:#14644b;font-size:13px;margin:5px 0 6px}
+.tax-group-agreed>span{color:#506472}
+.tax-group-toast{position:fixed;z-index:100;right:24px;bottom:16px;max-width:min(460px,calc(100vw - 32px));box-shadow:0 3px 12px #102b3324;margin:0}
+.tax-group-toast button{margin-top:6px;display:block}
+.taxonomy-group-dialog .taxonomy-group-rule{display:flex;flex-direction:column;min-height:0;background:#fff;margin:0;padding:0}
+.taxonomy-group-dialog h2{flex:none;margin-bottom:8px}
+.taxonomy-group-dialog .tax-group-form-content{min-height:0;overflow:auto;padding:4px 5px 12px}
+.taxonomy-group-dialog .taxonomy-group-rule .fields{margin:6px 0 8px}
+.taxonomy-group-dialog .taxonomy-group-rule fieldset{margin:12px 0;padding:12px}
+.taxonomy-group-dialog .taxonomy-group-rule .help{margin-bottom:6px}
+.taxonomy-group-dialog .tax-group-footer{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #dce2e7;padding-top:12px;margin-top:0;flex-wrap:wrap}
+.tax-group-footer .notice{margin:0;flex:1 1 250px;padding:9px 12px}
+.tax-group-footer .actions{margin-left:auto;flex:none}
+.tax-group-preview .taxonomy-decision-parts{padding-left:0}
+.tax-group-blocked{margin:12px 0 0}
+.tax-group-blocked .spec-group>p{margin:4px 0 10px}
+.tax-review-context{grid-column:1/-1;color:#506472;font-size:13px;overflow-wrap:anywhere}
+.tax-review-context p{white-space:pre-wrap;margin:5px 0 9px}
+.tax-review-context ul{list-style:none;padding-left:0;margin:5px 0 10px}
+.tax-review-context li{display:block;border:0;padding:4px 0}
 @media(max-width:700px){
   .taxonomy-decision-parts li{grid-template-columns:minmax(0,1fr);gap:4px}
   .taxonomy-decision .spec-report button{min-height:44px}
@@ -939,6 +960,10 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
   .taxonomy-group-rule{padding:12px}
   .taxonomy-group-rule .fields{grid-template-columns:minmax(0,1fr);gap:10px}
   .taxonomy-proposal-group>.actions button,.taxonomy-group-rule .actions button{min-height:44px;flex:1}
+  .taxonomy-group-dialog .tax-group-footer .actions{width:100%;margin:0}
+  .taxonomy-group-dialog .tax-group-footer{gap:8px}
+  .taxonomy-group-dialog .taxonomy-group-rule .fields{grid-template-columns:minmax(0,1fr)}
+  .tax-group-toast{right:12px;bottom:12px}
 }
 
 /* Проверка схем */

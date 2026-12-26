@@ -336,7 +336,9 @@ async function catalogPartsPage(rawParams) {
     el('details', { class:'pm-filters',open:filterKeys.some(k => k !== 'progress' && params.get(k)) },
       el('summary', {}, 'Поиск и фильтры'),filters),
     section('Запчасти · ' + data.total, el('div', {},nav,rows.length?legend:null,batch,status,list,catalogPager(data,params,'parts')),
-      manage ? catalogLink('Создать запчасть',catalogPath('parts','new'),{ class:'catalog-action-link primary' }) : null));
+      manage ? el('div',{class:'actions'},
+        catalogLink('Согласовать типы и рубрики',catalogPath('types','',new URLSearchParams({groups:'1'})),{class:'catalog-action-link'}),
+        catalogLink('Создать запчасть',catalogPath('parts','new'),{ class:'catalog-action-link primary' })) : null));
   const back = catalogReturn();
   if (back?.hash === location.hash) requestAnimationFrame(() => {
     if (!view.isConnected) return;

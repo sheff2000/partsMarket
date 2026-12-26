@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { z } from 'zod';
-import { applyClassification, planClassification, undoClassification, classificationHistory } from './automation.js';
+import { applyClassification, planClassification, undoClassification, classificationHistory,
+  previewGroupClassification,applyGroupClassification } from './automation.js';
 import { acceptGroupRule, groupRuleInput } from './group-rule.js';
 import { classificationGroups,classificationRecommendations } from './report.js';
 import { categoryTree,fingerprint,type Category } from './tree.js';
@@ -187,6 +188,11 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
     classificationHistory(c,z.strictObject({part_id:uuid}).parse(req.query).part_id));
   write('post','/actions/group-rule',async(c,req,_res,actor)=>
     acceptGroupRule(c,groupRuleInput.parse(req.body),actor.id,fail));
+  const groupSelection=z.strictObject({parts:selection,rule:groupRuleInput});
+  write('post','/actions/group-preview',async(c,req,_res,actor)=>
+    previewGroupClassification(c,groupSelection.parse(req.body),actor.id,fail));
+  write('post','/actions/group-apply',async(c,req,_res,actor)=>
+    applyGroupClassification(c,groupSelection.extend({...command.shape,token}).parse(req.body),actor.id,fail));
   write('post','/actions/apply',async(c,req,_res,actor)=>{
     const input=command.extend({parts:selection,token}).parse(req.body);
     return applyClassification(c,input,actor.id,fail);
