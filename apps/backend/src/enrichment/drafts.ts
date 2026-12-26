@@ -4,7 +4,7 @@ import { pathResolver } from '../taxonomy/review.js';
 import type pg from 'pg';
 
 type Node = { id:string; revision:string; names:string[] };
-type Type = { id:string; name:string; revision:string; paths:string[][]; aliases?:string[] };
+type Type = { id:string; name:string; revision:string; paths:string[][]; aliases?:string[]; joint?:boolean };
 export type Dictionary = { nodes:Node[]; types:Type[] };
 const norm=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
 // Use the same outer whitespace rule as catalog.strict_key. In particular,
@@ -21,6 +21,7 @@ export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
       ORDER BY cardinality(names),names) FROM tree),'[]') AS nodes,
     coalesce((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'revision',t.revision::text,
       'aliases',coalesce((SELECT json_agg(name ORDER BY name) FROM taxonomy.type_aliases WHERE type_id=t.id),'[]'),
+      'joint',EXISTS(SELECT FROM taxonomy.type_category_rules WHERE type_id=t.id),
       'paths',coalesce((SELECT json_agg(c.names ORDER BY c.names,c.id) FROM taxonomy.type_categories l JOIN tree c ON c.id=l.category_id
         WHERE l.type_id=t.id),'[]')) ORDER BY t.name) FROM taxonomy.part_types t),'[]') AS types`);
   return result.rows[0];
@@ -69,7 +70,8 @@ export function contextFor(dict:Dictionary,hint:string,recent:RecentVocabulary|s
     }
     return selected;
   }
-  const types=take(dict.types.map(t=>({name:t.name,paths:t.paths,...(t.aliases?.length&&{aliases:t.aliases})})));
+  const types=take(dict.types.map(t=>({name:t.name,paths:t.paths,...(t.aliases?.length&&{aliases:t.aliases}),
+    ...(t.joint&&{joint:true})})));
   budget+=11000;
   const category_paths=take(dict.nodes.map(n=>n.names));
   const seen = new Set(dict.nodes.map(n=>pathKey(n.names)));
@@ -89,6 +91,18 @@ export function contextFor(dict:Dictionary,hint:string,recent:RecentVocabulary|s
     return true;
   }));
   return {types,category_paths,draft_paths,draft_types,partial:types.length<dict.types.length || category_paths.length<dict.nodes.length};
+}
+
+// An existing path is sufficient for the rubric step, even when the type
+// still needs manager approval. A matching parent alone is not a full path.
+// A single or explicitly joint type recommendation is also sufficient.
+export function hasCurrentClassificationPath(dict:Dictionary,proposal:{part_type:string;category_paths:string[][]}) {
+  const name=strictName(proposal.part_type);
+  const types=dict.types.filter(type=>[type.name,...(type.aliases??[])].some(value=>strictName(value)===name));
+  const type=types.length===1?types[0]:undefined;
+  if(type&&(type.paths.length===1||type.joint&&type.paths.length)) return true;
+  const paths=new Set(dict.nodes.map(node=>pathKey(node.names)));
+  return proposal.category_paths.some(path=>paths.has(pathKey(path)));
 }
 
 export function matchDraft<T extends {part_type:string;category_paths:string[][];

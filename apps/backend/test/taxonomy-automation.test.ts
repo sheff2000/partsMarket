@@ -57,7 +57,7 @@ it('automates only untouched, current taxonomy proposals, retries atomic failure
       }
       return {id,number};
     }
-    async function observation(part:{id:string;number:string},options:{legacy?:boolean;path?:string[];mismatch?:boolean}={}) {
+    async function observation(part:{id:string;number:string},options:{legacy?:boolean;path?:string[];mismatch?:boolean;notes?:string;unknown?:string[]}={}) {
       const url='https://example.org/item/'+part.number;
       const page={url,brand:'Synthetic brand',number:options.mismatch?'wrong':part.number,origin:'catalog',
         source_name:'Synthetic catalog',original_name:'Radiator',findings:'This radiator is specified for the exact number.'};
@@ -71,7 +71,8 @@ it('automates only untouched, current taxonomy proposals, retries atomic failure
       const source=inserted.rows[0]??(await db.query(
         'SELECT id,revision FROM evidence.part_sources WHERE part_id=$1 AND url=$2',[part.id,url])).rows[0];
       const result={
-        part_type:'Synthetic radiator',category_paths:[options.path??['Cooling','Radiators']],changes:[],uncertainty:'',
+        part_type:'Synthetic radiator',category_paths:[options.path??['Cooling','Radiators']],changes:[],
+        uncertainty:options.notes??'',unknown:options.unknown??[],
         type_anchor:{id:type,name:'Synthetic radiator',revision:'1'},
         anchors:options.path?[]:[{id:leaf,names:['Cooling','Radiators'],revision:'1'}],
         sources:[page],
@@ -169,6 +170,16 @@ it('automates only untouched, current taxonomy proposals, retries atomic failure
     assert.deepEqual(reassessed.items[0]?.category_ids,[accepted.category_id]);
     assert.equal(reassessed.items[0]?.type_id,accepted.type_id);
     assert.equal(reassessed.summary.ready,1);
+    const separate=await makePart(),conflicting=await makePart();
+    const unknownCheck='Сверить комплектность и применяемость по VIN. Права на изображения не проверены.';
+    const unrelatedNote='Не установлено — '+unknownCheck;
+    await observation(separate,{notes:unrelatedNote,unknown:[unknownCheck]});
+    await observation(conflicting,{notes:'В каталогах встречаются два назначения детали.\n'+unrelatedNote,unknown:[unknownCheck]});
+    const notesPlan=await transaction(c=>planClassification(c,[separate.id,conflicting.id]));
+    assert.deepEqual(notesPlan.items.find(item=>item.part_id===separate.id)?.reasons,[]);
+    assert.equal(notesPlan.items.find(item=>item.part_id===separate.id)?.outcome,'ready');
+    assert.ok(notesPlan.items.find(item=>item.part_id===conflicting.id)?.reasons.includes('conflicting'));
+    assert.equal(notesPlan.items.find(item=>item.part_id===conflicting.id)?.outcome,'review');
     await assert.rejects(transaction(c=>acceptGroupRule(c,{...groupInput,category_id:root},actor,fail)),{status:409});
     const drift=await makePart();
     await observation(drift);

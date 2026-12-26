@@ -700,7 +700,7 @@ it('preserves stored AI suggestions and accepted selections from before manager 
     const {rows:[before]}=await db.query(`INSERT INTO taxonomy.rubric_updates(scope,context,state,method,note,changes,
       accepted_ids,revision,created_by,started_at,finished_at) VALUES('{}',$1,'completed','mcp','Историческая проверка',$2,
       ARRAY[1],3,$3,clock_timestamp(),clock_timestamp()) RETURNING *`,[context,JSON.stringify(changes),actor]);
-    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql']);
+    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql']);
     const {rows:[after]}=await db.query('SELECT * FROM taxonomy.rubric_updates WHERE id=$1',[before.id]);
     const {manager_edits,...unchanged}=after;
     assert.deepEqual(manager_edits,{});

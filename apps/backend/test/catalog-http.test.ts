@@ -999,7 +999,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const tax = ok(await operator.request(path, 'POST', { ...launch, block: 'classification', model:'gpt-6.2-sol' }));
     const recommendation = await finish(tax.id);
     assert.equal(recommendation.model,'gpt-6.2-sol');
-    assert.equal(recommendation.prompt_version,11);
+    assert.equal(recommendation.prompt_version,15);
     const context=JSON.parse(researchRequests.at(-1)?.input).taxonomy;
     assert.ok(context.category_paths.some((path:string[])=>path[0]==='Двигатель'));
     assert.ok(!JSON.stringify(context).includes(existing.id));

@@ -56,6 +56,17 @@ function proposal(brand:string,number:string) {
   if(number==='X004') return {part_type:'Термостат',category_paths:[['Охлаждение','Термостаты']],certainty:'confirmed',
     basis:'По точному номеру в каталоге указан термостат.',source_url,uncertainty:'',changes:[],sources:[{url:source_url,
       source_name:'Synthetic parts catalog',original_name:'Thermostat',findings:'Термостат по точному номеру '+number+'.',brand,number,origin:'catalog'}]};
+  const extra:Record<string,{type:string;paths:string[][];original:string}>={
+    X006:{type:'Крышка термостата',paths:[['Система охлаждения','Термостаты и комплектующие']],original:'Thermostat cover'},
+    X007:{type:'Радиатор охлаждения инвертора',paths:[['Охлаждение','Радиаторы инвертора']],original:'Inverter radiator'},
+    X008:{type:'Датчик уровня топлива',paths:[['Топливная система','Датчики уровня']],original:'Fuel level sensor'},
+    X009:{type:'Датчик уровня топлива',paths:[['Топливная система','Датчики уровня']],original:'Fuel level sensor'},
+  };
+  const other=extra[number];
+  if(other) return {part_type:other.type,category_paths:other.paths,certainty:'confirmed',
+    basis:'По точному номеру подтверждён тип '+other.type+'.',source_url,uncertainty:'',changes:[],sources:[{
+      url:source_url,source_name:'Synthetic parts catalog',original_name:other.original,findings:other.type+' по точному номеру '+number+'.',brand,number,origin:'catalog',
+    }]};
   return {part_type:type,category_paths:proposedPaths,certainty:'confirmed',basis:'По точному номеру в каталоге указан радиатор охлаждения двигателя.',
     source_url,uncertainty:'',changes:[],sources:[{url:source_url,source_name:'Synthetic parts catalog',
       original_name:'Engine cooling radiator',findings:'Радиатор охлаждения двигателя по точному номеру '+number+'.',brand,number,origin:'catalog'}]};
@@ -67,7 +78,7 @@ it('shares the own rubric across classification channels and keeps every suggest
   const admin=createClient('postgres'),db=createClient(database);
   let created=false,pool:pg.Pool|undefined,server:Server|undefined,reader:Server|undefined,writer:Server|undefined;
   let dir:string|undefined,client:Client|undefined;
-  const sent:{provider:string;input:Json;instructions:string}[]=[];
+  const sent:{provider:string;input:Json;instructions:string;webSearch:boolean}[]=[];
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE "${database}"`);
@@ -90,7 +101,16 @@ it('shares the own rubric across classification channels and keeps every suggest
       const claude=String(url).includes('anthropic');
       const input=JSON.parse(claude?body.messages[0].content:body.input);
       const instructions=claude?body.system:body.instructions;
-      sent.push({provider:claude?'anthropic':'openai',input,instructions});
+      const webSearch=!!body.tools;
+      sent.push({provider:claude?'anthropic':'openai',input,instructions,webSearch});
+      if(!webSearch) {
+        if(input.part_type==='Датчик уровня топлива') return new Response('',{status:503});
+        const paths=input.part_type==='Термостат'?[['Система охлаждения','Термостаты и их компоненты']]:[ownPath];
+        const text=JSON.stringify({category_paths:paths,certainty:'confirmed'});
+        const usage={input_tokens:22,output_tokens:11};
+        return claude?Response.json({stop_reason:'end_turn',usage,content:[{type:'text',text}]}):
+          Response.json({status:'completed',usage,output:[{type:'message',content:[{type:'output_text',text}]}]});
+      }
       const result=proposal(input.brand,input.part_number);
       const usage={input_tokens:100,output_tokens:70};
       return claude?Response.json({stop_reason:'end_turn',usage,content:[
@@ -145,7 +165,7 @@ it('shares the own rubric across classification channels and keeps every suggest
     const createPart=async(number:string,name=number)=>(await request('/api/catalog/parts','POST',{brand_id:brand.id,number,name,variants:[]})).part;
     const first=await createPart('X001','Радиатор'),second=await createPart('X002'),third=await createPart('X003');
     const identity=(part:Json)=>({part_revision:part.revision,brand_revision:part.brand_revision});
-    await db.query("UPDATE enrichment.settings SET enabled=true,daily_limit=10,model='gpt-5.4-mini'");
+    await db.query("UPDATE enrichment.settings SET enabled=true,daily_limit=20,model='gpt-5.4-mini'");
     const config=await request('/api/research/settings');
     const base={block:'classification',settings_revision:config.revision};
 
@@ -219,7 +239,7 @@ it('shares the own rubric across classification channels and keeps every suggest
     }
     const dictionary=await call('get_catalog_dictionaries',{kind:'categories',part_id:third.id});
     assert.equal(dictionary.items.length,0);
-    assert.ok(fullPaths(dictionary.draft_vocabulary.recommended_rubric.tree).some(path=>samePath(path,ownPath)));
+    assert.ok(!('recommended_rubric' in dictionary.draft_vocabulary));
     assert.ok(!('external_references' in dictionary.draft_vocabulary));
     const types=await call('get_catalog_dictionaries',{kind:'types',part_id:third.id});
     assert.ok(!('recommended_rubric' in types.draft_vocabulary));
@@ -287,6 +307,15 @@ it('shares the own rubric across classification channels and keeps every suggest
     const fourth=await createPart('X004');
     const fourthSearch=await request('/api/research/parts/'+fourth.id,'POST',{...identity(fourth),...base,model:'gpt-5.4-mini'});
     const fourthRun=await finish(fourth.id,fourthSearch.id);
+    assert.deepEqual(sent.slice(2).map(row=>row.webSearch),[true,false]);
+    assert.ok(!('recommended_rubric' in sent[2]!.input.taxonomy));
+    assert.ok(!('external_references' in sent[2]!.input.taxonomy));
+    assert.ok(sent[3]!.input.taxonomy.recommended_paths.some((row:Json)=>row.path.at(-1)==='Термостаты и их компоненты'));
+    assert.equal(fourthRun.result.classification_refinement,'completed');
+    assert.ok(fourthRun.classification_refinement_started_at);
+    assert.deepEqual(fourthRun.usage,{input_tokens:122,output_tokens:81,web_calls:1});
+    assert.equal(fourthRun.result.sources.length,1);
+    assert.deepEqual(fourthRun.result.category_paths,[['Система охлаждения','Термостаты и их компоненты']]);
     const firstReview=(await request('/api/taxonomy?run_id='+fourthRun.id)).review;
     const thermostat=firstReview.recommended_paths.find((row:Json)=>samePath(row.path,['Система охлаждения','Термостаты и их компоненты']));
     assert.equal(thermostat?.state,'proposed');
@@ -311,7 +340,51 @@ it('shares the own rubric across classification channels and keeps every suggest
     assert.equal(finalHint?.state,'existing');
     assert.equal(finalHint.category_id,assigned.category_ids[0]);
     assert.equal(Number((await db.query('SELECT count(*) AS n FROM taxonomy.rubric_draft_nodes')).rows[0].n),rubricCount);
-    assert.equal(sent.length,3);
+    assert.equal(sent.length,4);
+
+    async function launch(number:string,model='gpt-5.4-mini') {
+      const part=await createPart(number);
+      const job=await request('/api/research/parts/'+part.id,'POST',{...identity(part),...base,model});
+      return finish(part.id,job.id);
+    }
+    // A type rule or an existing category suffices without new guidance.
+    const fifthRun=await launch('X005','claude-haiku-5-5');
+    const sixthRun=await launch('X006');
+    for(const row of sent.slice(4)) {
+      assert.equal(row.webSearch,true);
+      assert.ok(!('recommended_rubric' in row.input.taxonomy));
+      assert.ok(!('external_references' in row.input.taxonomy));
+    }
+    assert.equal(sent.length,6);
+    for(const run of [fifthRun,sixthRun]) {
+      assert.equal(run.classification_refinement_started_at,null);
+      assert.deepEqual(run.result.snapshot_context,[]);
+    }
+    const seventhRun=await launch('X007','claude-haiku-5-5');
+    assert.equal(seventhRun.result.part_type,'Радиатор охлаждения инвертора');
+    assert.equal(seventhRun.result.sources[0].original_name,'Inverter radiator');
+    assert.deepEqual(seventhRun.result.category_paths,[ownPath]);
+    assert.equal(seventhRun.result.classification_refinement,'completed');
+    assert.deepEqual(sent.slice(6).map(row=>[row.provider,row.webSearch]),[['anthropic',true],['anthropic',false]]);
+    assert.ok(sent[7]!.input.taxonomy.external_references.length>0);
+    assert.ok(!JSON.stringify(sent[7]!.input).includes(snapshot));
+    assert.ok(seventhRun.result.snapshot_context.some((row:Json)=>row.snapshot_id===snapshot));
+    const eighthRun=await launch('X008');
+    assert.equal(eighthRun.result.classification_refinement,'failed');
+    assert.equal(eighthRun.result.certainty,'confirmed');
+    assert.ok(eighthRun.classification_refinement_started_at);
+    assert.equal(eighthRun.result.sources.length,1);
+    assert.deepEqual(eighthRun.result.category_paths,[['Топливная система','Датчики уровня']]);
+    assert.equal(sent.length,10);
+    assert.equal((await request('/api/research/settings')).used,10);
+    // The first search uses the last paid slot; preserve it without exceeding the limit.
+    await db.query('UPDATE enrichment.settings SET daily_limit=11');
+    const ninthRun=await launch('X009');
+    assert.equal(ninthRun.result.classification_refinement,'not_reserved');
+    assert.equal(ninthRun.classification_refinement_started_at,null);
+    assert.deepEqual(ninthRun.result.category_paths,[['Топливная система','Датчики уровня']]);
+    assert.equal(sent.length,11);
+    assert.equal((await request('/api/research/settings')).used,11);
   } finally {
     if(client) await client.close();
     if(writer) await new Promise<void>(resolve=>writer!.close(()=>resolve()));

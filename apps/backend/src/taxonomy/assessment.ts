@@ -1,9 +1,9 @@
 import type pg from 'pg';
 import { z } from 'zod';
-import { legacyTitleSupports, requiresEngineEvidence } from './evidence.js';
+import { classificationNotes, legacyTitleSupports, requiresEngineEvidence } from './evidence.js';
 import { categoryTree, fingerprint } from './tree.js';
 
-export const classificationRule = 'classification-v1';
+export const classificationRule = 'classification-v2';
 const name = z.string().trim().min(1).max(200).refine(value => !value.includes('\0'));
 const path = z.array(name).min(1).max(12);
 const draftSchema = z.object({
@@ -13,6 +13,7 @@ const draftSchema = z.object({
   source_url: z.string().max(2048).optional(),
   certainty: z.enum(['confirmed', 'uncertain']).optional(),
   uncertainty: z.string().optional(),
+  unknown: z.array(z.string()).optional(),
   type_anchor: z.object({id:z.uuid(),name:z.string(),revision:z.string().optional()}).nullable().optional(),
   anchors: z.array(z.object({id:z.uuid(),names:path,revision:z.string()}).nullable()).optional(),
   changes: z.array(z.unknown()).optional(),
@@ -44,6 +45,7 @@ export type Assessment = {
 };
 
 const suspicious = /(?:не (?:подтверж|установ|ясно|совпада)|нет подтверж|неизвест|предполож|возможн[оа]|противореч|расхожд|неоднознач|приблизительн|uncertain|unconfirmed|possibly|not confirmed|conflict)/iu;
+const conflictingPurpose=/(?:два|две|разные|различные|несколько)\s+(?:назначени\p{L}*|вариант\p{L}*\s+назначени\p{L}*)/iu;
 
 export async function assessClassification(c:pg.PoolClient, partId:string):Promise<Assessment> {
   const part=(await c.query(`SELECT p.id,p.revision,b.id AS brand_id,b.name AS brand,b.revision AS brand_revision,
@@ -86,8 +88,9 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
   }
   if(!draft) {reasons.push('invalid');return finish();}
   if(draft.changes?.length) reasons.push('tree_change');
+  const notes=classificationNotes(draft.uncertainty??'',draft.unknown??[]);
   if(draft.certainty==='uncertain' || suspicious.test(draft.basis??'') ||
-    (draft.certainty && suspicious.test(draft.uncertainty??'')))
+    conflictingPurpose.test(notes) || (draft.certainty && suspicious.test(notes)))
     reasons.push('conflicting');
   const matching=(await c.query(`SELECT t.id,t.name,t.revision,
       ARRAY(SELECT category_id FROM taxonomy.type_categories WHERE type_id=t.id ORDER BY category_id) AS categories,

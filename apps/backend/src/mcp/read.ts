@@ -1,5 +1,3 @@
-import { loadRubricHints,rubricPrompt } from '../taxonomy/snapshots/rubric-hints.js';
-import { compactPathTreeGuide } from '../taxonomy/snapshots/compact-paths.js';
 import { termsForParts } from '../specifications/terms.js';
 import { fitmentPage } from '../fitment/report.js';
 import { classifyNote, fitmentRule, noteKey } from '../fitment/assessment.js';
@@ -81,28 +79,29 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
       budget-=size;
       return {...row,names};
     }
-    const paths=dict.types.find(t=>t.id===row.id)?.paths??[];
+    const type=dict.types.find(t=>t.id===row.id);
+    const paths=type?.paths??[];
     const selected=paths.slice(0,12).filter(path=>{
       const size=JSON.stringify(path).length;
       if(size>budget) return false;
       budget-=size;
       return true;
     });
-    const aliases=dict.types.find(t=>t.id===row.id)?.aliases??[];
+    const aliases=type?.aliases??[];
     const chosenAliases=aliases.slice(0,12).filter(alias=>{
       if(alias.length>budget) return false;
       budget-=alias.length;
       return true;
     });
-    return {...row,paths:selected,paths_partial:selected.length<paths.length,aliases:chosenAliases};
+    return {...row,paths:selected,paths_partial:selected.length<paths.length,aliases:chosenAliases,
+      ...(type?.joint&&{joint:true})};
   });
   let draft_vocabulary;
   if(part_id && !after) {
     await lockEvidence(fail,db,part_id);
     const hint=(await db.query('SELECT name FROM catalog.parts WHERE id=$1',[part_id])).rows[0].name;
     const context=contextFor(dict,hint,await recentVocabulary(db,part_id,dict));
-    draft_vocabulary=kind==='types'?{types:context.draft_types}:{paths:context.draft_paths,
-      recommended_rubric:{...rubricPrompt(await loadRubricHints(db,dict.nodes),hint),format:compactPathTreeGuide}};
+    draft_vocabulary=kind==='types'?{types:context.draft_types}:{paths:context.draft_paths};
   }
   return {...result,items,...(draft_vocabulary&&{draft_vocabulary})};
 }

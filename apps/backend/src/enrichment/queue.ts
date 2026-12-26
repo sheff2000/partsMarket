@@ -7,13 +7,14 @@ import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
 import { contextFor, recentVocabulary, dictionary, recordSources, classificationSourceRevisions,
-  draftValues, draftMedia, draftText, matchDraft, classificationHints } from './drafts.js';
+  draftValues, draftMedia, draftText, matchDraft, classificationHints, hasCurrentClassificationPath } from './drafts.js';
 import type pg from 'pg';
 import type { Credentials } from './credentials.js';
-import { referenceNodes,publicReferences,rankReferences } from '../taxonomy/snapshots/references.js';
+import { referenceNodes,publicReferences,rankReferences,pathRanker,type SnapshotReference } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints,rubricPrompt } from '../taxonomy/snapshots/rubric-hints.js';
 import { providerOf } from './models.js';
-import { searchPart, SearchError, type SearchInput, type Copy } from './search.js';
+import { searchPart, refineClassificationPaths, documentedClassification, SearchError, type SearchInput, type Copy } from './search.js';
+import { dailyResearchUsage } from './quota.js';
 
 export type ResearchOptions = { credentials: Credentials; anthropic?: Credentials; request?: typeof fetch };
 export function secret(options: ResearchOptions, model: string) {
@@ -54,6 +55,34 @@ async function translationInputs(pool:pg.Pool,run:Run) {
   } finally {c.release();}
 }
 
+// The second paid request has its own slot and is reserved atomically with
+// the same settings lock as every other API launch. The first result can
+// still be saved when this slot is unavailable.
+async function reserveClassificationRefinement(pool:pg.Pool,run:Run) {
+  const c=await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const config=(await c.query('SELECT enabled,daily_limit FROM enrichment.settings FOR UPDATE')).rows[0];
+    let reserved=false;
+    if(config.enabled&&Number((await c.query(dailyResearchUsage)).rows[0].used)<Number(config.daily_limit)) {
+      await validate(c,run,true);
+      reserved=!!(await c.query(`UPDATE enrichment.runs SET classification_refinement_started_at=clock_timestamp()
+        WHERE id=$1 AND status='running' AND classification_refinement_started_at IS NULL`,[run.id])).rowCount;
+    }
+    await c.query('COMMIT');
+    return reserved;
+  } catch(error) {
+    await c.query('ROLLBACK');
+    throw error;
+  } finally {c.release();}
+}
+
+function totalUsage(first:Awaited<ReturnType<typeof searchPart>>['usage'],second:Awaited<ReturnType<typeof refineClassificationPaths>>['usage']) {
+  const add=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?undefined:a+b;
+  return {input_tokens:add(first.input_tokens,second.input_tokens),output_tokens:add(first.output_tokens,second.output_tokens),
+    web_calls:first.web_calls+second.web_calls};
+}
+
 async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   const original = await validate(pool,run,true);
   const key = await secret(options,run.model)?.read();
@@ -62,20 +91,22 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
     run.model_year=(await pool.query('SELECT model_year FROM vehicles.cars WHERE id=$1',[run.car_id])).rows[0].model_year;
   const dict=run.block==='classification' && run.prompt_version>=4 ? await dictionary(pool) : undefined;
   const hint=dict?(await pool.query('SELECT name FROM catalog.parts WHERE id=$1',[run.part_id])).rows[0].name:'';
-  const snapshots=dict?await referenceNodes(pool):[];
-  const refs=rankReferences(snapshots,hint);
-  const rubric=dict?await loadRubricHints(pool,dict.nodes):[];
-  const recommended_rubric=rubricPrompt(rubric,hint);
+  // With no live categories, a fallback would be inevitable. Include the
+  // project in the initial research in that case, preserving a single call.
+  const staged=!!dict&&run.prompt_version>=15&&dict.nodes.length>0;
+  let snapshots=dict&&!staged?await referenceNodes(pool):[];
+  let refs:SnapshotReference[]=rankReferences(snapshots,hint);
+  let rubric=dict&&!staged?await loadRubricHints(pool,dict.nodes):[];
   const taxonomy=dict ? {...contextFor(dict,hint,await recentVocabulary(pool,run.part_id,dict,run.batch_id)),
-    recommended_rubric,
-    ...(refs.length&&{external_references:publicReferences(refs)})} : undefined;
+    ...(!staged&&{recommended_rubric:rubricPrompt(rubric,hint),
+      ...(refs.length&&{external_references:publicReferences(refs)})})} : undefined;
   const hints=run.block==='specifications' || run.block==='fitment'?await classificationHints(pool,run.part_id):undefined;
   const parameters=run.block==='specifications'?await vocabulary(pool,run.part_id,hints):undefined;
   const vehicles=run.block==='fitment'?await vehicleVocabulary(pool,run.part_id,hints):undefined;
   const image=run.block==='locate'?await diagram(pool,run.part_id,run.diagram_id,run.input_revision,true):null;
   if(run.block==='locate' && !image) throw new SearchError('Схема изменилась до отправки.');
   const batch=run.block==='localization'?await translationInputs(pool,run):undefined;
-  const { result, usage } = await searchPart(run,key,options.request,{
+  let { result, usage } = await searchPart(run,key,options.request,{
     phrases:batch?.map(({context,source},id)=>({id,context,source})),
     original,taxonomy,vision:image?await visualInput(image):undefined,
     specification_vocabulary:parameters?searchVocabulary(parameters,await batchHints(pool,run,parameters)):undefined,vehicle_vocabulary:vehicles,
@@ -87,9 +118,42 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
   if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes);
   let output:object=result;
   if(dict && 'part_type' in result) {
+    let refinement:string|undefined;
+    if(staged&&!hasCurrentClassificationPath(dict,result)) {
+      const query=[result.part_type,...result.category_paths.map(path=>path.at(-1))].join(' ');
+      snapshots=await referenceNodes(pool);
+      rubric=await loadRubricHints(pool,dict.nodes);
+      const candidates=rankReferences(snapshots,query,12);
+      const recommended=rankRubricHints(rubric,query);
+      const documented=documentedClassification.safeParse(result);
+      if(documented.success&&documented.data.certainty==='confirmed'&&!documented.data.changes.length) {
+        if(!candidates.length&&!recommended.length) refinement='no_references';
+        else if(!await reserveClassificationRefinement(pool,run)) refinement='not_reserved';
+        else {
+          refs=candidates;
+          const rank=pathRanker(query);
+          const current=dict.nodes.map(node=>({path:node.names,score:rank([node.names])}))
+            .filter(node=>node.score>0).sort((a,b)=>b.score-a.score).slice(0,20).map(node=>node.path);
+          try {
+            const evidence=documented.data;
+            const refined=await refineClassificationPaths(run.model,key,options.request??fetch,{
+              part_type:result.part_type,basis:evidence.basis,original_name:evidence.sources.find(s=>s.url===evidence.source_url)?.original_name??'',
+              category_paths:result.category_paths,taxonomy:{category_paths:current,
+                recommended_paths:recommended.map(({path,state})=>({path,state})),external_references:publicReferences(refs)},
+            });
+            usage=totalUsage(usage,refined.usage);
+            if(refined.paths) result.category_paths=refined.paths;
+            refinement=refined.paths?'completed':'uncertain';
+          } catch {
+            refinement='failed';
+          }
+        }
+      }
+    }
     const draft=matchDraft(dict,result);
     const query=[draft.part_type,...draft.category_paths.flat()].join(' ');
     output={...draft,partial:taxonomy?.partial,snapshot_context:refs,
+      ...(refinement&&{classification_refinement:refinement}),
       snapshot_references:rankReferences(snapshots,query,12),rubric_references:rankRubricHints(rubric,query)};
   }
   if('phrases' in result) {
@@ -156,7 +220,7 @@ export async function drainResearch(pool: pg.Pool, options: ResearchOptions) {
       await db.query(`UPDATE enrichment.runs SET status='failed',error='Время ожидания истекло.',finished_at=clock_timestamp()
         WHERE status='running' AND (dispatched_at<now()-interval '5 minutes' OR prompt_version<2)`);
       run = (await db.query<Run>(`UPDATE enrichment.runs SET dispatched_at=clock_timestamp() WHERE id=(
-        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10,11,12,13,14)
+        SELECT q.id FROM enrichment.runs q WHERE q.status='running' AND q.dispatched_at IS NULL AND q.prompt_version IN (2,3,4,5,6,7,8,9,10,11,12,13,14,15)
         AND (q.block NOT IN ('specifications','fitment') OR NOT EXISTS (
           SELECT FROM enrichment.runs t WHERE t.part_id=q.part_id AND t.batch_id=q.batch_id
             AND t.block='classification' AND t.status='running'))

@@ -11,6 +11,22 @@ const neighbouring=/\b(?:bracket|support|retainer|liner|shield|mount|trim|bolt|s
 const negation=/\b(?:not|except|possible|similar|alternative)\b|не (?:подходит|является|подтвержден)|аналог|возможн[оа]|предполож/iu;
 
 export const engineName='Радиатор охлаждения двигателя';
+
+// MCP appends each unknown to the shared notes. Precisely scoped purchase,
+// VIN and image-rights checks leave the evidence for the kind of part intact.
+// Leave every other note in the classification assessment.
+const supply='(?:состав поставки(?: конкретного продавца)?|комплектность(?: конкретной поставки)?)';
+const imageRights='права на (?:(?:публикацию|использование) )?(?:изображени[яй]|иллюстрации)';
+const separateChecks=new RegExp('^(?:(?:'+supply+' и '+imageRights+'|'+imageRights+' и '+supply+
+  ') требуют (?:проверки|подтверждения)|сверить комплектность и применяемость по VIN\\. '+imageRights+
+  ' не проверены)\\.$','iu');
+
+export function classificationNotes(notes:string,unknown:string[]) {
+  const separate=new Set(unknown.filter(note=>separateChecks.test(note.trim()))
+    .map(note=>'Не установлено — '+note.trim()));
+  return notes.split('\n').filter(line=>!separate.has(line.trim())).join('\n');
+}
+
 export function requiresEngineEvidence(proposed:string,canonical:string) {
   return canonical===engineName && ['радиатор охлаждения','радиатор системы охлаждения'].includes(proposed.toLowerCase());
 }
