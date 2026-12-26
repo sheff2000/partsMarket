@@ -148,7 +148,7 @@ export async function assessClassification(c:pg.PoolClient, partId:string):Promi
     const anchor=draft.anchors?.[index];
     if(anchor) {
       const ancestor=lineage.find(node=>node.id===anchor.id);
-      if(!ancestor || ancestor.revision!==anchor.revision || fingerprint(ancestor.names)!==fingerprint(anchor.names))
+      if(!ancestor || ancestor.classification_revision!==anchor.revision || fingerprint(ancestor.names)!==fingerprint(anchor.names))
         reasons.push('changed_path');
     }
     snapshots.push(lineage);

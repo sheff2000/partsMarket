@@ -67,7 +67,7 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[id])).rows[0];
   const paths=(await c.query(`WITH RECURSIVE paths AS (
     SELECT c.parent_id,ARRAY[c.id] AS ids,ARRAY[c.name] AS path,a.is_primary FROM taxonomy.part_categories a
-    JOIN taxonomy.categories c ON c.id=a.category_id WHERE a.part_id=$1
+    JOIN ${storefront?'taxonomy.published_categories':'taxonomy.categories'} c ON c.id=a.category_id WHERE a.part_id=$1
     UNION ALL SELECT c.parent_id,c.id||p.ids,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
   ) SELECT path,is_primary${storefront?",ids":""} FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
 

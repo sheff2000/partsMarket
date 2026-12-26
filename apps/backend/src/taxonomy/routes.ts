@@ -22,6 +22,7 @@ const entry = {
 };
 const category = z.strictObject({
   ...entry, parent_id: uuid.nullable(), sort_order: z.int().min(0).max(2147483647).default(0),
+  unpublished: z.boolean().optional(),
 });
 const partType = z.strictObject({ ...entry, category_ids: ids, parameter_ids: ids.optional(),category_rule_joint:z.boolean().optional() });
 const proposedName = entry.name.refine(v=>!v.includes('\0'));
@@ -122,14 +123,16 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
         check(JSON.stringify(current(id)),JSON.stringify(d.expected_path));
         check(JSON.stringify(current(d.parent_id)),JSON.stringify('expected_parent' in d ? d.expected_parent : null));
       }
-      const values = [d.name, d.description, d.parent_id, d.sort_order];
+      const values = [d.name, d.description, d.parent_id, d.sort_order, d.unpublished ?? before?.unpublished ?? false];
       const row = (await c.query(edit
-        ? 'UPDATE taxonomy.categories SET name=$1,description=$2,parent_id=$3,sort_order=$4 WHERE id=$5 RETURNING *'
-        : 'INSERT INTO taxonomy.categories(name,description,parent_id,sort_order,created_by) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        ? 'UPDATE taxonomy.categories SET name=$1,description=$2,parent_id=$3,sort_order=$4,unpublished=$5 WHERE id=$6 RETURNING *'
+        : 'INSERT INTO taxonomy.categories(name,description,parent_id,sort_order,unpublished,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',
         [...values, id ?? actor.id])).rows[0];
       await audit(c, actor, edit ? 'taxonomy.category.updated' : 'taxonomy.category.created', 'taxonomy.categories', row.id,
         'success', { before: JSON.stringify(before), after: JSON.stringify(row) });
-      return { category: row };
+      const {effectively_unpublished}=(await c.query(`SELECT NOT EXISTS (
+        SELECT FROM taxonomy.published_categories WHERE id=$1) AS effectively_unpublished`,[row.id])).rows[0];
+      return { category: {...row,effectively_unpublished} };
     });
 
     write(method, edit ? '/types/:id' : '/types', async (c, req, _res, actor) => {

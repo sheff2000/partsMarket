@@ -700,7 +700,16 @@ it('preserves stored AI suggestions and accepted selections from before manager 
     const {rows:[before]}=await db.query(`INSERT INTO taxonomy.rubric_updates(scope,context,state,method,note,changes,
       accepted_ids,revision,created_by,started_at,finished_at) VALUES('{}',$1,'completed','mcp','Историческая проверка',$2,
       ARRAY[1],3,$3,clock_timestamp(),clock_timestamp()) RETURNING *`,[context,JSON.stringify(changes),actor]);
-    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql']);
+    const oldCategory=(await db.query("INSERT INTO taxonomy.categories(name,created_by) VALUES('Previously edited category',$1) RETURNING id",[actor])).rows[0].id;
+    await db.query("UPDATE taxonomy.categories SET description='First edit' WHERE id=$1",[oldCategory]);
+    await db.query("UPDATE taxonomy.categories SET sort_order=7 WHERE id=$1",[oldCategory]);
+    const preservedCategory='id,name,description,sort_order,revision,created_at::text,updated_at::text';
+    const {rows:[categoryBefore]}=await db.query(`SELECT ${preservedCategory} FROM taxonomy.categories WHERE id=$1`,[oldCategory]);
+    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql']);
+    const {rows:[categoryAfter]}=await db.query(`SELECT ${preservedCategory},classification_revision,unpublished
+      FROM taxonomy.categories WHERE id=$1`,[oldCategory]);
+    assert.equal(categoryBefore.revision,'3');
+    assert.deepEqual(categoryAfter,{...categoryBefore,classification_revision:'3',unpublished:false});
     const {rows:[after]}=await db.query('SELECT * FROM taxonomy.rubric_updates WHERE id=$1',[before.id]);
     const {manager_edits,...unchanged}=after;
     assert.deepEqual(manager_edits,{});

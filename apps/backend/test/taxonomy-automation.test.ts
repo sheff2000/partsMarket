@@ -10,6 +10,7 @@ import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { applyClassification, classificationHistory, planClassification, undoClassification,
   previewGroupClassification,applyGroupClassification } from '../src/taxonomy/automation.js';
 import { processClassificationJob } from '../src/taxonomy/worker.js';
+import { classificationHints, dictionary, matchDraft } from '../src/enrichment/drafts.js';
 
 const fail=(status:number,message?:string):never=>{throw Object.assign(new Error(message),{status});};
 
@@ -234,6 +235,49 @@ it('automates only untouched, current taxonomy proposals, retries atomic failure
     await assert.rejects(transaction(c=>applyClassification(c,
       {command_id:randomUUID(),parts:[drift.id],token:before.token,reason:'Synthetic stale preview'},actor,fail)),{status:409});
     assert.equal(await assignment(drift.id),undefined);
+
+    // A stored exact-path anchor remains current when only publication changes.
+    // A type rule is deliberately absent so assessment must validate the anchor.
+    const exactType=(await db.query("INSERT INTO taxonomy.part_types(name,created_by) VALUES('Publication radiator',$1) RETURNING id",[actor])).rows[0].id;
+    const publicationRoot=(await db.query("INSERT INTO taxonomy.categories(name,created_by) VALUES('Publication branch',$1) RETURNING id",[actor])).rows[0].id;
+    const publicationLeaf=(await db.query(`INSERT INTO taxonomy.categories(name,parent_id,created_by)
+      VALUES('Exact leaf',$1,$2) RETURNING id`,[publicationRoot,actor])).rows[0].id;
+    const exactPart=await makePart(),exactRun=await observation(exactPart,{path:['Publication branch','Exact leaf']});
+    const stored=(await db.query('SELECT result FROM enrichment.runs WHERE id=$1',[exactRun.run])).rows[0].result;
+    const anchored=matchDraft(await dictionary(runtime),{...stored,part_type:'Publication radiator'});
+    assert.deepEqual(anchored.anchors,[{id:publicationLeaf,names:['Publication branch','Exact leaf'],revision:'1'}]);
+    await db.query('UPDATE enrichment.runs SET result=$2 WHERE id=$1',[exactRun.run,anchored]);
+    const expectReady=async()=>{
+      const item=(await transaction(c=>planClassification(c,[exactPart.id]))).items[0];
+      assert.equal(item?.outcome,'ready');
+      assert.equal(item?.resolution,'exact');
+      assert.deepEqual(item?.category_ids,[publicationLeaf]);
+      assert.deepEqual(await classificationHints(runtime,exactPart.id),{type:exactType,categories:[publicationLeaf]});
+    };
+    const revisions=async(id:string)=>(await db.query('SELECT revision,classification_revision FROM taxonomy.categories WHERE id=$1',[id])).rows[0];
+    await expectReady();
+    await db.query('UPDATE taxonomy.categories SET unpublished=true WHERE id=$1',[publicationLeaf]);
+    assert.deepEqual(await revisions(publicationLeaf),{revision:'2',classification_revision:'1'});
+    await expectReady();
+    await db.query('UPDATE taxonomy.categories SET unpublished=true WHERE id=$1',[publicationRoot]);
+    await db.query('UPDATE taxonomy.categories SET unpublished=false WHERE id=$1',[publicationLeaf]);
+    await expectReady();
+    await db.query('UPDATE taxonomy.categories SET unpublished=false WHERE id=$1',[publicationRoot]);
+    assert.deepEqual(await revisions(publicationLeaf),{revision:'3',classification_revision:'1'});
+    assert.deepEqual(await revisions(publicationRoot),{revision:'3',classification_revision:'1'});
+    await expectReady();
+    // A real category edit must still invalidate the old stored anchor, even
+    // when the path itself has not changed and publication changes alongside it.
+    await db.query("UPDATE taxonomy.categories SET unpublished=true,description='Edited' WHERE id=$1",[publicationLeaf]);
+    assert.deepEqual(await revisions(publicationLeaf),{revision:'4',classification_revision:'4'});
+    const revised=(await transaction(c=>planClassification(c,[exactPart.id]))).items[0];
+    assert.equal(revised?.outcome,'review');
+    assert.ok(revised?.reasons.includes('changed_path'));
+    assert.deepEqual(await classificationHints(runtime,exactPart.id),{type:exactType,categories:[]});
+    await db.query('UPDATE taxonomy.categories SET sort_order=sort_order WHERE id=$1',[publicationLeaf]);
+    assert.deepEqual(await revisions(publicationLeaf),{revision:'5',classification_revision:'5'});
+    await db.query('UPDATE taxonomy.categories SET revision=revision+1 WHERE id=$1',[publicationLeaf]);
+    assert.deepEqual(await revisions(publicationLeaf),{revision:'6',classification_revision:'6'});
   } finally {
     if(pool) await pool.end();
     await db.end();

@@ -136,12 +136,20 @@ export async function catalog(c:pg.PoolClient,q:Query) {
     return {card:{...card,offer:offers.get(card.id)}};
   }
   const {page_size:size}=await storefrontSettings(c);
+  if(q.cat) {
+    const {rows:[category]}=await c.query<{unpublished:boolean}>(`SELECT NOT EXISTS(
+      SELECT FROM taxonomy.published_categories p WHERE p.id=c.id) AS unpublished
+      FROM taxonomy.categories c WHERE c.id=$1`,[q.cat]);
+    if(category?.unpublished) return {category_unpublished:true,cars:[],categories:[],brands:[],types:[],specs:[],
+      total:0,page:1,pages:0,page_size:size,items:[]};
+  }
   const matches=await vehicleMatches(c,q);
   const args:SelectionArgs=[q.q,q.lang,matches?[...matches.keys()]:null,q.q.toLowerCase().split(/\s+/)];
   const {groups,untranslated,options}=await specifications(c,args);
   const ids=q.spec?[...groups].filter(([,rows])=>rows.some(s=>specKey(s)===q.spec)).map(([id])=>id):null;
   const {rows:[data]}=await c.query(`${selection}, paths AS (
       SELECT pc.part_id,pc.category_id FROM taxonomy.part_categories pc JOIN matched m ON m.id=pc.part_id
+      JOIN taxonomy.published_categories c ON c.id=pc.category_id
       UNION SELECT p.part_id,c.parent_id FROM paths p JOIN taxonomy.categories c ON c.id=p.category_id
       WHERE c.parent_id IS NOT NULL
     ), categories AS (

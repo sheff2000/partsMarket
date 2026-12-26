@@ -635,6 +635,61 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(ok(await move(changed, null)).category.parent_id, null);
   });
 
+  it('inherits category unpublication without changing admin assignments or explicit child preferences', async () => {
+    const root = await category('Publication root'), other = await category('Publication public');
+    const child = await category('Publication child', root.id);
+    const leaf = await category('Publication leaf', child.id);
+    const hidden = ok(await owner.request(tax + '/categories', 'POST', {
+      name: 'Publication independently hidden', parent_id: child.id, unpublished: true,
+    })).category;
+    const p = await part();
+    const type = ok(await owner.request(tax + '/types', 'POST', {
+      name: 'Publication type', category_ids: [leaf.id,hidden.id],
+    })).type;
+    const assigned = ok(await classify(p, '0', type.id, [leaf.id,hidden.id], leaf.id));
+    const edit = (row: Json, unpublished?: boolean, parent_id=row.parent_id) => owner.request(tax + '/categories/' + row.id,'PUT',{
+      name:row.name,description:row.description,parent_id,sort_order:row.sort_order,revision:row.revision,
+      ...(unpublished===undefined?{}:{unpublished}),
+    });
+    const states = async () => {
+      const {categories,types}=ok(await owner.request(tax));
+      const ids=[root.id,child.id,leaf.id,hidden.id,other.id];
+      const visible=new Set((await pool.query('SELECT id FROM taxonomy.published_categories WHERE id=ANY($1::uuid[])',[ids])).rows.map(r=>r.id));
+      assert.deepEqual(ok(await owner.request(tax+'/parts/'+p.id)),assigned);
+      assert.deepEqual(new Set(types.find((t:Json)=>t.id===type.id).category_ids),new Set([leaf.id,hidden.id]));
+      assert.equal((await list({category_id:child.id})).total,1);
+      return ids.map(id=>{
+        const row=categories.find((c:Json)=>c.id===id);
+        return [row.unpublished,row.effectively_unpublished,visible.has(id)];
+      });
+    };
+    const visible=[false,false,true], inherited=[false,true,false], explicit=[true,true,false];
+    assert.equal(root.unpublished,false);
+    assert.equal(hidden.effectively_unpublished,true);
+    assert.deepEqual(await states(),[visible,visible,visible,explicit,visible]);
+    const hiddenRoot=ok(await edit(root,true)).category;
+    assert.equal(hiddenRoot.effectively_unpublished,true);
+    assert.deepEqual(await states(),[explicit,inherited,inherited,explicit,visible]);
+    status(await edit(root,false),409);
+    const oldClient=ok(await edit(hiddenRoot)).category;
+    assert.equal(oldClient.unpublished,true);
+    const restored=ok(await edit(oldClient,false)).category;
+    assert.equal(restored.effectively_unpublished,false);
+    assert.deepEqual(await states(),[visible,visible,visible,explicit,visible]);
+    const hiddenAgain=ok(await edit(restored,true)).category;
+    const moved=ok(await edit(child,undefined,other.id)).category;
+    assert.equal(moved.effectively_unpublished,false);
+    assert.deepEqual(await states(),[explicit,visible,visible,explicit,visible]);
+    const movedBack=ok(await edit(moved,undefined,root.id)).category;
+    assert.equal(movedBack.effectively_unpublished,true);
+    assert.deepEqual(await states(),[explicit,inherited,inherited,explicit,visible]);
+    const newChild=ok(await owner.request(tax+'/categories','POST',{name:'Publication new child',parent_id:root.id})).category;
+    assert.equal(newChild.unpublished,false);
+    assert.equal(newChild.effectively_unpublished,true);
+    ok(await edit(hiddenAgain,false));
+    assert.deepEqual(await states(),[visible,visible,visible,explicit,visible]);
+  });
+
   it('prevents concurrent opposite moves from forming a cycle', async () => {
     const a = await category('Race A'), b = await category('Race B');
     const result = await Promise.all([move(a, b.id), move(b, a.id)]);
@@ -2373,6 +2428,67 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal(blocked.total,0);
     assert.ok(!blocked.cars!.some(c=>c.id===car));
     assert.equal((await list({model})).total,1);
+  });
+
+  it('hides unpublished category branches from storefront navigation and card paths without hiding parts',async()=>{
+    const root=await category('Storefront publication root');
+    let branch=await category('Publication branch',root.id);
+    const leaf=await category('Publication leaf',branch.id),empty=await category('Publication empty',branch.id);
+    const sibling=await category('Public sibling',root.id);
+    let independent=await category('Independently hidden',branch.id);
+    const b=await brand('Publication Fixture');
+    const a=await part(b.id,'PUB-A'),cross=await part(b.id,'PUB-B'),other=await part(b.id,'PUB-C');
+    ok(await classify(a,'0',null,[leaf.id]));
+    ok(await classify(cross,'0',null,[leaf.id,sibling.id],leaf.id));
+    ok(await classify(other,'0',null,[independent.id]));
+    const read=async(params:Json)=>{
+      const c=await pool.connect();
+      try {
+        await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        return (await storefront(c,storeQuery.parse(params)))!;
+      } finally { await c.query('ROLLBACK'); c.release(); }
+    };
+    const publish=async(row:Json,unpublished:boolean)=>ok(await owner.request(tax+'/categories/'+row.id,'PUT',{
+      name:row.name,parent_id:row.parent_id,description:row.description,sort_order:row.sort_order,revision:row.revision,unpublished,
+    })).category;
+    assert.equal((await read({cat:root.id})).total,3);
+    independent=await publish(independent,true);
+    branch=await publish(branch,true);
+    const all=await read({q:b.name});
+    assert.equal(all.total,3);
+    assert.deepEqual(new Set(all.items!.map(p=>p.id)),new Set([a.id,cross.id,other.id]));
+    assert.deepEqual(new Set(all.categories.map((c:Json)=>c.id)),new Set([root.id,sibling.id]));
+    assert.equal(all.categories.find((c:Json)=>c.id===root.id).count,1);
+    assert.deepEqual((await read({cat:root.id})).items!.map(p=>p.id),[cross.id]);
+    for(const cat of [branch.id,leaf.id,empty.id,independent.id]) {
+      const hidden=await read({cat,q:b.name,make:randomUUID(),page:2});
+      assert.equal(hidden.category_unpublished,true);
+      assert.equal(hidden.total,0);
+      assert.deepEqual(hidden.items,[]);
+    }
+    const unknown=await read({cat:randomUUID()});
+    assert.equal(unknown.category_unpublished,undefined);
+    assert.equal(unknown.total,0);
+    for(const lang of ['ru','uk']) {
+      const onlyHidden=(await read({part:a.id,lang})).card!;
+      assert.deepEqual(onlyHidden.paths,[]);
+      assert.ok(!onlyHidden.ruBlocks.includes('paths'));
+      assert.deepEqual((await read({part:cross.id,lang})).card!.paths.map(p=>p.ids),[[root.id,sibling.id]]);
+    }
+    const administrative=await preview(cross);
+    assert.deepEqual(administrative.card.paths.map((p:Json)=>p.path),[
+      [root.name,branch.name,leaf.name],[root.name,sibling.name],
+    ]);
+    branch=await publish(branch,false);
+    assert.equal((await read({cat:leaf.id})).total,2);
+    assert.equal((await read({cat:independent.id})).category_unpublished,true);
+    const unpublishedRoot=await publish(root,true);
+    assert.equal((await read({cat:sibling.id})).category_unpublished,true);
+    assert.deepEqual((await read({q:b.name})).categories,[]);
+    assert.deepEqual((await read({part:cross.id,lang:'ru'})).card!.paths,[]);
+    await publish(unpublishedRoot,false);
+    assert.equal((await read({cat:root.id})).total,2);
+    assert.equal((await read({cat:independent.id})).category_unpublished,true);
   });
 
   it('applies storefront settings across sessions and restricts writes independently of exchange rates',async()=>{

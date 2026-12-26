@@ -17,6 +17,7 @@ const title=t('Каталог автозапчастин','Каталог авт
 const reset=t('Скинути все','Сбросить всё');
 const check=t('Потребує уточнення','Требует уточнения');
 const search=t('Артикул, назва або бренд','Артикул, название или бренд');
+let categoryUnpublished=false;
 const icon=path=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
 document.documentElement.lang=t('uk','ru');
 document.title=title+' · partsMarket';
@@ -33,7 +34,7 @@ document.querySelector('header').innerHTML=`
   </div>`;
 document.querySelector('#search').onsubmit=e=>{
   e.preventDefault();
-  location.search=href({q:e.target.elements[0].value.trim(),page:null,part:null});
+  location.search=href({q:e.target.elements[0].value.trim(),cat:categoryUnpublished?null:get('cat'),page:null,part:null});
 };
 
 function options(list,selected,label) {
@@ -181,7 +182,15 @@ try {
   const response=await fetch(endpoint,{credentials:'omit'});
   if(!response.ok) throw response.status;
   const data=await response.json();
-  if(data.card) {
+  if(data.category_unpublished) {
+    categoryUnpublished=true;
+    const message=t('Розділ недоступний','Раздел недоступен');
+    document.title=message+' · partsMarket';
+    main.innerHTML=`<section role="alert"><h1>${message}</h1>
+      <p>${t('Цей розділ знято з публікації. Ви можете вибрати інший розділ каталогу або знайти запчастину через пошук.',
+        'Этот раздел снят с публикации. Вы можете выбрать другой раздел каталога или найти запчасть через поиск.')}</p>
+      <a href="${home}">${t('Відкрити каталог','Открыть каталог')}</a></section>`;
+  } else if(data.card) {
     document.title=(data.card.copy?.name||data.card.brand+' '+data.card.number)+' · partsMarket';
     main.innerHTML=detail(data.card,{t,esc,href,params});
   } else results(data);

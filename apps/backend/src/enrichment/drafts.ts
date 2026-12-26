@@ -15,8 +15,8 @@ const pathKey=(path:string[])=>JSON.stringify(path.map(strictName));
 // Resolve matches against the complete catalog locally. Only send names, never IDs or private notes.
 export async function dictionary(db:pg.Pool|pg.PoolClient):Promise<Dictionary> {
   const result=await db.query(`WITH RECURSIVE tree AS (
-    SELECT id,revision,ARRAY[name] AS names FROM taxonomy.categories WHERE parent_id IS NULL
-    UNION ALL SELECT c.id,c.revision,t.names||c.name FROM tree t JOIN taxonomy.categories c ON c.parent_id=t.id
+    SELECT id,classification_revision AS revision,ARRAY[name] AS names FROM taxonomy.categories WHERE parent_id IS NULL
+    UNION ALL SELECT c.id,c.classification_revision,t.names||c.name FROM tree t JOIN taxonomy.categories c ON c.parent_id=t.id
   ) SELECT coalesce((SELECT json_agg(json_build_object('id',id,'revision',revision::text,'names',names)
       ORDER BY cardinality(names),names) FROM tree),'[]') AS nodes,
     coalesce((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'revision',t.revision::text,

@@ -190,6 +190,11 @@ progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
 .tax-row .actions .check{margin:0}
 .tax-label,.tax-row>span{min-width:0;flex:1 1 240px}
 .tax-label>a{font-weight:600}
+.tax-publication-status{display:inline-block;margin-inline-start:8px}
+.tax-publication-status .badge{white-space:normal}
+.tax-publication .check{align-items:center;min-height:44px;cursor:pointer}
+.tax-publication .check input{width:17px;height:17px;margin:0;flex:none}
+.tax-publication .help{margin:4px 0 0}
 .tax-branch{color:#647684}
 .tax-similar:not(:empty){background:#f1f5f3;padding:12px;margin:12px 0;border-radius:7px;font-size:14px;overflow-wrap:anywhere}
 .tax-editor .check[hidden]{display:none}

@@ -113,6 +113,8 @@ async function taxonomyDirectory({ kind, id, params }) {
       const label = el('div', { class: 'tax-label' },
         categories && !query.trim() && item.depth ? el('span', { class: 'tax-branch', 'aria-hidden': 'true' }, '↳ ') : null,
         manage ? catalogLink(name, url) : el('strong', {}, name),
+        categories && item.effectively_unpublished ? el('span', { class: 'tax-publication-status' },
+          badge(item.unpublished ? 'Снята с публикации' : 'Скрыта родителем', false, true)) : null,
         item.description ? el('div', { class: 'muted' }, item.description) : null,
         !categories&&item.aliases?.length?el('div',{class:'help'},'Варианты названия — '+item.aliases.join(' · ')):null,
         !categories && templates ? typeTemplateStatus(templates.get(item.id) || {status:'missing'}) : null,
@@ -189,7 +191,7 @@ function taxonomyMerge(source, categories) {
       const details=el('details',{},el('summary',{},'Все изменения путей'),
         [...plan.merged,...plan.moves].map(item=>el('p',{},item.path,el('br'), '→ ',item.next)));
       output.replaceChildren(el('h3',{},'После объединения'),
-        el('p',{},'Останется ',el('strong',{},plan.target),'. Название, описание и порядок сохранятся у целевых категорий.'),
+        el('p',{},'Останется ',el('strong',{},plan.target),'. Название, описание, порядок и собственное состояние публикации сохранятся у целевых категорий.'),
         el('p',{},'Запчастей в исходной ветке — ',plan.parts,' · Типов с рекомендациями — ',plan.types),
         el('p',{},'Совпадающих подкатегорий — ',plan.merged.length-1,' · Веток для переноса — ',plan.moves.length),
         plan.merged.length+plan.moves.length>1?details:null,
@@ -241,7 +243,7 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
     catalogSubmit(form, async hash => {
       const values = formValues(form);
       const body = { name: values.name, description: values.description,
-        ...(categories ? { parent_id: values.parent_id || null, sort_order: Number(values.sort_order) }
+        ...(categories ? { parent_id: values.parent_id || null, sort_order: Number(values.sort_order), unpublished: !!values.unpublished }
           : { category_ids: new FormData(form).getAll('recommended'), parameter_ids:new FormData(form).getAll('parameter_ids'),
             category_rule_joint:!!values.category_rule_joint }),
         ...(entry ? { revision: entry.revision } : {}) };
@@ -268,10 +270,27 @@ function taxonomyEditor(kind, data, entry, parent, onCreated, cancel) {
       if (excluded.has(c.parent_id)) excluded.add(c.id);
       return !excluded.has(c.id);
     });
-    form.append(el('div', { class: 'fields' },
-      catalogSelect('Родительская категория', 'parent_id', [['', 'Корневой уровень'], ...parents.map(c => [c.id, c.path])], entry?.parent_id || parent || ''),
+    const parentField = catalogSelect('Родительская категория', 'parent_id', [['', 'Корневой уровень'], ...parents.map(c => [c.id, c.path])], entry?.parent_id || parent || '');
+    const parentSelect = parentField.querySelector('select');
+    const unpublished = el('input', { type: 'checkbox', name: 'unpublished', checked: !!entry?.unpublished,
+      'aria-describedby': 'tax-publication-help tax-publication-inherited' });
+    const inherited = el('p', { id: 'tax-publication-inherited', class: 'help', role: 'status' });
+    function updatePublication() {
+      const hiddenParent = parents.find(c => c.id === parentSelect.value)?.effectively_unpublished;
+      inherited.hidden = !hiddenParent;
+      inherited.textContent = !hiddenParent ? '' : unpublished.checked
+        ? 'Категория также скрыта родителем. Она останется скрытой при публикации родительской ветки.'
+        : 'Категория скрыта родителем. Отметьте флажок, чтобы оставить её скрытой и после публикации родительской ветки.';
+    }
+    parentSelect.addEventListener('change', updatePublication);
+    unpublished.addEventListener('change', updatePublication);
+    updatePublication();
+    form.append(el('div', { class: 'fields' }, parentField,
       inputField('Порядок среди соседних категорий', 'sort_order', entry?.sort_order ?? 0, { type: 'number', required: true, min: 0, max: 2147483647 })),
-      el('p', { class: 'help' }, 'Меньшие числа идут первыми. При одинаковом порядке категории сортируются по названию.'));
+      el('p', { class: 'help' }, 'Меньшие числа идут первыми. При одинаковом порядке категории сортируются по названию.'),
+      el('fieldset', { class: 'tax-publication' }, el('legend', {}, 'Публикация на сайте'),
+        el('label', { class: 'check' }, unpublished, 'Снять с публикации'),
+        el('p', { id: 'tax-publication-help', class: 'help' }, 'Скрывает категорию и все её подкатегории на сайте. Данные каталога сохраняются.'), inherited));
   } else {
     const choices = data.categories.map(c => el('label', { class: 'check' },
       el('input', { type: 'checkbox', name: 'recommended', value: c.id, checked: entry?.category_ids.includes(c.id) || false }), c.path));
@@ -582,7 +601,7 @@ async function taxonomyPartBlock(part, actions) {
         for (const change of result.changes||[]) {
           const {node,parent,name,reason}=change;
           const existing=data.categories.find(c=>c.id===node.id);
-          if (!existing || existing.revision!==node.revision ||
+          if (!existing || (existing.classification_revision ?? existing.revision)!==node.revision ||
             JSON.stringify(currentPath(node.id))!==JSON.stringify(node.names) ||
             JSON.stringify(currentPath(parent?.id))!==JSON.stringify(parent?.names||[])) continue;
           const next=[...(parent?.names||[]),name].join(' / ');
@@ -592,7 +611,7 @@ async function taxonomyPartBlock(part, actions) {
               host.inert=true;
               try {
                 await api('/api/taxonomy/categories/'+node.id,{method:'PUT',body:{name,parent_id:parent?.id||null,
-                  description:existing.description,sort_order:existing.sort_order,revision:node.revision,
+                  description:existing.description,sort_order:existing.sort_order,revision:existing.revision,
                   expected_path:node.names,expected_parent:parent?.names||[]}});
                 data=await api('/api/taxonomy?run_id='+run.id);
                 render(run);
