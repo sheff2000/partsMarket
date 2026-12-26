@@ -671,6 +671,16 @@ async function taxonomyGroupsPage(data) {
       queuedPreview={choice,sequence};
       if(!previewPending) previewTimer=setTimeout(runPreview,220);
     }
+    function missingGroupEndpoint(err) {
+      return err.status===404&&errorText(err)==='Не найдено.';
+    }
+    function showMissingGroupEndpoint() {
+      plan=null;
+      save.disabled=true;
+      previewMessage.className='notice error';
+      previewMessage.replaceChildren('Запущенный сервер админки не поддерживает групповой расчёт. Перезапустите админку (npm run dev), затем повторите проверку. ',
+        el('button',{type:'button',onClick:()=>schedulePreview(true)},'Проверить после перезапуска'));
+    }
     async function runPreview() {
       if(!dialog.open||!queuedPreview) return;
       const {choice,sequence}=queuedPreview;
@@ -681,6 +691,10 @@ async function taxonomyGroupsPage(data) {
         plan=value;commandId=crypto.randomUUID();showPlan(value,choice);
       } catch(err) {
         if(!dialog.open||sequence!==previewSequence) return;
+        if(missingGroupEndpoint(err)) {
+          showMissingGroupEndpoint();
+          return;
+        }
         previewMessage.className='notice error';
         previewMessage.replaceChildren(errorText(err),' ',
           el('button',{type:'button',onClick:()=>schedulePreview(true)},'Повторить расчёт'),
@@ -712,13 +726,16 @@ async function taxonomyGroupsPage(data) {
           await reload(positions);
         }
       } catch(err) {
-        previewMessage.className='notice error';
-        previewMessage.textContent=errorText(err);
-        if(err.status===409) {
-          plan=null;
-          previewMessage.append(' ',el('button',{type:'button',onClick:()=>schedulePreview(true)},'Пересчитать и проверить заново'));
+        if(missingGroupEndpoint(err)) showMissingGroupEndpoint();
+        else {
+          previewMessage.className='notice error';
+          previewMessage.textContent=errorText(err);
+          if(err.status===409) {
+            plan=null;
+            previewMessage.append(' ',el('button',{type:'button',onClick:()=>schedulePreview(true)},'Пересчитать и проверить заново'));
+          }
+          else save.disabled=false;
         }
-        else save.disabled=false;
         previewMessage.setAttribute('tabindex','-1');
         previewMessage.focus();
       } finally {
