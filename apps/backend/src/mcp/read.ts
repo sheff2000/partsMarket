@@ -6,7 +6,7 @@ import { inspectRework } from '../specifications/rework.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence, readGeneratedCopy, readSources } from '../content/routes.js';
-import { vocabulary } from '../specifications/vocabulary.js';
+import { deletedParameterNamesForPart, vocabulary, withoutDeletedAttributes } from '../specifications/vocabulary.js';
 import { dictionary,contextFor,recentVocabulary } from '../enrichment/drafts.js';
 import { Refusal, type Input } from './contract.js';
 
@@ -111,7 +111,7 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
   const values=(await db.query(`SELECT v.parameter_id,p.name,p.unit,v.state,v.value,v.revision,
     v.stale,v.reviewed_at IS NOT NULL AS reviewed,
     ARRAY(SELECT source_id FROM specs.value_sources WHERE part_id=$1 AND parameter_id=v.parameter_id ORDER BY source_id) AS source_ids
-    FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
+    FROM specs.checked_values v JOIN specs.active_parameters p ON p.id=v.parameter_id
     WHERE v.part_id=$1 ORDER BY v.parameter_id`,[part_id])).rows;
   const runs=(await db.query(`SELECT DISTINCT ON (block,language) block,language,id,origin,model,status,seen_at,
     dismissed_at,started_at,result->'attributes' AS attributes,result->'part_type' AS part_type,
@@ -123,6 +123,9 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
       AND part_id=$1 AND brand_id=$2 AND catalog.strict_key(brand)=catalog.strict_key($3)
       AND catalog.strict_key(number)=catalog.strict_key($4)
     ORDER BY block,language,started_at DESC,id DESC`,[part_id,identity.brand_id,identity.brand_name,identity.number])).rows;
+  const deleted=await deletedParameterNamesForPart(db,part_id);
+  for(const run of runs) if(run.block==='specifications' && Array.isArray(run.attributes))
+    run.attributes=withoutDeletedAttributes(run.attributes,deleted);
   const texts=(await db.query(`SELECT language,name,aliases,short_description,description,revision,translated_from,
     reviewed_at IS NOT NULL AS reviewed FROM content.part_texts WHERE part_id=$1 ORDER BY language`,[part_id])).rows;
   const generated=await readGeneratedCopy(db,part_id);

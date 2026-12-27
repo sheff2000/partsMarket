@@ -1,6 +1,6 @@
 import { specConflicts } from './conflicts.js';
 import { z } from 'zod';
-import { canonicalAttributes, matchParameter, termKey, type Parameter } from './vocabulary.js';
+import { canonicalAttributes, matchParameter, termKey, withoutDeletedAttributes, type Parameter } from './vocabulary.js';
 
 export const ruleVersion = 'specifications-2';
 const attribute = z.object({
@@ -85,11 +85,11 @@ function assessGroup(run:Snapshot, p:Parameter|undefined, claims:Attribute[], re
     would_enter_storefront:outcome==='exact' || outcome==='legacy', claims, evidence, current:current??null};
 }
 
-export function assessSpecifications(run:Snapshot, parameters:Parameter[],terms?:Map<string,Parameter>) {
+export function assessSpecifications(run:Snapshot, parameters:Parameter[],terms?:Map<string,Parameter>,deleted:ReadonlySet<string>=new Set()) {
   const {part_id,part_revision,brand_revision,run_id,batch_id,origin}=run;
   const context={rule:ruleVersion,type_id:run.type_id??null,part_id,part_revision,brand_revision,run_id,batch_id,origin};
   if(run.status!=='completed') return {...context,status:run.status,items:[]};
-  const parsed=attributes.safeParse(run.attributes);
+  const parsed=attributes.safeParse(Array.isArray(run.attributes)?withoutDeletedAttributes(run.attributes,deleted):run.attributes);
   if(!parsed.success) return {...context,status:'invalid',items:[]};
   const groups=new Map<string,Attribute[]>();
   // Resolve old and new proposals at read time. Keep the source label and

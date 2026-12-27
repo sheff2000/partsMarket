@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { assessSpecifications, ruleVersion, type Snapshot } from './assessment.js';
-import type { Parameter } from './vocabulary.js';
+import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, type Parameter } from './vocabulary.js';
 
 // One attempt per part. Do not fall back to an older answer after a failure,
 // a dismissal or an identity change. Keep comparisons in catalog.strict_key.
@@ -69,16 +69,19 @@ export async function typeTerms(c:pg.PoolClient,types:string[],parameters:Parame
   return terms;
 }
 
-async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]) {
-  const terms=await typeTerms(c,[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))],parameters);
-  return rows.map(row=>assessSpecifications(row,parameters,row.type_id?terms.get(row.type_id):undefined));
+async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[],deleted:ReadonlySet<string>) {
+  const ids=[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))];
+  const terms=await typeTerms(c,ids,parameters);
+  const deletedTerms=await deletedTypeTerms(c,ids);
+  return rows.map(row=>assessSpecifications(row,parameters,row.type_id?terms.get(row.type_id):undefined,
+    deletedNamesForType(deleted,deletedTerms,row.type_id)));
 }
 
 export async function assessParts(c:pg.PoolClient,ids:string[]) {
   if(ids.length>100) throw new RangeError('Too many parts');
   const rows=(await c.query<Snapshot>(snapshots,[ids,null])).rows;
   const parameters=await definitions(c);
-  return assessPage(c,rows,parameters);
+  return assessPage(c,rows,parameters,await deletedParameterNames(c));
 }
 
 export async function assessPart(c:pg.PoolClient,id:string) {
@@ -96,12 +99,13 @@ export async function specificationReport(pool:pg.Pool) {
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await c.query("SET LOCAL statement_timeout='20s'; SET LOCAL jit=off");
     const parameters=await definitions(c);
+    const deleted=await deletedParameterNames(c);
     const totals={api:counters(),codex_mcp:counters()};
     const strict={parts:0,parameters:0}, expanded={parts:0,parameters:0};
     let after:string|null=null;
     for(;;) {
       const page:pg.QueryResult<Snapshot>=await c.query(snapshots,[null,after]);
-      for(const row of await assessPage(c,page.rows,parameters)) {
+      for(const row of await assessPage(c,page.rows,parameters,deleted)) {
         const {status,items}=row;
         const count=totals[row.origin];
         count.parts++;

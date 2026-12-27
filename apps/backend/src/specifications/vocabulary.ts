@@ -73,6 +73,49 @@ const aliases=new Map([
   ['oem название','Заводское название'],['название по каталогу производителя','Заводское название'],
   ['способ установки','Тип установки'],
 ]);
+
+function withBuiltinAliases(names:Set<string>) {
+  for(const [alias,name] of aliases) if(names.has(termKey(name))) names.add(termKey(alias));
+  return names;
+}
+
+export async function deletedParameterNames(db:pg.Pool|pg.PoolClient):Promise<Set<string>> {
+  const {rows}=await db.query<{label:string}>('SELECT label FROM specs.deleted_parameter_names');
+  return withBuiltinAliases(new Set(rows.map(row=>termKey(row.label))));
+}
+
+export async function deletedTypeTerms(db:pg.Pool|pg.PoolClient,typeIds:string[]) {
+  const result=new Map<string,Set<string>>();
+  if(!typeIds.length) return result;
+  const {rows}=await db.query<{type_id:string;label:string}>(`SELECT type_id,label FROM specs.deleted_type_terms
+    WHERE type_id=ANY($1::uuid[])`,[typeIds]);
+  for(const row of rows) {
+    if(!result.has(row.type_id)) result.set(row.type_id,new Set());
+    result.get(row.type_id)!.add(termKey(row.label));
+  }
+  return result;
+}
+
+export function deletedNamesForType(global:ReadonlySet<string>,types:Map<string,Set<string>>,typeId?:string|null) {
+  const specific=typeId?types.get(typeId):undefined;
+  return specific?.size?new Set([...global,...specific]):global;
+}
+
+export async function deletedParameterNamesForPart(db:pg.Pool|pg.PoolClient,partId:string) {
+  const type=(await db.query<{type_id:string|null}>('SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=$1',[partId])).rows[0]?.type_id;
+  const global=await deletedParameterNames(db);
+  return deletedNamesForType(global,await deletedTypeTerms(db,type?[type]:[]),type);
+}
+
+// The stored research stays intact for history. Only current proposals omit
+// names the manager has withdrawn, including the original spellings.
+export function withoutDeletedAttributes<T>(items:T[],deleted:ReadonlySet<string>):T[] {
+  return items.filter(item=>{
+    const label=(item as {parameter?:unknown}|null)?.parameter;
+    return typeof label!=='string' || !deleted.has(termKey(label));
+  });
+}
+
 const units=new Map([['mm','мм'],['kg','кг'],['V','В'],['W','Вт']]);
 const directions:Record<string,Map<string,string>>={
   'Сторона':new Map([['left','Левая'],['слева','Левая'],['right','Правая'],['справа','Правая'],['center','Центр']]),
@@ -90,8 +133,11 @@ export function matchParameter(parameters:Parameter[],name:string) {
   return matches.length===1?matches[0]:undefined;
 }
 
-export function canonicalAttributes(parameters:Parameter[],attributes:Attribute[]) {
+export function canonicalAttributes(parameters:Parameter[],attributes:Attribute[],deleted:ReadonlySet<string>=new Set()) {
   return attributes.map(a=>{
+    // Preserve the original deleted label in research history so it cannot
+    // be reintroduced by a normalization to an unrelated active label.
+    if(deleted.has(termKey(a.parameter))) return a;
     const p=matchParameter(parameters,a.parameter);
     if(!p) return a;
     const row={...a,parameter:p.name};

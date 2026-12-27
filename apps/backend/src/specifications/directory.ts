@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { definitions } from './report.js';
-import { matchParameter, termKey } from './vocabulary.js';
+import { deletedParameterNames, matchParameter, termKey } from './vocabulary.js';
 
 const id=z.uuid().transform(v=>v.toLowerCase());
 const text=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0'));
@@ -34,6 +35,9 @@ async function lockLabels(c:pg.PoolClient,labels:string[]) {
 async function ensureName(c:pg.PoolClient,name:string,fail:Fail,except?:string) {
   const vocabulary=await definitions(c);
   const key=termKey(name);
+  if((await deletedParameterNames(c)).has(key) ||
+    (await c.query('SELECT 1 FROM specs.deleted_type_terms WHERE term_key=$1 LIMIT 1',[key])).rowCount)
+    fail(409,'Это название сохранено в архиве удалённой характеристики. Повторно создавать её нельзя.');
   const duplicate=vocabulary.find(p=>p.id!==except && [p.name,...(p.global_aliases??[])].some(label=>termKey(label)===key))
     ?? matchParameter(vocabulary,name);
   if (duplicate && duplicate.id!==except)
@@ -83,7 +87,7 @@ async function saveLinks(c:pg.PoolClient,parameterId:string,before:Link[],after:
   await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=ANY($1::uuid[])',[changed]);
 }
 
-const canChangeFormat=`NOT p.identification AND p.merged_into IS NULL
+const canChangeFormat=`NOT p.identification AND p.merged_into IS NULL AND p.deleted_at IS NULL
   AND NOT EXISTS(SELECT FROM specs.part_values v WHERE v.parameter_id=p.id)
   AND NOT EXISTS(SELECT FROM specs.type_terms t WHERE t.parameter_id=p.id)
   AND NOT EXISTS(SELECT FROM specs.parameters m WHERE m.merged_into=p.id)`;
@@ -109,7 +113,7 @@ async function directory(c:pg.PoolClient) {
       row_number() OVER(PARTITION BY type_id,parameter_id ORDER BY count(*) DESC,value) AS rank
     FROM data WHERE type_id IS NOT NULL AND state='known' AND NOT stale GROUP BY type_id,parameter_id,value
   )
-  SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,p.identification,p.revision,p.sort_order,p.merged_into,
+  SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,p.identification,p.revision,p.sort_order,p.merged_into,p.deleted_at,p.deleted_by,
     target.name AS merged_into_name,(${canChangeFormat}) AS can_change_format,
     ARRAY(SELECT a.label FROM specs.parameter_aliases a WHERE a.parameter_id=p.id ORDER BY a.term_key) AS aliases,
     coalesce((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'sort_order',l.sort_order,
@@ -124,9 +128,55 @@ async function directory(c:pg.PoolClient) {
       FROM examples e WHERE e.parameter_id=p.id AND e.rank<=10),'[]') AS examples
   FROM specs.parameters p LEFT JOIN specs.parameters target ON target.id=p.merged_into
   LEFT JOIN usage u ON u.parameter_id=p.id
-  ORDER BY p.merged_into IS NOT NULL,p.sort_order,lower(p.name),p.id`);
+  ORDER BY (p.merged_into IS NOT NULL OR p.deleted_at IS NOT NULL),p.sort_order,lower(p.name),p.id`);
   const types=await c.query('SELECT id,name,revision FROM taxonomy.part_types ORDER BY lower(name),id');
   return {parameters:parameters.rows,types:types.rows};
+}
+
+// Deletion changes the active directory, not the immutable value history.
+const deletionInput=z.strictObject({parameter_id:id,confirmation:z.string().regex(/^[a-f0-9]{64}$/).optional()});
+
+async function lockDeletion(c:pg.PoolClient,parameterId:string,fail:Fail) {
+  // Same lock order as card edits and parameter merges: brands, parts, types,
+  // directory, parameter. New writes wait on the parameter guard in SQL.
+  const parts=(await c.query<{id:string;brand_id:string}>(`SELECT p.id,p.brand_id FROM catalog.parts p JOIN specs.part_values v ON v.part_id=p.id
+    WHERE v.parameter_id=$1 ORDER BY p.id`,[parameterId])).rows;
+  const brands=[...new Set(parts.map(part=>part.brand_id))];
+  await c.query('SELECT id FROM catalog.brands WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[brands]);
+  const locked=(await c.query<{id:string;brand_id:string}>(`SELECT id,brand_id FROM catalog.parts
+    WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`,[parts.map(part=>part.id)])).rows;
+  const brandSet=new Set(brands);
+  if(locked.length!==parts.length || locked.some(part=>!brandSet.has(part.brand_id)))
+    fail(409,'Детали изменились. Повторите расчёт удаления.');
+  const links=await linksFor(c,parameterId);
+  const typeIds=links.map(link=>link.type_id);
+  await lockTypes(c,typeIds,fail);
+  await directoryLock(c);
+  await c.query('SELECT id FROM specs.parameters WHERE id=$1 FOR UPDATE',[parameterId]);
+  return {parts:new Set(locked.map(part=>part.id)),types:new Set(typeIds)};
+}
+
+async function deletionPlan(c:pg.PoolClient,parameterId:string,fail:Fail,locks?:Awaited<ReturnType<typeof lockDeletion>>) {
+  const parameter=(await c.query(`SELECT id,name,kind,unit,options,common,identification,revision,sort_order,merged_into,deleted_at
+    FROM specs.parameters WHERE id=$1`,[parameterId])).rows[0];
+  if(!parameter) fail(404,'Характеристика не найдена.');
+  if(parameter.deleted_at) fail(409,'Характеристика уже удалена. Обновите справочник.');
+  if(parameter.merged_into) fail(409,'Характеристика уже объединена. Обновите справочник.');
+  const values=(await c.query(`SELECT v.part_id,v.revision,v.state,v.reviewed_at,v.stale,p.revision AS part_revision,b.revision AS brand_revision
+    FROM specs.checked_values v JOIN catalog.parts p ON p.id=v.part_id JOIN catalog.brands b ON b.id=p.brand_id
+    WHERE v.parameter_id=$1 ORDER BY v.part_id`,[parameterId])).rows;
+  const types=(await c.query(`SELECT l.type_id,l.sort_order,t.revision FROM specs.type_parameters l
+    JOIN taxonomy.part_types t ON t.id=l.type_id WHERE l.parameter_id=$1 ORDER BY l.type_id`,[parameterId])).rows;
+  if(locks && (values.some(v=>!locks.parts.has(v.part_id)) || types.some(t=>!locks.types.has(t.type_id))))
+    fail(409,'Состав деталей или назначений изменился. Повторите расчёт удаления.');
+  const aliases=(await c.query('SELECT term_key,label FROM specs.parameter_aliases WHERE parameter_id=$1 ORDER BY term_key',[parameterId])).rows;
+  const terms=(await c.query(`SELECT type_id,label,term_key,revision FROM specs.current_terms
+    WHERE parameter_id=$1 ORDER BY type_id,term_key`,[parameterId])).rows;
+  const counts={types:types.length,values:values.filter(v=>v.state!=='unknown').length,
+    confirmed:values.filter(v=>v.state!=='unknown' && v.reviewed_at && !v.stale).length,
+    cleared:values.filter(v=>v.state==='unknown').length,aliases:aliases.length,terms:terms.length};
+  const token=createHash('sha256').update(JSON.stringify([parameter,values,types,aliases,terms])).digest('hex');
+  return {plan:{token,parameter:{id:parameter.id,name:parameter.name,kind:parameter.kind,unit:parameter.unit,revision:parameter.revision},counts},types};
 }
 
 export function registerParameterDirectory(route:Route,fail:Fail,audit:Audit) {
@@ -145,6 +195,23 @@ export function registerParameterDirectory(route:Route,fail:Fail,audit:Audit) {
       {types:JSON.stringify(d.types)});
     return {parameter:(await c.query('SELECT * FROM specs.parameters WHERE id=$1',[def.id])).rows[0]};
   });
+  route('post',path+'/delete','catalog.manage',async(c,req,_res,actor)=>{
+    if(!actor.permissions.includes('catalog.read')) fail(403);
+    const {parameter_id,confirmation}=deletionInput.parse(req.body);
+    await c.query('SET LOCAL jit=off');
+    const locks=confirmation?await lockDeletion(c,parameter_id,fail):undefined;
+    const {plan,types}=await deletionPlan(c,parameter_id,fail,locks);
+    if(!confirmation) return {plan};
+    if(plan.token!==confirmation) fail(409,'Данные изменились. Сверьте новый расчёт удаления.');
+    await c.query('DELETE FROM specs.type_parameters WHERE parameter_id=$1',[parameter_id]);
+    await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=ANY($1::uuid[])',
+      [types.map(type=>type.type_id)]);
+    await c.query('UPDATE specs.parameters SET deleted_at=clock_timestamp(),deleted_by=$2 WHERE id=$1',
+      [parameter_id,actor.id]);
+    await audit(c,actor,'specs.parameter.deleted','specs.parameters',parameter_id,'success',
+      {name:plan.parameter.name,counts:JSON.stringify(plan.counts),types:JSON.stringify(types)});
+    return {deleted:true,parameter_id,counts:plan.counts};
+  });
   route('put',path+'/:id','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
     const parameterId=id.parse(req.params.id),d=directoryInput.extend({revision,types:typeLinks}).parse(req.body);
@@ -156,7 +223,7 @@ export function registerParameterDirectory(route:Route,fail:Fail,audit:Audit) {
     await directoryLock(c);
     await lockLabels(c,[nameHint,d.name]);
     const before=(await c.query('SELECT * FROM specs.parameters WHERE id=$1 FOR UPDATE',[parameterId])).rows[0];
-    if(!before || before.merged_into) fail(404,'Действующая характеристика не найдена.');
+    if(!before || before.merged_into || before.deleted_at) fail(404,'Действующая характеристика не найдена.');
     if(before.revision!==d.revision) fail(409,'Характеристика или наборы типов изменились. Обновите справочник.');
     const {can_change_format}=(await c.query(`SELECT (${canChangeFormat}) AS can_change_format
       FROM specs.parameters p WHERE p.id=$1`,[parameterId])).rows[0];

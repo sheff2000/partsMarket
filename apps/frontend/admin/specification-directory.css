@@ -30,7 +30,7 @@
 .spec-directory-usage strong:not(:first-child){margin-top:9px}
 .spec-directory-examples>div+div{margin-top:8px}
 .spec-directory-list+.actions{justify-content:flex-end;margin-top:14px}
-.spec-directory [hidden],.spec-definition-dialog [hidden],.spec-merge-dialog [hidden]{display:none}
+.spec-directory [hidden],.spec-definition-dialog [hidden],.spec-merge-dialog [hidden],.spec-delete-dialog [hidden]{display:none}
 .spec-definition-dialog{max-width:860px}
 .spec-definition-dialog,.spec-merge-dialog{overflow:hidden}
 .spec-definition-dialog>h2,.spec-merge-dialog>h2{flex:none}
@@ -57,6 +57,11 @@
 .spec-merge-result h3{margin-top:12px;overflow-wrap:anywhere}
 .spec-merge-dialog .spec-merge-result table td:first-child{width:32%}
 .spec-merge-dialog .spec-confirm{margin-top:12px}
+.spec-delete-dialog{max-width:720px}
+.spec-delete-dialog .spec-confirm{flex:none;justify-content:flex-end}
+.spec-delete-dialog .spec-confirm .danger{color:#fff;background:#a22a28;border-color:#a22a28}
+.spec-delete-dialog .spec-confirm .danger:hover{background:#8b2523}
+.spec-delete-dialog .spec-delete-result .type-template-scope{margin-top:12px}
 @media(max-width:1250px){.spec-directory-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.spec-directory-filters>.field:first-child{grid-column:span 2}}
 @media(max-width:1100px){
   .spec-directory-table,.spec-directory-table tbody{display:block}
@@ -72,7 +77,7 @@
   .spec-directory-nav a{min-height:44px}
   .spec-directory-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .spec-directory-filters>.field:nth-child(-n+2){grid-column:1/-1}
-  .spec-directory .actions button,.spec-directory>.toolbar button,.spec-definition-dialog .actions button,.spec-merge-dialog .actions button{min-height:44px}
+  .spec-directory .actions button,.spec-directory>.toolbar button,.spec-definition-dialog .actions button,.spec-merge-dialog .actions button,.spec-delete-dialog .actions button{min-height:44px}
   .spec-directory-results{gap:10px}
   .spec-directory-table td:nth-child(3),.spec-directory-table td:nth-child(5){grid-column:1/-1}
   .spec-definition-fields>.fields{grid-template-columns:minmax(0,1fr);gap:12px}

@@ -1,4 +1,5 @@
 import { specConflicts } from '../specifications/conflicts.js';
+import { deletedParameterNamesForPart, withoutDeletedAttributes } from '../specifications/vocabulary.js';
 import { localize, sameIdentifiers } from './translations.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -81,7 +82,9 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
     ORDER BY started_at DESC,id DESC LIMIT 1`,
     [id,key.brand_id,key.brand_name,key.number])).rows[0];
-  const conflicts=specConflicts(specs,proposal?.items);
+  const proposalItems=Array.isArray(proposal?.items)
+    ?withoutDeletedAttributes<pg.QueryResultRow>(proposal.items,await deletedParameterNamesForPart(c,id)):[];
+  const conflicts=specConflicts(specs,proposalItems);
   const media=(await c.query(`SELECT id,kind,caption,image_url,file_digest,callout,view,stale,is_main,width,height,
     derived_from,parent_callout,region,decision='pending' AS pending,
     ${eligibleMedia} AS eligible,
@@ -158,7 +161,7 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
         ...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
   };
   const review={
-    classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposal?.items?.length},
+    classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposalItems.length},
     media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;

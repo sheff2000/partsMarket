@@ -6,6 +6,7 @@ import type { Fail, Route } from '../catalog/routes.js';
 import { ruleVersion } from './assessment.js';
 import { specConflicts } from './conflicts.js';
 import { assessParts } from './report.js';
+import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, withoutDeletedAttributes } from './vocabulary.js';
 
 const id=z.uuid().transform(s=>s.toLowerCase());
 const revision=z.string().regex(/^[1-9]\d{0,18}$/).refine(s=>BigInt(s)<=9223372036854775807n);
@@ -34,7 +35,7 @@ type Selection=z.infer<typeof selection>;
 type Ref={id:string;revision:string;valid:boolean};
 type Version={revision:string;state:string;value:string|null;note:string;reviewed:boolean;stale:boolean;sources:Ref[]};
 type Row={
-  part_id:string;brand:string;number:string;part_revision:string;brand_revision:string;
+  part_id:string;brand:string;number:string;part_revision:string;brand_revision:string;type_id:string|null;
   parameter_id:string;name:string;unit:string;identification:boolean;global_aliases:string[];
   run_id:string|null;batch_id:string|null;stage_id:string|null;published_by_stage:string|null;
   evidence_level:string|null;current:Version;target:Version|null;proposal:pg.QueryResultRow[]|null;
@@ -80,7 +81,7 @@ const version=(alias:'h'|'old')=>`CASE WHEN ${alias}.revision IS NOT NULL THEN j
 async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
   const parameter='parameter_id' in d?d.parameter_id:
     d.kind==='rollback' && d.target.scope==='value'?d.target.parameter_id:null;
-  return (await c.query<Row>(`SELECT p.id AS part_id,b.name AS brand,n.number,p.revision AS part_revision,
+  const {rows}=await c.query<Row>(`SELECT p.id AS part_id,b.name AS brand,n.number,p.revision AS part_revision,assignment.type_id,
     b.revision AS brand_revision,v.parameter_id,f.name,f.unit,f.identification,f.global_aliases,v.run_id,r.batch_id,
     stage.action_id AS stage_id,stage.evidence_level,
     publication.request->'selection'->>'stage_id' AS published_by_stage,
@@ -91,6 +92,7 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
       ORDER BY started_at DESC,id DESC LIMIT 1) AS proposal
     FROM specs.part_values v JOIN catalog.parts p ON p.id=v.part_id
     JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+    LEFT JOIN taxonomy.part_type_assignments assignment ON assignment.part_id=p.id
     JOIN specs.active_parameters f ON f.id=v.parameter_id
     JOIN specs.value_versions h ON h.part_id=v.part_id AND h.parameter_id=v.parameter_id AND h.revision=v.revision
     LEFT JOIN specs.value_versions old ON old.part_id=v.part_id AND old.parameter_id=v.parameter_id AND old.revision=$3
@@ -105,7 +107,12 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
       AND ($5::uuid IS NULL OR EXISTS (SELECT FROM specs.action_items i WHERE i.kind='rematch'
         AND i.action_id=$5 AND i.part_id=v.part_id AND i.parameter_id=v.parameter_id))
     ORDER BY v.part_id,v.parameter_id`,[ids,parameter,
-    d.kind==='restore'?d.revision:null,stageId(d),d.kind==='rollback' && d.target.scope==='rematch'?d.target.rematch_id:null])).rows;
+    d.kind==='restore'?d.revision:null,stageId(d),d.kind==='rollback' && d.target.scope==='rematch'?d.target.rematch_id:null]);
+  const deleted=await deletedParameterNames(c);
+  const terms=await deletedTypeTerms(c,[...new Set(rows.flatMap(row=>row.type_id?[row.type_id]:[]))]);
+  for(const row of rows) if(Array.isArray(row.proposal))
+    row.proposal=withoutDeletedAttributes(row.proposal,deletedNamesForType(deleted,terms,row.type_id));
+  return rows;
 }
 
 function visible(row:Row) {
@@ -154,7 +161,7 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
   await c.query(`SELECT id FROM taxonomy.part_types WHERE id IN
     (SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   if(d.kind==='rematch') return planRematch(c,d,fail);
-  await c.query(`SELECT id FROM specs.parameters WHERE merged_into IS NULL AND id IN (
+  await c.query(`SELECT id FROM specs.parameters WHERE merged_into IS NULL AND deleted_at IS NULL AND id IN (
     SELECT parameter_id FROM specs.part_values WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   const decisions=new Map<string,Decision>();
   const extra=[];

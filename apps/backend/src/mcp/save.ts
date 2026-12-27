@@ -9,7 +9,7 @@ import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSourc
   classificationSourceRevisions } from '../enrichment/drafts.js';
 import { referencePaths, selectedReferences } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
-import { canonicalAttributes, vocabulary } from '../specifications/vocabulary.js';
+import { canonicalAttributes, deletedParameterNamesForPart, termKey, vocabulary } from '../specifications/vocabulary.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
 import { context, digest, fail } from './read.js';
@@ -41,7 +41,14 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
   if(brand!==identity.brand_name || number!==identity.number) fail();
   const key=digest([part_id,brand,number,payload]);
   const previous=(await db.query('SELECT id,result FROM enrichment.runs WHERE import_key=$1',[key])).rows[0];
-  if(previous) return {run_id:previous.id,drafted:previous.result.drafted,repeated:true};
+  if(previous) {
+    let drafted=previous.result.drafted;
+    if(input.block==='specifications' && Array.isArray(drafted)) {
+      const deleted=await deletedParameterNamesForPart(db,part_id);
+      drafted=drafted.filter((name:unknown)=>typeof name!=='string' || !deleted.has(termKey(name)));
+    }
+    return {run_id:previous.id,drafted,repeated:true};
+  }
 
   const current=await context(db,part_id,identity);
   if(current.snapshot!==snapshot || current.runs.some(r=>r.status==='running' &&
@@ -75,7 +82,7 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
   if(input.attributes) {
     const candidates=input.attributes.map(a=>({...a,source_urls:[...new Set(a.source_urls.map(checked))]}));
     if(!candidates.length && !input.unknown.length) throw new Refusal('Пустой результат.');
-    const attributes=canonicalAttributes(await vocabulary(db,part_id),candidates)
+    const attributes=canonicalAttributes(await vocabulary(db,part_id),candidates,await deletedParameterNamesForPart(db,part_id))
       .map((a,i)=>({...a,basis:candidates[i]!.basis,condition:candidates[i]!.condition}));
     const conditional=new Set(attributes.filter(a=>a.condition).map(a=>a.parameter));
     notes.push(...attributes.map(a=>[a.parameter+' '+a.value+' '+a.unit,a.basis,a.condition].filter(Boolean).join(' · ')),

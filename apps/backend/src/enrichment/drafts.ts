@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Copy } from './search.js';
-import { canonicalAttributes,matchParameter,type Parameter } from '../specifications/vocabulary.js';
+import { canonicalAttributes,deletedParameterNamesForPart,matchParameter,withoutDeletedAttributes,type Parameter } from '../specifications/vocabulary.js';
 import { pathResolver } from '../taxonomy/review.js';
 import type pg from 'pg';
 
@@ -157,19 +157,21 @@ export async function classificationHints(db:pg.Pool,partId:string) {
 type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
 type Attribute={parameter:string;value:string;unit:string;source_urls:string[]};
 export async function draftValues(db:pg.PoolClient,run:Run,attributes:Attribute[]) {
+  const deleted=await deletedParameterNamesForPart(db,run.part_id);
+  const visible=withoutDeletedAttributes(attributes,deleted);
   const select=`SELECT id,name,unit,kind,options,global_aliases,common,identification,
     false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.active_parameters`;
   const initial=(await db.query<Parameter>(select)).rows;
-  const candidates=[...new Set(attributes.flatMap(a=>{
+  const candidates=[...new Set(visible.flatMap(a=>{
     const match=matchParameter(initial,a.parameter);
     return match?[match.id]:[];
   }))];
   // Refresh definitions after locks: a cached AI result may outlive a rename,
   // format change or merge. A retired parameter must never receive a new draft.
   const locked=(await db.query<{id:string}>(`SELECT id FROM specs.parameters
-    WHERE id=ANY($1::uuid[]) AND merged_into IS NULL ORDER BY id FOR SHARE`,[candidates])).rows.map(row=>row.id);
+    WHERE id=ANY($1::uuid[]) AND merged_into IS NULL AND deleted_at IS NULL ORDER BY id FOR SHARE`,[candidates])).rows.map(row=>row.id);
   const defs=(await db.query<Parameter>(select+' WHERE id=ANY($1::uuid[])',[locked])).rows;
-  const fresh=canonicalAttributes(defs,attributes);
+  const fresh=canonicalAttributes(defs,visible,deleted);
   const saved:string[]=[];
   for(const p of defs) {
     const rows=fresh.filter(a=>matchParameter(defs,a.parameter)?.id===p.id);

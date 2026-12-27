@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Audit, Fail, Route } from '../catalog/routes.js';
 import { assessParts, definitions } from './report.js';
-import { matchParameter, termKey } from './vocabulary.js';
+import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, matchParameter, termKey } from './vocabulary.js';
 
 const id=z.uuid().transform(s=>s.toLowerCase());
 const label=z.string().trim().min(1).max(120).refine(s=>!s.includes('\0'));
@@ -60,11 +60,13 @@ async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fail) {
   if(!type) fail(404,'Тип не найден.');
   await c.query('SELECT pg_advisory_xact_lock(742042,0)');
   await c.query('SELECT pg_advisory_xact_lock(742042,hashtext($1))',[termKey(d.label)]);
+  const key=termKey(d.label);
+  const deleted=deletedNamesForType(await deletedParameterNames(c),await deletedTypeTerms(c,[d.type_id]),d.type_id);
+  if(deleted.has(key)) fail(409,'Название относится к удалённой характеристике.');
   const parameters=await definitions(c);
   const target=parameters.find(p=>p.id===d.parameter_id);
   if(d.parameter_id && (!target || target.identification)) fail(400,'Выберите технический параметр справочника.');
   if(target && matchParameter(parameters,d.label)) fail(409,'Название уже распознаётся общим справочником.');
-  const key=termKey(d.label);
   const existing=(await c.query(`SELECT parameter_id,revision FROM specs.current_terms
     WHERE type_id=$1 AND term_key=$2`,[d.type_id,key])).rows[0];
   if((existing?.parameter_id??null)===d.parameter_id) fail(409,'Сопоставление уже действует или снято.');

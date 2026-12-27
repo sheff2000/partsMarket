@@ -13,6 +13,10 @@ function specificationDefinitionLabel(parameter) {
   return parameter.name+(parameter.unit?' · '+parameter.unit:'');
 }
 
+function specificationDefinitionState(parameter) {
+  return parameter.deleted_at?'deleted':parameter.merged_into?'merged':'active';
+}
+
 async function specificationDirectoryPage(params) {
   let data=await api(specDirectoryEndpoint), page=1;
   const manage=has('catalog.manage'), pageSize=50;
@@ -27,7 +31,7 @@ async function specificationDirectoryPage(params) {
   const scope=scopeField.querySelector('select');
   const kindField=catalogSelect('Формат','spec_directory_kind',[['','Все форматы'],...Object.entries(specDirectoryKinds)]);
   const kindFilter=kindField.querySelector('select');
-  const stateField=catalogSelect('Состояние','spec_directory_state',[['active','Действующие'],['merged','Объединённые'],['all','Все']],'active');
+  const stateField=catalogSelect('Состояние','spec_directory_state',[['active','Действующие'],['merged','Объединённые'],['deleted','Удалённые'],['all','Все']],'active');
   const stateFilter=stateField.querySelector('select');
   const summary=el('span',{role:'status',class:'muted'});
   const previous=el('button',{type:'button',onClick:()=>changePage(-1)},'Назад');
@@ -46,11 +50,11 @@ async function specificationDirectoryPage(params) {
     list,paging),manage?create:null);
   host.classList.add('spec-directory');
 
-  function feedback(message,error=false) {
+  function feedback(message,error=false,focus=true) {
     status.className='notice '+(error?'error':'success');status.textContent=message;
-    if(message && host.isConnected) status.focus();
+    if(focus&&message&&host.isConnected) status.focus();
   }
-  async function reload(message) {
+  async function reload(message,focusId) {
     refresh.disabled=true;
     try {
       data=await api(specDirectoryEndpoint);
@@ -58,7 +62,12 @@ async function specificationDirectoryPage(params) {
       typeFilter.replaceChildren(el('option',{value:''},'Все типы'),el('option',{value:'unlinked'},'Без набора типа'),
         ...data.types.map(type=>el('option',{value:type.id},type.name)));
       typeFilter.value=selected;
-      render();feedback(message||'Справочник обновлён.');
+      render();feedback(message||'Справочник обновлён.',false,focusId===undefined);
+      if(focusId!==undefined&&host.isConnected) {
+        const row=Array.from(list.querySelectorAll('tr[data-parameter-id]')).find(item=>item.dataset.parameterId===focusId);
+        const focusTarget=row?.querySelector('button')||search;
+        focusTarget.focus({preventScroll:true});focusTarget.scrollIntoView({block:'nearest'});
+      }
     } catch(error) {
       feedback((message||'')+' Не удалось обновить список: '+errorText(error),true);
     } finally { refresh.disabled=false; }
@@ -69,7 +78,7 @@ async function specificationDirectoryPage(params) {
   for(const field of [typeFilter,scope,kindFilter,stateFilter]) field.addEventListener('change',filterChanged);
 
   function matches(parameter) {
-    if(stateFilter.value!=='all'&&Boolean(parameter.merged_into)!==(stateFilter.value==='merged'))return false;
+    if(stateFilter.value!=='all'&&specificationDefinitionState(parameter)!==stateFilter.value)return false;
     if(scope.value==='common'&&!parameter.common || scope.value==='specific'&&parameter.common ||
       scope.value==='identification'&&!parameter.identification)return false;
     if(kindFilter.value&&parameter.kind!==kindFilter.value)return false;
@@ -86,16 +95,21 @@ async function specificationDirectoryPage(params) {
   function rowValues(parameter) {
     const selectedType=parameter.types.find(type=>type.id===typeFilter.value);
     const usageData=selectedType||parameter;
+    const state=specificationDefinitionState(parameter);
+    const archived=state!=='active';
     const name=el('div',{class:'spec-directory-name'},el('strong',{},parameter.name),
       el('div',{class:'spec-directory-tags'},parameter.common?badge('Общая',true):null,
-        parameter.identification?badge('Идентификация'):null,parameter.merged_into?badge('Объединена',false,true):null),
+        parameter.identification?badge('Идентификация'):null,state==='merged'?badge('Объединена',false,true):null,
+        state==='deleted'?badge('Удалена',false,true):null),
       el('small',{class:'muted'},'Общий порядок: '+parameter.sort_order),
       selectedType?el('small',{class:'muted'},'Порядок в типе: '+effectiveOrder(parameter)+(selectedType.sort_order==null?' (общий)':'')):null,
       parameter.merged_into?el('small',{class:'muted'},'Основная: '+parameter.merged_into_name):null,
+      parameter.deleted_at?el('small',{class:'muted'},'Дата удаления: '+date(parameter.deleted_at)):null,
       parameter.aliases.length?el('small',{class:'muted'},'Синонимы: '+parameter.aliases.join(' · ')):null,
-      manage&&!parameter.merged_into?el('div',{class:'actions'},
+      manage&&!archived?el('div',{class:'actions'},
         el('button',{type:'button','aria-label':'Изменить характеристику '+parameter.name,onClick:()=>edit(parameter)},'Изменить'),
-        !parameter.identification?el('button',{type:'button','aria-label':'Объединить характеристику '+parameter.name,onClick:()=>merge(parameter)},'Объединить'):null):null);
+        !parameter.identification?el('button',{type:'button','aria-label':'Объединить характеристику '+parameter.name,onClick:()=>merge(parameter)},'Объединить'):null,
+        el('button',{type:'button',class:'danger','aria-label':'Удалить характеристику '+parameter.name,onClick:()=>remove(parameter)},'Удалить')):null);
     const format=el('div',{},specDirectoryKinds[parameter.kind]||parameter.kind,
       parameter.unit?el('small',{class:'muted'},parameter.unit):null);
     const typeRow=type=>el('li',{},type.name, type.sort_order!=null?
@@ -105,8 +119,8 @@ async function specificationDirectoryPage(params) {
       el('ul',{class:'spec-directory-plain-list'},memberships.slice(0,3).map(typeRow)),
       memberships.length>3?el('details',{},el('summary',{},'Ещё '+(memberships.length-3)),
         el('ul',{class:'spec-directory-plain-list'},memberships.slice(3).map(typeRow))):null):el('span',{class:'muted'},'Без набора типа');
-    const usage=el('div',{class:'spec-directory-usage'},el('strong',{},usageData.usage_count),el('small',{class:'muted'},selectedType?'Карточек типа':parameter.merged_into?'Архивных карточек':'Карточек'),
-      el('strong',{},usageData.confirmed_count),el('small',{class:'muted'},parameter.merged_into?'Подтверждено ранее':'Подтверждено'));
+    const usage=el('div',{class:'spec-directory-usage'},el('strong',{},usageData.usage_count),el('small',{class:'muted'},selectedType?'Карточек типа':archived?'Архивных карточек':'Карточек'),
+      el('strong',{},usageData.confirmed_count),el('small',{class:'muted'},archived?'Подтверждено ранее':'Подтверждено'));
     const options=parameter.kind==='boolean'?['Да','Нет']:parameter.options;
     function shortList(title,items,limit,renderItem) {
       return el('div',{},el('small',{class:'muted'},title),
@@ -116,7 +130,7 @@ async function specificationDirectoryPage(params) {
     }
     const examples=el('div',{class:'spec-directory-examples'},
       options.length?shortList('Допустимые',options,4,value=>el('li',{},value)):null,
-      usageData.examples.length?shortList(selectedType?'Примеры в карточках типа':'Примеры в карточках',usageData.examples,3,example=>
+      usageData.examples.length?shortList(selectedType?'Примеры в карточках типа':archived?'Архивные значения':'Примеры в карточках',usageData.examples,3,example=>
         el('li',{},example.value,' ',el('span',{class:'muted'},'('+example.count+')'))):el('small',{class:'muted'},'Примеров пока нет'));
     return [name,format,types,usage,examples];
   }
@@ -130,10 +144,15 @@ async function specificationDirectoryPage(params) {
     const rows=found.slice((page-1)*pageSize,page*pageSize);
     list.replaceChildren(el('table',{class:'spec-directory-table'},
       el('thead',{},el('tr',{},headers.map(title=>el('th',{scope:'col'},title)))),
-      el('tbody',{},rows.map(parameter=>el('tr',{},rowValues(parameter).map((cell,index)=>el('td',{'data-label':headers[index]},cell)))))));
+      el('tbody',{},rows.map(parameter=>el('tr',{'data-parameter-id':parameter.id},rowValues(parameter).map((cell,index)=>el('td',{'data-label':headers[index]},cell)))))));
   }
   function edit(parameter=null) { specDirectoryEdit(host,data.types,parameter,reload); }
   function merge(parameter) { specDirectoryMerge(host,data.parameters,parameter,reload); }
+  function remove(parameter) {
+    const row=Array.from(list.querySelectorAll('tr[data-parameter-id]')).find(item=>item.dataset.parameterId===parameter.id);
+    const nextRow=row?.nextElementSibling||row?.previousElementSibling;
+    specDirectoryDelete(host,parameter,reload,nextRow?.dataset.parameterId??null);
+  }
   render();return host;
 }
 
@@ -235,7 +254,7 @@ function specDirectoryEdit(host,types,parameter,reload) {
 
 function specDirectoryMerge(host,parameters,source,reload) {
   const opener=document.activeElement, endpoint=specDirectoryEndpoint+'/merge';
-  const eligible=parameters.filter(parameter=>parameter.id!==source.id&&!parameter.merged_into&&!parameter.identification&&
+  const eligible=parameters.filter(parameter=>parameter.id!==source.id&&specificationDefinitionState(parameter)==='active'&&!parameter.identification&&
     parameter.kind===source.kind&&parameter.unit===source.unit&&parameter.identification===source.identification);
   const searchField=catalogField('Найти основную характеристику','spec_merge_search','',{type:'search',placeholder:'Название или синоним'});
   const search=searchField.querySelector('input');
@@ -313,4 +332,63 @@ function specDirectoryMerge(host,parameters,source,reload) {
   }
   search.addEventListener('input',filterTargets);target.addEventListener('change',resetPlan);filterTargets();
   host.append(dialog);dialog.showModal();if(eligible.length)target.focus();else cancel.focus();
+}
+
+function specDirectoryDelete(host,parameter,reload,focusId) {
+  const opener=document.activeElement,endpoint=specDirectoryEndpoint+'/delete';
+  const status=el('div',{class:'notice',role:'status',tabIndex:-1});
+  const parameterLabel=el('strong',{},specificationDefinitionLabel(parameter));
+  const result=el('div',{class:'spec-delete-result'});
+  let plan=null,loading=false,saving=false;
+  const retry=el('button',{type:'button',hidden:true,onClick:calculate},'Повторить расчёт');
+  const confirm=el('button',{type:'button',class:'danger',disabled:true,onClick:commit},'Удалить характеристику');
+  const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Отмена');
+  const dialog=el('dialog',{class:'spec-decision spec-delete-dialog','aria-labelledby':'spec-delete-title',onClose:()=>{
+    dialog.remove();if(opener?.isConnected)opener.focus({preventScroll:true});
+  },onCancel:event=>{if(saving)event.preventDefault();}},el('h2',{id:'spec-delete-title'},'Удалить характеристику'),
+    el('div',{class:'spec-report'},el('p',{},parameterLabel),status,result,
+      el('div',{class:'actions'},retry)),el('div',{class:'spec-confirm actions'},confirm,cancel));
+
+  function message(text,error=false) {
+    status.className='notice'+(error?' error':'');status.textContent=text;
+    if(error)status.focus();
+  }
+  function renderPlan() {
+    const counts=plan.counts;
+    const counters=[['Наборов типов',counts.types],['Карточек с действующими значениями',counts.values],
+      ['Из них подтверждено',counts.confirmed],['Сохранённых очисток',counts.cleared],['Синонимов',counts.aliases],['Соответствий по типам',counts.terms]];
+    result.replaceChildren(el('dl',{class:'type-template-scope spec-delete-scope'},counters.map(([label,count])=>
+      el('div',{},el('dt',{},label),el('dd',{},count)))),
+      el('p',{},'Характеристика исчезнет из действующего справочника и наборов типов. Все её действующие значения будут удалены из карточек запчастей. Прежние значения, источники и исследования сохранятся в истории.'));
+  }
+  function updateButtons() {
+    confirm.disabled=loading||saving||!plan;retry.disabled=loading||saving;cancel.disabled=saving;
+    confirm.textContent=saving?'Удаляем…':'Удалить характеристику';
+  }
+  async function calculate() {
+    if(loading||saving)return;
+    loading=true;plan=null;retry.hidden=true;result.replaceChildren();updateButtons();message('Рассчитываем охват удаления…');
+    try {
+      const response=await api(endpoint,{method:'POST',body:{parameter_id:parameter.id}});
+      if(!dialog.open)return;
+      plan=response.plan;parameterLabel.textContent=specificationDefinitionLabel(plan.parameter);
+      renderPlan();message('Расчёт готов. Проверьте охват и подтвердите удаление.');
+    } catch(error) {
+      if(dialog.open){message(errorText(error),true);retry.hidden=false;}
+    } finally {loading=false;updateButtons();}
+  }
+  async function commit() {
+    if(loading||saving||!plan)return;
+    saving=true;updateButtons();message('Удаляем характеристику из действующего каталога…');
+    let response;
+    const name=plan.parameter.name;
+    try {
+      response=await api(endpoint,{method:'POST',body:{parameter_id:parameter.id,confirmation:plan.token}});
+    } catch(error) {
+      plan=null;result.replaceChildren();retry.hidden=false;message(errorText(error)+' Повторите расчёт.',true);
+      return;
+    } finally {saving=false;updateButtons();}
+    dialog.close();await reload(`Характеристика «${name}» удалена. Наборов типов — ${response.counts.types}, значений — ${response.counts.values}. История сохранена.`,focusId);
+  }
+  host.append(dialog);dialog.showModal();cancel.focus();calculate();
 }

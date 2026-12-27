@@ -163,10 +163,10 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       row.category_ids = d.category_ids;
       if (d.parameter_ids) {
         const affected=[...new Set([...(before?.parameter_ids??[]),...d.parameter_ids])];
-        const parameters=(await c.query(`SELECT id,merged_into FROM specs.parameters
+        const parameters=(await c.query(`SELECT id,merged_into,deleted_at FROM specs.parameters
           WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`,[affected])).rows;
-        if(d.parameter_ids.some(id=>!parameters.some(p=>p.id===id.toLowerCase() && p.merged_into===null)))
-          fail(400,'Выбранная характеристика не найдена или объединена.');
+        if(d.parameter_ids.some(id=>!parameters.some(p=>p.id===id.toLowerCase() && p.merged_into===null && p.deleted_at===null)))
+          fail(400,'Выбранная характеристика отсутствует в действующем справочнике.');
         await c.query('DELETE FROM specs.type_parameters WHERE type_id=$1 AND NOT (parameter_id=ANY($2::uuid[]))',[row.id,d.parameter_ids]);
         await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
           SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING`,[row.id,d.parameter_ids,actor.id]);

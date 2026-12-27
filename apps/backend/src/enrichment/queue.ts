@@ -2,7 +2,7 @@ import { batchHints } from '../specifications/hints.js';
 import { translationOrder } from '../preview/routes.js';
 import { sameIdentifiers } from '../preview/translations.js';
 import { vehicleVocabulary } from '../fitment/vocabulary.js';
-import { canonicalAttributes, searchVocabulary, vocabulary } from '../specifications/vocabulary.js';
+import { canonicalAttributes, deletedParameterNamesForPart, searchVocabulary, vocabulary } from '../specifications/vocabulary.js';
 import {diagram,proposal,visualInput} from './location.js';
 import { saveRelations } from '../relations/claims.js';
 import { saveLeads } from '../fitment/claims.js';
@@ -115,7 +115,8 @@ async function processRun(pool: pg.Pool, options: ResearchOptions, run: Run) {
       if(error instanceof SearchError || (error instanceof Error && error.name==='TimeoutError')) throw error;
       throw new SearchError('Не удалось обработать данные провайдера. Проверьте модель и повторите запрос.');
     });
-  if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes);
+  if(parameters && 'attributes' in result) result.attributes=canonicalAttributes(parameters,result.attributes,
+    await deletedParameterNamesForPart(pool,run.part_id));
   let output:object=result;
   if(dict && 'part_type' in result) {
     let refinement:string|undefined;

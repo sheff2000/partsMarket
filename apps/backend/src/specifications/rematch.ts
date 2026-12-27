@@ -16,7 +16,7 @@ export async function planRematch(c:pg.PoolClient,d:z.infer<typeof rematch>,fail
     AND conname='rematch_first_revision'`);
   if(!ready.rowCount) fail(409,'Для создания черновиков по словарю нужна миграция 0043.');
   await c.query(`SELECT p.id FROM specs.parameters p JOIN specs.type_parameters t ON t.parameter_id=p.id
-    WHERE t.type_id=$1 AND p.merged_into IS NULL ORDER BY p.id FOR SHARE OF p`,[d.type_id]);
+    WHERE t.type_id=$1 AND p.merged_into IS NULL AND p.deleted_at IS NULL ORDER BY p.id FOR SHARE OF p`,[d.type_id]);
   const {matches,skipped}=await inspectRework(c,{...d,limit:100});
   const items=[...matches,...skipped];
   const summary={parts:d.parts.length,changed:matches.length,skipped:skipped.length,
@@ -34,7 +34,7 @@ export async function saveRematched(c:pg.PoolClient,plan:Awaited<ReturnType<type
   const inserted=await c.query(`${input} INSERT INTO specs.part_values
     (part_id,parameter_id,kind,state,value,brand_id,brand_name,number,updated_by,run_id)
     SELECT i.part_id,i.parameter_id,f.kind,'known',i.value,r.brand_id,r.brand,r.number,$2,i.run_id
-    FROM input i JOIN specs.parameters f ON f.id=i.parameter_id
+    FROM input i JOIN specs.active_parameters f ON f.id=i.parameter_id
     JOIN enrichment.runs r ON r.id=i.run_id AND r.part_id=i.part_id
     ON CONFLICT DO NOTHING`,[data,actor]);
   if(inserted.rowCount!==plan.matches.length) fail(409,'Состав черновиков изменился. Повторите расчёт.');

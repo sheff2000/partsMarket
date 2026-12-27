@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { models, providerOf } from './models.js';
 import { drainResearch, secret, type ResearchOptions } from './queue.js';
 import { dailyResearchUsage as today } from './quota.js';
+import { deletedParameterNamesForPart, termKey, withoutDeletedAttributes } from '../specifications/vocabulary.js';
 export type { ResearchOptions } from './queue.js';
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const modelId = z.string().refine(v => Boolean(providerOf(v)));
@@ -137,9 +138,18 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const latest = (await c.query(history + ` AND r.block='specifications' AND r.brand_id=p.brand_id
       AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
       order + ' LIMIT 1', [id])).rows[0];
+    let currentSpec=latest??null;
+    if(latest && Array.isArray(latest.result?.attributes)) {
+      const deleted=await deletedParameterNamesForPart(c,id);
+      const attributes=withoutDeletedAttributes(latest.result.attributes,deleted);
+      if(latest.result.attributes.length && !attributes.length) currentSpec=null;
+      else currentSpec={...latest,result:{...latest.result,attributes,
+        ...(Array.isArray(latest.result.drafted)?{drafted:latest.result.drafted.filter((name:unknown)=>
+          typeof name!=='string' || !deleted.has(termKey(name)))}:{})}};
+    }
     const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id])).rows[0];
     return { ...summary, runs, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
-      extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
+      latest_spec:currentSpec,extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {
     if (!authorize(actor.permissions)) fail(403);

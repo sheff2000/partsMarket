@@ -10,7 +10,7 @@ const input=z.strictObject({source_id:id,target_id:id,confirmation:z.string().re
 
 type Definition={
   id:string;name:string;kind:string;unit:string;options:string[];common:boolean;
-  identification:boolean;revision:string;sort_order:number;merged_into:string|null;
+  identification:boolean;revision:string;sort_order:number;merged_into:string|null;deleted_at:string|null;
 };
 type Value={
   part_id:string;parameter_id:string;revision:string;state:string;value:string|null;
@@ -56,10 +56,11 @@ function valueSummary(row:Value) {
 async function mergePlan(c:pg.PoolClient,sourceId:string,targetId:string,fail:Fail,
   locks?:Awaited<ReturnType<typeof lockMerge>>) {
   const ids=[sourceId,targetId];
-  const definitions=(await c.query<Definition>(`SELECT id,name,kind,unit,options,common,identification,revision,sort_order,merged_into
+  const definitions=(await c.query<Definition>(`SELECT id,name,kind,unit,options,common,identification,revision,sort_order,merged_into,deleted_at
     FROM specs.parameters WHERE id=ANY($1) ORDER BY id`,[ids])).rows;
   const source=definitions.find(row=>row.id===sourceId),target=definitions.find(row=>row.id===targetId);
   if(!source || !target) fail(404,'Характеристика не найдена.');
+  if(source.deleted_at || target.deleted_at) fail(409,'Одна из характеристик удалена. Обновите справочник.');
   if(source.merged_into || target.merged_into) fail(409,'Одна из характеристик уже объединена. Обновите справочник.');
   if(source.identification || target.identification)
     fail(400,'Системные поля идентификации имеют отдельные назначения и не объединяются.');

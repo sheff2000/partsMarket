@@ -1,4 +1,5 @@
 import { specConflicts } from '../specifications/conflicts.js';
+import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, withoutDeletedAttributes } from '../specifications/vocabulary.js';
 import { vehicleDirectory, vehicleMatches } from './vehicles.js';
 import { storefrontSettings } from '../configuration/storefront.js';
 import { retailOffers } from '../suppliers/preview-price.js';
@@ -106,16 +107,20 @@ async function specifications(c:pg.PoolClient,args:SelectionArgs) {
       WHERE v.reviewed_at IS NOT NULL AND NOT v.stale AND v.state NOT IN ('unknown','na')
       GROUP BY v.part_id
     )
-    SELECT r.*,proposal.items FROM reviewed r JOIN matched m ON r.part_id=m.id
+    SELECT r.*,proposal.items,a.type_id FROM reviewed r JOIN matched m ON r.part_id=m.id
     JOIN catalog.parts p ON p.id=m.id
+    LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=r.part_id
     LEFT JOIN LATERAL (
       SELECT CASE WHEN seen_at IS NULL AND dismissed_at IS NULL THEN result->'attributes' END AS items
       FROM enrichment.runs WHERE part_id=m.id AND block='specifications' AND status='completed' AND brand_id=p.brand_id
         AND catalog.strict_key(brand)=catalog.strict_key(m.brand) AND catalog.strict_key(number)=catalog.strict_key(m.number)
       ORDER BY started_at DESC,id DESC LIMIT 1
     ) proposal ON true`,search?args:[partIds]);
+  const deleted=await deletedParameterNames(c);
+  const deletedTerms=await deletedTypeTerms(c,[...new Set(rows.flatMap(row=>row.type_id?[row.type_id]:[]))]);
   for(const row of rows) {
-    const conflicts=specConflicts(row.fields,row.items);
+    const items=Array.isArray(row.items)?withoutDeletedAttributes(row.items,deletedNamesForType(deleted,deletedTerms,row.type_id)):[];
+    const conflicts=specConflicts(row.fields,items);
     groups.set(row.part_id,fields(row.fields.filter((s:Row)=>!s.identification &&
       !conflicts.includes(s.name.trim().replace(/\s+/g,' ').toLowerCase()))));
   }

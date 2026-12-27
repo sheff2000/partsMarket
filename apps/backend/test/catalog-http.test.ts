@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
+import { card as mcpCard } from '../src/mcp/read.js';
 import { typeSocket } from '../src/mcp/contract.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
@@ -965,6 +966,89 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(cleared,200);
     status(await owner.request(path+'/'+id,'PUT',{...renamed,revision:(await lookup()).revision,
       options:['Овал','Треугольник']}),409);
+  });
+
+  it('deletes a characteristic from active use with a checked preview while preserving its archived values and names',async()=>{
+    const path='/api/specifications/directory',deletePath=path+'/delete',suffix=randomUUID();
+    const editedPart=await part(),clearedPart=await part(),source=await confirmed(editedPart);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Deletion '+suffix,category_ids:[]})).type;
+    for(const item of [editedPart,clearedPart]) ok(await classify(item,'0',type.id,[]));
+    const initial={name:'Old delete '+suffix,kind:'choice',options:['Round','Oval'],common:false,sort_order:0,
+      types:[{type_id:type.id,sort_order:null}]};
+    const parameter=ok(await owner.request(path,'POST',initial)).parameter;
+    const name='Delete '+suffix;
+    ok(await owner.request(path+'/'+parameter.id,'PUT',{...initial,name,revision:parameter.revision}));
+    const alias='Former merged '+suffix,mergedSource=ok(await owner.request(path,'POST',{...initial,name:alias,types:[]})).parameter;
+    const mergePath=path+'/merge',mergeBody={source_id:mergedSource.id,target_id:parameter.id};
+    const mergePreview=ok(await owner.request(mergePath,'POST',mergeBody)).plan;
+    ok(await owner.request(mergePath,'POST',{...mergeBody,confirmation:mergePreview.token}));
+    const typeTerm='Legacy name '+suffix;
+    await db.query(`INSERT INTO specs.type_terms(command_id,type_id,label,term_key,parameter_id,revision,actor_id,reason,request,result)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,1,$5,'Delete fixture','{}','{}')`,[type.id,typeTerm,typeTerm.toLowerCase(),parameter.id,ownerId]);
+    const value={...newValue(editedPart),parameter_id:parameter.id,value:'Round',
+      sources:[{id:source.id,revision:source.revision}],finish:true};
+    ok(await owner.request(specs(editedPart),'PUT',value));
+    const clear={...newValue(clearedPart),parameter_id:parameter.id,value:'Oval'};
+    ok(await owner.request(specs(clearedPart),'PUT',clear));
+    ok(await owner.request(specs(clearedPart),'PUT',{...clear,revision:'1',state:'unknown',value:''}));
+    const unrelated=ok(await owner.request(specs(editedPart))).parameters.find((p:Json)=>p.name==='Высота').id;
+    ok(await owner.request(specs(editedPart),'PUT',{...newValue(editedPart),parameter_id:unrelated}));
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(deletePath,'POST',{parameter_id:parameter.id}),403);
+    status(await owner.request(deletePath,'POST',{parameter_id:parameter.id},{csrf:false}),403);
+    const preview=async()=>ok(await owner.request(deletePath,'POST',{parameter_id:parameter.id})).plan;
+    const first=await preview();
+    assert.deepEqual(first.counts,{types:1,values:1,confirmed:1,cleared:1,aliases:2,terms:1});
+    assert.equal(first.parameter.name,name);
+    assert.equal((await db.query('SELECT deleted_at FROM specs.parameters WHERE id=$1',[parameter.id])).rows[0].deleted_at,null);
+    ok(await owner.request(specs(editedPart),'PUT',{...value,revision:'1',value:'Oval'}));
+    status(await owner.request(deletePath,'POST',{parameter_id:parameter.id,confirmation:first.token}),409);
+    const second=await preview();
+    const history=ok(await owner.request(specs(editedPart)+'/history/'+parameter.id)).versions;
+    const clearedHistory=ok(await owner.request(specs(clearedPart)+'/history/'+parameter.id)).versions;
+    const archivedRows=(await db.query('SELECT * FROM specs.part_values WHERE parameter_id=$1 ORDER BY part_id',[parameter.id])).rows;
+    const beforeType=ok(await owner.request(tax)).types.find((t:Json)=>t.id===type.id);
+    const deleted=ok(await owner.request(deletePath,'POST',{parameter_id:parameter.id,confirmation:second.token}));
+    assert.equal(deleted.deleted,true);
+    assert.deepEqual(deleted.counts,second.counts);
+    status(await owner.request(deletePath,'POST',{parameter_id:parameter.id,confirmation:second.token}),409);
+    status(await owner.request(deletePath,'POST',{parameter_id:parameter.id}),409);
+    const directory=ok(await reader.request(path)).parameters;
+    const retired=directory.find((p:Json)=>p.id===parameter.id);
+    assert.ok(retired.deleted_at);
+    assert.equal(retired.deleted_by,ownerId);
+    assert.equal(retired.can_change_format,false);
+    assert.deepEqual(retired.types,[]);
+    assert.equal(retired.usage_count,1);
+    const archivedMerge=directory.find((p:Json)=>p.id===mergedSource.id);
+    assert.equal(archivedMerge.merged_into,parameter.id);
+    assert.equal(archivedMerge.deleted_at,null);
+    const taxonomy=ok(await owner.request(tax));
+    assert.ok(!taxonomy.parameters.some((p:Json)=>p.id===parameter.id));
+    const afterType=taxonomy.types.find((t:Json)=>t.id===type.id);
+    assert.deepEqual(afterType.parameter_ids,[]);
+    assert.notEqual(afterType.revision,beforeType.revision);
+    const event=(await db.query(`SELECT details FROM staff.audit_events WHERE event_code='specs.parameter.deleted'
+      AND resource_id=$1`,[parameter.id])).rows[0];
+    assert.deepEqual(JSON.parse(event.details.types),[{type_id:type.id,sort_order:null,revision:beforeType.revision}]);
+    const card=ok(await owner.request(specs(editedPart)));
+    assert.ok(!card.parameters.some((p:Json)=>p.id===parameter.id));
+    assert.deepEqual(card.values.map((p:Json)=>p.parameter_id),[unrelated]);
+    assert.ok(!ok(await owner.request(specs(clearedPart))).values.some((p:Json)=>p.parameter_id===parameter.id));
+    assert.ok(!(await publicSpecs(editedPart)).some((p:Json)=>p.name===name));
+    assert.deepEqual(ok(await owner.request(specs(editedPart)+'/history/'+parameter.id)).versions,history);
+    assert.deepEqual(ok(await owner.request(specs(clearedPart)+'/history/'+parameter.id)).versions,clearedHistory);
+    assert.deepEqual((await db.query('SELECT * FROM specs.part_values WHERE parameter_id=$1 ORDER BY part_id',[parameter.id])).rows,archivedRows);
+    assert.equal((await db.query('SELECT FROM specs.current_terms WHERE term_key=$1 AND parameter_id IS NOT NULL',[typeTerm.toLowerCase()])).rowCount,0);
+    assert.equal((await db.query('SELECT FROM specs.deleted_type_terms WHERE term_key=$1 AND parameter_id=$2',[typeTerm.toLowerCase(),parameter.id])).rowCount,1);
+    for(const label of [name,initial.name,alias,typeTerm])
+      status(await owner.request('/api/specifications/parameters','POST',{name:label,kind:'text'}),409);
+    await assert.rejects(pool.query("UPDATE specs.part_values SET state='known' WHERE part_id=$1 AND parameter_id=$2",[editedPart.id,parameter.id]),
+      {code:'23503',constraint:'active_parameter'});
+    const system=(await db.query(`INSERT INTO specs.parameters(name,kind,identification,created_by)
+      VALUES($1,'text',true,$2) RETURNING id`,['Delete system '+suffix,ownerId])).rows[0].id;
+    const systemPlan=ok(await owner.request(deletePath,'POST',{parameter_id:system})).plan;
+    assert.equal(ok(await owner.request(deletePath,'POST',{parameter_id:system,confirmation:systemPlan.token})).deleted,true);
   });
 
   it('preserves each specification decision and its original source revision through corrections and clears',async()=>{
@@ -3919,5 +4003,64 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(moved.details.trim,'EX');
       assert.equal(moved.revision,'3');
     } finally {await db.query('ROLLBACK');}
+  });
+
+  it('excludes deleted labels from current research, progress, MCP, and later processing while keeping the original run',async()=>{
+    const path='/api/specifications/directory',batch=randomUUID();
+    const first=await researched(batch,true),mixed=await researched(batch,true);
+    const side=(await vocabulary(pool,first.p.id)).find(p=>p.name==='Сторона')!;
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Deleted research '+batch,category_ids:[],parameter_ids:[side.id]})).type;
+    for(const {p} of [first,mixed]) ok(await classify(p,'0',type.id,[]));
+    const typedLabel='Специальная сторона';
+    const formerLabel='Монтажная сторона';
+    await db.query(`INSERT INTO specs.type_terms(command_id,type_id,label,term_key,parameter_id,revision,actor_id,reason,request,result)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,1,$5,'Retired field fixture','{}','{}')`,
+      [type.id,typedLabel,typedLabel.toLowerCase(),side.id,ownerId]);
+    await db.query('INSERT INTO specs.parameter_aliases(term_key,label,parameter_id) VALUES($1,$2,$3)',
+      [formerLabel.toLowerCase(),formerLabel,side.id]);
+    const deletedLabels=[side.name,'Сторона установки',typedLabel,formerLabel];
+    const claims=deletedLabels.map(parameter=>({parameter,value:'Левая',unit:'',source_urls:['https://catalog.example/test'],basis:'Каталог'}));
+    for(const {p,run} of [first,mixed]) {
+      const attributes=claims.slice();
+      if(p.id===mixed.p.id) attributes.push({parameter:'Высота',value:'42',unit:'мм',source_urls:['https://catalog.example/test'],basis:'Таблица размеров'});
+      await db.query(`UPDATE enrichment.runs SET result=result||jsonb_build_object('attributes',$2::jsonb,'drafted',$3::jsonb)
+        WHERE id=$1`,[run,JSON.stringify(attributes),JSON.stringify(deletedLabels)]);
+    }
+    const research=(p:Json)=>owner.request('/api/research/parts/'+p.id);
+    assert.equal(ok(await research(first.p)).latest_spec.result.attributes.length,4);
+    const stage=await planSpecs({kind:'stage',parts:[first.p.id]});
+    const preview=ok(await owner.request(path+'/delete','POST',{parameter_id:side.id})).plan;
+    ok(await owner.request(path+'/delete','POST',{parameter_id:side.id,confirmation:preview.token}));
+    status(await applySpecs({kind:'stage',parts:[first.p.id]},stage),409);
+    assert.equal(ok(await research(first.p)).latest_spec,null);
+    assert.deepEqual(ok(await research(first.p)).runs.find((r:Json)=>r.id===first.run).result.attributes,claims);
+    const current=ok(await research(mixed.p)).latest_spec.result;
+    assert.deepEqual(current.attributes.map((a:Json)=>a.parameter),['Высота']);
+    assert.deepEqual(current.drafted,[]);
+    const assessment=(p:Json)=>owner.request(specs(p)+'/assessment');
+    assert.deepEqual(ok(await assessment(first.p)).assessment.items,[]);
+    assert.deepEqual(ok(await assessment(mixed.p)).assessment.items.map((item:Json)=>item.parameter),['Высота']);
+    const progress=await db.query('SELECT part_id,spec_review,needs_review FROM enrichment.research_progress WHERE part_id=ANY($1::uuid[])',
+      [[first.p.id,mixed.p.id]]);
+    assert.equal(progress.rows.find(row=>row.part_id===first.p.id).spec_review,false);
+    assert.equal(progress.rows.find(row=>row.part_id===first.p.id).needs_review,false);
+    assert.equal(progress.rows.find(row=>row.part_id===mixed.p.id).spec_review,true);
+    for(const name of deletedLabels)
+      status(await owner.request('/api/specifications/parameters','POST',{name,kind:'text'}),409);
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const card=await mcpCard(client,first.p.id,false);
+      assert.equal(card.spec_review,false);
+      assert.deepEqual(card.latest?.attributes,[]);
+      assert.ok(!card.values.some((v:Json)=>v.parameter_id===side.id));
+      assert.deepEqual(await draftValues(client,{id:first.run,part_id:first.p.id,brand_id:first.p.brand_id,
+        brand:first.p.brand_name,number:first.p.numbers[0].number,started_by:ownerId},claims),[]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+    assert.ok(!(await batchHints(pool,{id:first.run,part_id:first.p.id,batch_id:batch},await vocabulary(pool,first.p.id)))
+      .some(field=>deletedLabels.includes(field.name)));
   });
 });

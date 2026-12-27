@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import { assessParts, definitions, typeTerms } from './report.js';
-import { matchParameter, termKey } from './vocabulary.js';
+import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, matchParameter, termKey } from './vocabulary.js';
 
 const id=z.uuid().transform(s=>s.toLowerCase());
 export const ids=z.array(id).min(1).max(100).refine(a=>a.length===new Set(a).size);
@@ -84,7 +84,9 @@ export async function inspectRework(c:pg.PoolClient,q:Query) {
   if(previous.rowCount) {
     const parameters=await definitions(c);
     const terms=(await typeTerms(c,[type_id],parameters)).get(type_id);
+    const deleted=deletedNamesForType(await deletedParameterNames(c),await deletedTypeTerms(c,[type_id]),type_id);
     for(const r of previous.rows) {
+      if(deleted.has(termKey(r.label))) continue;
       const p=matchParameter(parameters,r.label)??terms?.get(termKey(r.label));
       if(!p) continue;
       const key=r.part_id+p.id;

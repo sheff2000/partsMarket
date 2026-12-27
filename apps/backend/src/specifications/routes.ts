@@ -65,7 +65,7 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
       parameter_ids:z.array(uuid).min(1).refine(values=>new Set(values).size===values.length)}).parse(req.body);
     if (!(await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[type_id])).rowCount)
       fail(404,'Тип запчасти не найден.');
-    const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification AND merged_into IS NULL ORDER BY id FOR UPDATE',[parameter_ids]);
+    const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification AND merged_into IS NULL AND deleted_at IS NULL ORDER BY id FOR UPDATE',[parameter_ids]);
     if (fields.rowCount!==parameter_ids.length) fail(400,'Выберите существующие технические характеристики.');
     return {added:await addTypeParameters(c,actor,type_id,parameter_ids)};
   });
@@ -110,9 +110,9 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     let def=current.parameters.find(p=>p.id===d.parameter_id);
     if (d.create) def=await createParameter(c,actor,d.create,fail,audit);
     else if (def) {
-      const currentDef=(await c.query(`SELECT revision,merged_into FROM specs.parameters WHERE id=$1
+      const currentDef=(await c.query(`SELECT revision,merged_into,deleted_at FROM specs.parameters WHERE id=$1
         FOR ${d.recommend_for?'UPDATE':'SHARE'}`,[def.id])).rows[0];
-      if (!currentDef || currentDef.merged_into || currentDef.revision!==def.revision ||
+      if (!currentDef || currentDef.merged_into || currentDef.deleted_at || currentDef.revision!==def.revision ||
         d.parameter_revision && d.parameter_revision!==currentDef.revision)
         fail(409,'Характеристика изменилась. Обновите карточку перед сохранением.');
     }

@@ -268,7 +268,7 @@ async function researchPanel(part,actions,media,content,taxonomy) {
     config=settings;
     const historyPage=older||data;
     const runs=data.extra_spec ? [...data.runs,data.extra_spec] : data.runs;
-    const spec=runs.find(r=>r.id===data.latest_spec_id);
+    const spec=Object.hasOwn(data,'latest_spec')?data.latest_spec:runs.find(r=>r.id===data.latest_spec_id);
     const running=runs.filter(r=>r.status==='running'&&!r.expired);
     for(const run of running) watching.add(run.id);
     for(const run of runs) {
