@@ -17,6 +17,14 @@ function specificationBlock(part,actions) {
   let data, version=0, search, deferred=false, showMissing=false;
   const current=id=>data.values.find(v=>v.parameter_id===id);
   const sourceFor=ref=>data.sources.find(s=>s.id===ref.id);
+  function parameterFor(name) {
+    const key=normalize(name).replaceAll('ё','е');
+    const canonical=data.parameters.find(p=>normalize(p.name).replaceAll('ё','е')===key);
+    if(canonical) return canonical;
+    const matches=data.parameters.filter(p=>[...(p.global_aliases||[]),...(p.aliases||[])]
+      .some(alias=>normalize(alias).replaceAll('ё','е')===key));
+    return matches.length===1?matches[0]:undefined;
+  }
   function evidence(links) {
     if(!links.length) return '—';
     const sites=new Set(links.map(s=>new URL(s.url).hostname.replace(/^www\./,'')));
@@ -94,7 +102,7 @@ function specificationBlock(part,actions) {
       } else if(p.recommended || p.identification) collect(p.name,p);
     }
     for(const a of search?.attributes||[]) {
-      const p=data.parameters.find(d=>normalize(d.name)===normalize(a.parameter));
+      const p=parameterFor(a.parameter);
       const g=collect(p?.name||a.parameter,p);
       const value=display(a,a),key=normalize(value);
       if(!g.options.has(key)) g.options.set(key,{value,proposal:{...a,source_urls:[]}});
@@ -126,7 +134,7 @@ function specificationBlock(part,actions) {
         let quick;
         if(manage && row && !verified && !conflict && !row.stale && row.sources.length && row.sources.length===refs.length) {
           quick=button('Подтвердить',()=>save(quick,{part_revision:part.revision,brand_revision:part.brand_revision,
-            revision:row.revision,parameter_id:p.id,state:row.state,value:row.value||'',note:row.note,sources:row.sources,finish:true},error),
+            revision:row.revision,parameter_id:p.id,parameter_revision:p.revision,state:row.state,value:row.value||'',note:row.note,sources:row.sources,finish:true},error),
             'fit-approve catalog-write');
           quick.setAttribute('aria-label','Подтвердить · '+name+' · '+value);
         }
@@ -135,7 +143,8 @@ function specificationBlock(part,actions) {
           sources,state,proposal?(stored?'Выбрать':'Проверить'):'Изменить',()=>edit(p?.id,proposal),p?.id,quick);
       }
     }
-    const ordered=[...groups.values()].sort((a,b)=>Number(!a.options.size)-Number(!b.options.size)||a.name.localeCompare(b.name,'ru'));
+    const ordered=[...groups.values()].sort((a,b)=>(a.p?.sort_order??Number.MAX_SAFE_INTEGER)-(b.p?.sort_order??Number.MAX_SAFE_INTEGER)||
+      Number(!a.options.size)-Number(!b.options.size)||a.name.localeCompare(b.name,'ru'));
     const identity=ordered.filter(g=>g.p?.identification);
     const empty=identity.filter(g=>!g.options.size);
     for(const g of identity.filter(g=>g.options.size)) draw(g);
@@ -282,7 +291,7 @@ function specificationBlock(part,actions) {
         const v=formValues(form);
         const body={part_revision:part.revision,brand_revision:part.brand_revision,revision:old?.revision||'0',
           state,value:v.spec_value||'',note:clear?'':v.spec_note,sources,finish:approve};
-        if (p) body.parameter_id=p.id;
+        if (p) {body.parameter_id=p.id;body.parameter_revision=p.revision;}
         else body.create={name:v.spec_name,kind:format(),unit:unit.hidden?'':v.spec_unit,common:common.checked,
           options:optionsField.hidden?[]:v.spec_options.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)};
         if (!clear && recommend.checked) body.recommend_for=data.type.id;

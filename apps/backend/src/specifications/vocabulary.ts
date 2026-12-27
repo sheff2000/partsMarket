@@ -4,6 +4,7 @@ import type pg from 'pg';
 export type Parameter = {
   id:string; name:string; kind:string; unit:string; options:string[]; common:boolean;
   identification:boolean; recommended:boolean; related:boolean; examples:string[]; aliases?:string[];
+  global_aliases?:string[]; revision?:string; sort_order?:number; global_sort_order?:number;
 };
 type Attribute = {parameter:string;value:string;unit:string;source_urls:string[]};
 export const termKey=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase().replaceAll('ё','е');
@@ -19,13 +20,15 @@ export async function vocabulary(db:pg.Pool|pg.PoolClient,id:string,hints?:{type
       (array_agg(value ORDER BY by_type DESC,n DESC,value) FILTER (WHERE length(value)<=100))[1:8] AS terms
     FROM usage GROUP BY parameter_id
   )
-  SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,p.identification,
+  SELECT p.id,p.name,p.kind,p.unit,p.options,p.common,p.identification,p.revision,p.global_aliases,
+    p.sort_order AS global_sort_order,coalesce(tp.sort_order,p.sort_order) AS sort_order,
     tp.type_id IS NOT NULL AS recommended,e.parameter_id IS NOT NULL AS related,
     CASE WHEN p.kind='text' AND NOT p.identification THEN coalesce(e.terms,'{}') ELSE '{}' END AS examples
-  FROM specs.parameters p LEFT JOIN examples e ON e.parameter_id=p.id
+  FROM specs.active_parameters p LEFT JOIN examples e ON e.parameter_id=p.id
   LEFT JOIN specs.type_parameters tp ON tp.parameter_id=p.id AND tp.type_id=(
     SELECT type_id FROM selected)
-  ORDER BY recommended DESC,e.same_type DESC NULLS LAST,p.identification DESC,p.common DESC,lower(p.name),p.id`,[id,hints?.type,hints?.categories??[]]);
+  ORDER BY recommended DESC,CASE WHEN tp.type_id IS NOT NULL THEN coalesce(tp.sort_order,p.sort_order) END,
+    e.same_type DESC NULLS LAST,p.identification DESC,p.common DESC,coalesce(tp.sort_order,p.sort_order),lower(p.name),p.id`,[id,hints?.type,hints?.categories??[]]);
   for(const p of rows) p.examples=p.examples.filter((v,i,a)=>a.findIndex(x=>termKey(x)===termKey(v))===i);
   // A suggested classification may prioritize the vocabulary, but only a
   // saved assignment authorizes a manager's type-specific equivalence.
@@ -52,7 +55,7 @@ export function searchVocabulary(parameters:Parameter[],drafts:{name:string;unit
     draft_fields.push(item);
   }
   for(const p of parameters) {
-    const aliases=p.aliases?.filter(s=>/^[\p{L}][\p{L}\p{M} ()\-/,]{1,79}$/u.test(s)).slice(0,5);
+    const aliases=[...(p.global_aliases??[]),...(p.aliases??[])].filter(s=>/^[\p{L}][\p{L}\p{M} ()\-/,]{1,79}$/u.test(s)).slice(0,5);
     const field={name:p.name,kind:p.kind,unit:p.unit||undefined,aliases:aliases?.length?aliases:undefined,
       options:p.kind==='boolean'?['Да','Нет']:p.options.length?p.options:undefined,
       examples:p.examples.length?p.examples:undefined,priority:p.recommended||p.related||undefined};
@@ -77,7 +80,10 @@ const directions:Record<string,Map<string,string>>={
 };
 
 export function matchParameter(parameters:Parameter[],name:string) {
-  const find=(label:string)=>parameters.filter(p=>termKey(p.name)===termKey(label));
+  const find=(label:string)=>{
+    const key=termKey(label),exact=parameters.filter(p=>termKey(p.name)===key);
+    return exact.length?exact:parameters.filter(p=>p.global_aliases?.some(alias=>termKey(alias)===key));
+  };
   const exact=find(name);
   const alias=aliases.get(termKey(name));
   const matches=exact.length || !alias ? exact : find(alias);
@@ -101,7 +107,8 @@ export function canonicalAttributes(parameters:Parameter[],attributes:Attribute[
     } else {
       const options=p.kind==='boolean'?['Да','Нет']:p.kind==='choice'?p.options:p.examples;
       const match=options.filter(o=>termKey(o)===termKey(row.value));
-      const synonym=Object.hasOwn(directions,p.name)?directions[p.name]!.get(termKey(row.value)):undefined;
+      const direction=[p.name,...(p.global_aliases??[])].find(name=>Object.hasOwn(directions,name));
+      const synonym=direction?directions[direction]!.get(termKey(row.value)):undefined;
       if(match.length===1) row.value=match[0]!;
       else if(synonym && options.includes(synonym)) row.value=synonym;
     }

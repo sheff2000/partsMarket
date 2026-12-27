@@ -78,7 +78,7 @@ function assessGroup(run:Snapshot, p:Parameter|undefined, claims:Attribute[], re
   // The legacy API recorded the requested number on the run, not on each
   // page. Keep potential coverage separate from explicit page-level matches.
   if(p && current && !issues.length && !protection.length &&
-    specConflicts([{name,state:current.state,value:current.value,unit:p.unit}],original).includes(key(name)))
+    specConflicts([{name,state:current.state,value:current.value,unit:p.unit,global_aliases:p.global_aliases}],original).includes(key(name)))
     issues.push('storefront_conflict');
   const outcome:'protected'|'review'|'legacy'|'exact'=protection.length?'protected':issues.length?'review':missing?'legacy':'exact';
   return {parameter:name, parameter_id:p?.id??null, outcome, reasons:[...protection,...issues],

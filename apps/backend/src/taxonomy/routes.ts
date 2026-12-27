@@ -91,7 +91,7 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       EXISTS(SELECT FROM taxonomy.type_category_rules WHERE type_id=t.id) AS category_rule_joint,
       ARRAY(SELECT parameter_id FROM specs.type_parameters WHERE type_id=t.id ORDER BY parameter_id) AS parameter_ids
       FROM taxonomy.part_types t ORDER BY lower(name),id`)).rows;
-    const parameters = (await c.query('SELECT id,name,unit FROM specs.parameters ORDER BY lower(name),id')).rows;
+    const parameters = (await c.query('SELECT id,name,unit,sort_order FROM specs.active_parameters ORDER BY sort_order,lower(name),id')).rows;
     return { categories, types, parameters, review };
   });
 
@@ -162,6 +162,11 @@ export function registerTaxonomy(route: Route, fail: Fail, audit: Audit) {
       row.category_rule_joint=Boolean((await c.query('SELECT FROM taxonomy.type_category_rules WHERE type_id=$1',[row.id])).rowCount);
       row.category_ids = d.category_ids;
       if (d.parameter_ids) {
+        const affected=[...new Set([...(before?.parameter_ids??[]),...d.parameter_ids])];
+        const parameters=(await c.query(`SELECT id,merged_into FROM specs.parameters
+          WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`,[affected])).rows;
+        if(d.parameter_ids.some(id=>!parameters.some(p=>p.id===id.toLowerCase() && p.merged_into===null)))
+          fail(400,'Выбранная характеристика не найдена или объединена.');
         await c.query('DELETE FROM specs.type_parameters WHERE type_id=$1 AND NOT (parameter_id=ANY($2::uuid[]))',[row.id,d.parameter_ids]);
         await c.query(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
           SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING`,[row.id,d.parameter_ids,actor.id]);

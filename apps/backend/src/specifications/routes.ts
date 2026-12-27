@@ -1,9 +1,11 @@
-import { rework, reworkQuery } from './rework.js';
+import { createParameter, parameterInput, registerParameterDirectory } from './directory.js';
+import { registerSpecificationMerge } from './merge.js';
+import { rework, reworkQuery, reworkTypes } from './rework.js';
 import { registerTerms } from './terms.js';
 import { registerActions } from './actions.js';
 import { valueHistory } from './history.js';
-import { assessPart, definitions } from './report.js';
-import { matchParameter, termKey, vocabulary } from './vocabulary.js';
+import { assessPart } from './report.js';
+import { vocabulary } from './vocabulary.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
@@ -12,14 +14,9 @@ import { lockEvidence, readSources } from '../content/routes.js';
 const uuid = z.uuid().transform(v => v.toLowerCase());
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const text = (max:number) => z.string().trim().max(max).refine(s => !s.includes('\0'));
-const parameter = z.strictObject({
-  name:text(120).refine(Boolean), kind:z.enum(['text','number','boolean','choice']),
-  unit:text(24).default(''), options:z.array(text(100).refine(Boolean)).max(50).default([]),
-  common:z.boolean().default(false),
-});
 const change = z.strictObject({
   part_revision:revision, brand_revision:revision, revision:z.union([revision,z.literal('0')]),
-  parameter_id:uuid.optional(), create:parameter.optional(), recommend_for:uuid.optional(),
+  parameter_id:uuid.optional(), parameter_revision:revision.optional(), create:parameterInput.optional(), recommend_for:uuid.optional(),
   state:z.enum(['known','absent','na','unknown']), value:text(500), note:text(1000).default(''),
   sources:z.array(z.strictObject({id:uuid,revision})).max(100), finish:z.boolean(),
 });
@@ -47,45 +44,16 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     }
     return rows.length;
   }
-  async function createParameter(c:pg.PoolClient,actor:Parameters<Audit>[1],d:z.infer<typeof parameter>) {
-    const {name,kind,unit,options,common}=d;
-    if (kind!=='number' && unit) fail(400,'Единицу можно указать только для числа.');
-    if ((kind==='choice' ? options.length<2 : options.length>0) ||
-      new Set(options.map(s=>s.toLowerCase())).size!==options.length) fail(400,'Для списка задайте минимум два разных варианта.');
-    const key=termKey(name);
-    await c.query('SELECT pg_advisory_xact_lock(742042,hashtext($1))',[key]);
-    const duplicate=matchParameter(await definitions(c),name);
-    if (duplicate) fail(409,'Выберите существующий параметр «'+duplicate.name+'» в списке.');
-    if ((await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready &&
-      (await c.query('SELECT 1 FROM specs.current_terms WHERE term_key=$1 AND parameter_id IS NOT NULL LIMIT 1',[key])).rowCount)
-      fail(409,'Название уже сопоставлено с параметром типа. Сначала проверьте правило.');
-    const def=(await c.query(`INSERT INTO specs.parameters(name,kind,unit,options,common,created_by)
-      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,[name,kind,unit,options,common,actor.id])).rows[0];
-    if (!def) fail(409,'Такой параметр уже есть в общем справочнике.');
-    await audit(c,actor,'specs.parameter.created','specs.parameters',def.id,'success',{definition:JSON.stringify(def)});
-    return def;
-  }
   route('post','/api/specifications/parameters','catalog.manage',async(c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);
-    const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameter.parse(req.body));
+    const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameterInput.parse(req.body),fail,audit);
     return {parameter:{id,name,kind,unit,common,options}};
   });
+  registerParameterDirectory(route,fail,audit);
+  registerSpecificationMerge(route,fail,audit);
   route('get','/api/specifications/rework/types','catalog.read',async c=>{
     await c.query('SET LOCAL jit=off');
-    const types=await c.query(`WITH processed AS (
-      SELECT a.type_id,a.part_id FROM taxonomy.part_type_assignments a
-      WHERE a.type_id IS NOT NULL AND (EXISTS (SELECT FROM specs.part_values WHERE part_id=a.part_id)
-        OR EXISTS (SELECT FROM enrichment.runs WHERE part_id=a.part_id AND block='specifications' AND status='completed'))
-    ), fields AS (
-      SELECT t.type_id,t.parameter_id FROM specs.type_parameters t JOIN specs.parameters f ON f.id=t.parameter_id
-      WHERE NOT f.identification
-    )
-    SELECT t.id,t.name,count(p.part_id)::int AS processed,
-      count(p.part_id) FILTER (WHERE EXISTS (SELECT FROM fields f WHERE f.type_id=t.id AND NOT EXISTS
-        (SELECT FROM specs.part_values v WHERE v.part_id=p.part_id AND v.parameter_id=f.parameter_id)))::int AS incomplete
-    FROM taxonomy.part_types t LEFT JOIN processed p ON p.type_id=t.id GROUP BY t.id
-    ORDER BY incomplete DESC,processed DESC,lower(t.name),t.id`);
-    return {types:types.rows};
+    return {types:await reworkTypes(c)};
   });
   route('post','/api/specifications/rework','catalog.read',async(c,req)=>{
     await c.query('SET LOCAL jit=off');
@@ -97,7 +65,7 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
       parameter_ids:z.array(uuid).min(1).refine(values=>new Set(values).size===values.length)}).parse(req.body);
     if (!(await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[type_id])).rowCount)
       fail(404,'Тип запчасти не найден.');
-    const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification',[parameter_ids]);
+    const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification AND merged_into IS NULL ORDER BY id FOR UPDATE',[parameter_ids]);
     if (fields.rowCount!==parameter_ids.length) fail(400,'Выберите существующие технические характеристики.');
     return {added:await addTypeParameters(c,actor,type_id,parameter_ids)};
   });
@@ -140,7 +108,14 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     }
     if (d.recommend_for) await c.query('SELECT id FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.recommend_for]);
     let def=current.parameters.find(p=>p.id===d.parameter_id);
-    if (d.create) def=await createParameter(c,actor,d.create);
+    if (d.create) def=await createParameter(c,actor,d.create,fail,audit);
+    else if (def) {
+      const currentDef=(await c.query(`SELECT revision,merged_into FROM specs.parameters WHERE id=$1
+        FOR ${d.recommend_for?'UPDATE':'SHARE'}`,[def.id])).rows[0];
+      if (!currentDef || currentDef.merged_into || currentDef.revision!==def.revision ||
+        d.parameter_revision && d.parameter_revision!==currentDef.revision)
+        fail(409,'Характеристика изменилась. Обновите карточку перед сохранением.');
+    }
     if (!def) fail(400,'Параметр не найден.');
     let value:string|null=d.value || null;
     if (value && def.kind==='number') {

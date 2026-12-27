@@ -71,9 +71,11 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     UNION ALL SELECT c.parent_id,c.id||p.ids,c.name||p.path,p.is_primary FROM paths p JOIN taxonomy.categories c ON c.id=p.parent_id
   ) SELECT path,is_primary${storefront?",ids":""} FROM paths WHERE parent_id IS NULL ORDER BY is_primary DESC,path`,[id])).rows;
 
-  const specs=(await c.query(`SELECT p.name,p.unit,p.identification,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
-    FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
-    WHERE v.part_id=$1 AND v.state<>'unknown' ORDER BY p.name`,[id])).rows;
+  const specs=(await c.query(`SELECT p.name,p.unit,p.identification,p.global_aliases,v.state,v.value,v.stale,v.reviewed_at IS NULL AS pending
+    FROM specs.checked_values v JOIN specs.active_parameters p ON p.id=v.parameter_id
+    LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=v.part_id
+    LEFT JOIN specs.type_parameters tp ON tp.type_id=a.type_id AND tp.parameter_id=p.id
+    WHERE v.part_id=$1 AND v.state<>'unknown' ORDER BY coalesce(tp.sort_order,p.sort_order),p.name,p.id`,[id])).rows;
   const proposal=(await c.query(`SELECT CASE WHEN seen_at IS NULL AND dismissed_at IS NULL THEN result->'attributes' END AS items FROM enrichment.runs
     WHERE part_id=$1 AND block='specifications' AND status='completed' AND brand_id=$2
     AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
@@ -160,7 +162,9 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     media:{...stats(media),restricted:media.filter(r=>r.restricted && !r.stale).length},fitment:stats(cars),relations:stats(links),
   };
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
-  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk),related.map(r=>r.public_text?.uk));
+  const literalParameters=specs.filter(r=>r.identification&&r.global_aliases?.some((name:string)=>
+    ['Производитель','Заводское название'].includes(name))).map(r=>r.name);
+  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk),related.map(r=>r.public_text?.uk),literalParameters);
   return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,translations,
     languages:languages.map(l=>{
       const ua=l.language==='uk',localized=ua?uk:card;

@@ -97,9 +97,12 @@ async function specifications(c:pg.PoolClient,args:SelectionArgs) {
   )`;
   const {rows}=await c.query<Row>(`${source}, reviewed AS (
       SELECT v.part_id,json_agg(json_build_object('name',p.name,'unit',p.unit,'state',v.state,
-        'value',v.value,'identification',p.identification) ORDER BY p.name) AS fields
-      FROM specs.checked_values v JOIN specs.parameters p ON p.id=v.parameter_id
+        'value',v.value,'identification',p.identification,'global_aliases',p.global_aliases)
+        ORDER BY coalesce(tp.sort_order,p.sort_order),p.name,p.id) AS fields
+      FROM specs.checked_values v JOIN specs.active_parameters p ON p.id=v.parameter_id
       JOIN matched m ON m.id=v.part_id
+      LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=v.part_id
+      LEFT JOIN specs.type_parameters tp ON tp.type_id=a.type_id AND tp.parameter_id=p.id
       WHERE v.reviewed_at IS NOT NULL AND NOT v.stale AND v.state NOT IN ('unknown','na')
       GROUP BY v.part_id
     )

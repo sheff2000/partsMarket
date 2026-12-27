@@ -64,7 +64,7 @@ export async function dictionaries(db:pg.PoolClient, q:Input<'get_catalog_dictio
     vehicles:'id,make,model,model_year FROM vehicles.directory',
     types:'id,name FROM taxonomy.part_types',
     categories:'id,name,parent_id FROM taxonomy.categories',
-    parameters:'id,name,kind,unit,options,common,identification FROM specs.parameters',
+    parameters:'id,name,kind,unit,options,common,identification,global_aliases FROM specs.active_parameters',
   }[kind];
   const result=page((await db.query(`SELECT ${selection} WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2`,
     [after,limit+1])).rows,limit);

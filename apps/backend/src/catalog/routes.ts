@@ -149,7 +149,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const drafts = `SELECT part_id,language,updated_at,updated_by,name,'text' AS block FROM content.part_texts
       WHERE reviewed_at IS NULL AND language IN ('ru','uk')
       UNION ALL SELECT part_id,NULL AS language,max(updated_at),updated_by,NULL AS name,'specifications'
-      FROM specs.part_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by
+      FROM specs.checked_values WHERE reviewed_at IS NULL AND state<>'unknown' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,max(updated_at),updated_by,NULL,'media'
       FROM media.items WHERE decision='pending' GROUP BY part_id,updated_by
       UNION ALL SELECT part_id,NULL,finished_at,started_by,NULL,'media' FROM media.pending_locations

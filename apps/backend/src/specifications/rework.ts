@@ -13,6 +13,32 @@ type Query=z.infer<typeof reworkQuery>;
 type Assessment=Awaited<ReturnType<typeof assessParts>>[number];
 type Item=Assessment['items'][number];
 
+export async function reworkTypes(c:pg.PoolClient) {
+  const hasTerms=(await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready;
+  return (await c.query(`WITH processed AS (
+    SELECT a.type_id,a.part_id FROM taxonomy.part_type_assignments a
+    WHERE a.type_id IS NOT NULL AND (EXISTS (SELECT FROM specs.part_values WHERE part_id=a.part_id)
+      OR EXISTS (SELECT FROM enrichment.runs WHERE part_id=a.part_id AND block='specifications' AND status='completed'))
+  ), fields AS (
+    SELECT t.type_id,t.parameter_id FROM specs.type_parameters t JOIN specs.active_parameters f ON f.id=t.parameter_id
+    WHERE NOT f.identification
+  ), candidates AS (
+    SELECT a.type_id,v.parameter_id FROM taxonomy.part_type_assignments a JOIN specs.checked_values v ON v.part_id=a.part_id
+    WHERE a.type_id IS NOT NULL AND NOT v.stale AND v.state='known'
+    ${hasTerms?'UNION SELECT type_id,parameter_id FROM specs.current_terms WHERE parameter_id IS NOT NULL':''}
+  ), suggestions AS (
+    SELECT c.type_id,count(DISTINCT c.parameter_id)::int AS total FROM candidates c JOIN specs.active_parameters f ON f.id=c.parameter_id
+    WHERE NOT f.identification AND NOT EXISTS (SELECT FROM fields t WHERE t.type_id=c.type_id AND t.parameter_id=c.parameter_id)
+    GROUP BY c.type_id
+  )
+  SELECT t.id,t.name,count(p.part_id)::int AS processed,
+    count(p.part_id) FILTER (WHERE EXISTS (SELECT FROM fields f WHERE f.type_id=t.id AND NOT EXISTS
+      (SELECT FROM specs.part_values v WHERE v.part_id=p.part_id AND v.parameter_id=f.parameter_id)))::int AS incomplete,
+    coalesce(s.total,0) AS suggestions
+  FROM taxonomy.part_types t LEFT JOIN processed p ON p.type_id=t.id LEFT JOIN suggestions s ON s.type_id=t.id
+  GROUP BY t.id,s.total ORDER BY incomplete DESC,suggestions DESC,processed DESC,lower(t.name),t.id`)).rows;
+}
+
 function savedEvidence(item:Item) {
   return !item.current && item.parameter_id && item.reasons.length===1 && item.reasons[0]==='no_draft'
     && item.evidence.length>0 && item.evidence.every(s=>s?.original && s.id && s.identity==='exact');
@@ -31,9 +57,9 @@ function classify(a:Assessment|undefined,item:Item|undefined,history:'dismissed'
 export async function inspectRework(c:pg.PoolClient,q:Query) {
   const {type_id,parts,parameter_ids,after,limit=20}=q;
   const available=(await c.query(`SELECT f.id,f.name,f.kind,f.unit,f.options
-    FROM specs.type_parameters t JOIN specs.parameters f ON f.id=t.parameter_id
+    FROM specs.type_parameters t JOIN specs.active_parameters f ON f.id=t.parameter_id
     WHERE t.type_id=$1 AND NOT f.identification
-    ORDER BY f.name,f.id`,[type_id])).rows;
+    ORDER BY coalesce(t.sort_order,f.sort_order),f.name,f.id`,[type_id])).rows;
   const fields=parameter_ids?available.filter(f=>parameter_ids.includes(f.id)):available;
   const {rows}=await c.query(`SELECT p.id,b.name AS brand,n.number,
       ARRAY(SELECT v.parameter_id FROM specs.part_values v WHERE v.part_id=p.id) AS present
@@ -98,7 +124,7 @@ export async function rework(c:pg.PoolClient,q:Query) {
   const suggestions=(await c.query(`WITH candidates AS (
     SELECT f.id,count(*)::integer AS occurrences
     FROM taxonomy.part_type_assignments a JOIN specs.checked_values v ON v.part_id=a.part_id
-    JOIN specs.parameters f ON f.id=v.parameter_id
+    JOIN specs.active_parameters f ON f.id=v.parameter_id
     WHERE a.type_id=$1 AND NOT f.identification AND NOT v.stale AND v.state='known'
     GROUP BY f.id
   ), mapped AS (
@@ -106,7 +132,7 @@ export async function rework(c:pg.PoolClient,q:Query) {
       'SELECT NULL::uuid AS id WHERE false'}
   )
   SELECT f.id,f.name,f.kind,f.unit,coalesce(c.occurrences,0) AS occurrences,m.id IS NOT NULL AS mapped
-    FROM specs.parameters f LEFT JOIN candidates c ON c.id=f.id LEFT JOIN mapped m ON m.id=f.id
+    FROM specs.active_parameters f LEFT JOIN candidates c ON c.id=f.id LEFT JOIN mapped m ON m.id=f.id
     WHERE (c.id IS NOT NULL OR m.id IS NOT NULL) AND NOT f.identification
       AND NOT EXISTS (SELECT FROM specs.type_parameters t WHERE t.type_id=$1 AND t.parameter_id=f.id)
     ORDER BY occurrences DESC,f.name,f.id`,[q.type_id])).rows;

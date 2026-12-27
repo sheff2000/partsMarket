@@ -705,7 +705,7 @@ it('preserves stored AI suggestions and accepted selections from before manager 
     await db.query("UPDATE taxonomy.categories SET sort_order=7 WHERE id=$1",[oldCategory]);
     const preservedCategory='id,name,description,sort_order,revision,created_at::text,updated_at::text';
     const {rows:[categoryBefore]}=await db.query(`SELECT ${preservedCategory} FROM taxonomy.categories WHERE id=$1`,[oldCategory]);
-    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql']);
+    assert.deepEqual(await applyMigrations(db),['0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql','0059_specification_directory.sql']);
     const {rows:[categoryAfter]}=await db.query(`SELECT ${preservedCategory},classification_revision,unpublished
       FROM taxonomy.categories WHERE id=$1`,[oldCategory]);
     assert.equal(categoryBefore.revision,'3');

@@ -914,6 +914,59 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.equal((await db.query("SELECT count(*)::int AS n FROM staff.audit_events WHERE event_code='specs.value.saved' AND resource_id=$1",[p.id])).rows[0].n,2);
   });
 
+  it('edits the shared specification directory safely, with global and per-type order and former names',async()=>{
+    const path='/api/specifications/directory';
+    const p=await part(),other=await part(),source=await confirmed(p);
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Order '+randomUUID(),category_ids:[]})).type;
+    const nextType=ok(await owner.request(tax+'/types','POST',{name:'Order '+randomUUID(),category_ids:[]})).type;
+    ok(await classify(p,'0',type.id,[]));
+    ok(await classify(other,'0',nextType.id,[]));
+    const title='Mount form '+randomUUID(),otherTitle='Mount size '+randomUUID();
+    const draft={name:title,kind:'choice',options:['Круг','Овал'],common:false,sort_order:80,
+      types:[{type_id:type.id,sort_order:10},{type_id:nextType.id,sort_order:null}]};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(path,'POST',draft),403);
+    const id=ok(await owner.request(path,'POST',draft)).parameter.id;
+    const size=ok(await owner.request(path,'POST',{name:otherTitle,kind:'number',unit:'мм',sort_order:20,
+      types:[{type_id:type.id,sort_order:90},{type_id:nextType.id,sort_order:null}]})).parameter.id;
+    const lookup=async()=>ok(await reader.request(path)).parameters.find((x:Json)=>x.id===id);
+    const first=await lookup();
+    assert.equal(first.can_change_format,true);
+    assert.equal(first.usage_count,0);
+    assert.deepEqual(first.examples,[]);
+    assert.deepEqual(new Map(first.types.map((l:Json)=>[l.id,l.sort_order])),new Map([[type.id,10],[nextType.id,null]]));
+    const ordered=async(partId:string)=>(await vocabulary(pool,partId)).filter(row=>[id,size].includes(row.id)).map(row=>[row.id,row.sort_order]);
+    assert.deepEqual(await ordered(p.id),[[id,10],[size,90]]);
+    assert.deepEqual(await ordered(other.id),[[size,20],[id,80]]);
+    const value={...newValue(p),parameter_id:id,parameter_revision:first.revision,value:'Круг',
+      sources:[{id:source.id,revision:source.revision}],finish:true};
+    const saved=ok(await owner.request(specs(p),'PUT',value)).values.find((v:Json)=>v.parameter_id===id);
+    const used=await lookup();
+    assert.equal(used.usage_count,1);
+    assert.equal(used.confirmed_count,1);
+    assert.equal(used.can_change_format,false);
+    assert.deepEqual(used.examples,[{value:'Круг',count:1}]);
+    status(await owner.request(path+'/'+id,'PUT',{...draft,revision:used.revision,kind:'text',options:[]}),409);
+    status(await owner.request(path+'/'+id,'PUT',{...draft,revision:used.revision,options:['Овал','Треугольник']}),409);
+    const renamed={...draft,name:title+' renamed',options:['Круг','Треугольник'],common:true,revision:used.revision};
+    ok(await owner.request(path+'/'+id,'PUT',renamed));
+    const current=await lookup();
+    assert.deepEqual(current.aliases,[title]);
+    assert.deepEqual(ok(await owner.request(specs(p))).values.find((v:Json)=>v.parameter_id===id),saved);
+    assert.ok((await vocabulary(pool,p.id)).find(row=>row.id===id)?.global_aliases?.includes(title));
+    status(await owner.request(path,'POST',draft),409);
+    status(await owner.request(specs(p),'PUT',{...value,revision:saved.revision}),409);
+    const typeVersion=ok(await owner.request(tax)).types.find((t:Json)=>t.id===type.id);
+    ok(await owner.request(tax+'/types/'+type.id,'PUT',{name:typeVersion.name,category_ids:[],parameter_ids:[size],revision:typeVersion.revision}));
+    assert.equal((await lookup()).types.some((t:Json)=>t.id===type.id),false);
+    status(await owner.request(path+'/'+id,'PUT',{...renamed,revision:current.revision}),409);
+    const cleared=await owner.request(specs(p),'PUT',{...value,parameter_revision:(await lookup()).revision,revision:saved.revision,
+      state:'unknown',value:'',sources:[],finish:false});
+    status(cleared,200);
+    status(await owner.request(path+'/'+id,'PUT',{...renamed,revision:(await lookup()).revision,
+      options:['Овал','Треугольник']}),409);
+  });
+
   it('preserves each specification decision and its original source revision through corrections and clears',async()=>{
     const p=await part(),path=specs(p),source=await confirmed(p);
     const parameter_id=ok(await owner.request(path)).parameters.find((x:Json)=>x.name==='Высота').id;
@@ -3277,6 +3330,116 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     try {return (await storefront(c,storeQuery.parse({part:p.id,lang})))!.card!.specifications;}
     finally {c.release();}
   }
+  it('merges duplicate technical parameters only after value conflicts are resolved and keeps original revisions',async()=>{
+    const suffix=randomUUID(),parameterPath='/api/specifications/parameters',mergePath='/api/specifications/directory/merge';
+    const create=async(label:string,options:string[],common=false)=>ok(await owner.request(parameterPath,'POST',{
+      name:label+' '+suffix,kind:'choice',options,common,
+    })).parameter;
+    const source=await create('Merge original',['A','B'],true),target=await create('Merge destination',['A','C']);
+    const first=await part(),equal=await part(),conflict=await part(),cleared=await part();
+    const ai=await researched(randomUUID(),true);
+    const only=ok(await owner.request(tax+'/types','POST',{name:'Merge source '+suffix,category_ids:[],parameter_ids:[source.id]})).type;
+    const shared=ok(await owner.request(tax+'/types','POST',{name:'Merge both '+suffix,category_ids:[],parameter_ids:[source.id,target.id]})).type;
+    await db.query(`UPDATE specs.type_parameters SET sort_order=CASE WHEN type_id=$1 THEN 17 ELSE 21 END WHERE parameter_id=$2`,[only.id,source.id]);
+    await db.query('UPDATE specs.type_parameters SET sort_order=3 WHERE type_id=$1 AND parameter_id=$2',[shared.id,target.id]);
+    const label='Previously mapped '+suffix;
+    await db.query(`INSERT INTO specs.type_terms(command_id,type_id,label,term_key,parameter_id,revision,actor_id,reason,request,result)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,1,$5,'Merge fixture','{}','{}')`,[only.id,label,label.toLowerCase(),source.id,ownerId]);
+    const saveValue=async(p:Json,parameter_id:string,value:string,extra:Json={})=>
+      ok(await owner.request(specs(p),'PUT',{...newValue(p),parameter_id,value,...extra}));
+    const firstEvidence=await confirmed(first),equalEvidence=await confirmed(equal);
+    const firstBefore=(await saveValue(first,source.id,'B',{sources:[{id:firstEvidence.id,revision:firstEvidence.revision}],finish:true})).values[0];
+    await saveValue(equal,source.id,'A',{sources:[{id:equalEvidence.id,revision:equalEvidence.revision}],finish:true});
+    await saveValue(equal,target.id,'A');
+    const equalTarget=ok(await owner.request(specs(equal))).values.find((v:Json)=>v.parameter_id===target.id);
+    await saveValue(conflict,source.id,'B');
+    await saveValue(conflict,target.id,'C');
+    await saveValue(cleared,source.id,'A');
+    await saveValue(cleared,source.id,'',{revision:'1',state:'unknown'});
+    const claim={parameter:source.name,unit:'',value:'A',source_urls:['https://catalog.example/test'],basis:'Каталог'};
+    await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',result->'attributes'||$2::jsonb) WHERE id=$1`,
+      [ai.run,JSON.stringify([claim])]);
+    const c=await pool.connect();
+    try {
+      const imported={id:ai.run,part_id:ai.p.id,brand_id:ai.p.brand_id,brand:ai.p.brand_name,number:ai.p.numbers[0].number,started_by:ownerId};
+      assert.deepEqual(await draftValues(c,imported,[claim]),[source.name]);
+    } finally {c.release();}
+    const stage={kind:'stage',parts:[ai.p.id]},stageBefore=await planSpecs(stage);
+    assert.ok(stageBefore.items.some((item:Json)=>item.parameter_id===source.id && !item.skip));
+    const body={source_id:source.id,target_id:target.id};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(mergePath,'POST',body),403);
+    status(await owner.request(mergePath,'POST',body,{csrf:false}),403);
+    status(await owner.request(mergePath,'POST',{...body,target_id:source.id}),400);
+    const wrong=ok(await owner.request(parameterPath,'POST',{name:'Different format '+suffix,kind:'number',unit:'мм'})).parameter;
+    status(await owner.request(mergePath,'POST',{...body,target_id:wrong.id}),400);
+    const identity=ok(await owner.request(specs(first))).parameters.find((p:Json)=>p.name==='Производитель');
+    status(await owner.request(mergePath,'POST',{...body,source_id:identity.id}),400);
+
+    const previewMerge=async()=>ok(await owner.request(mergePath,'POST',body)).plan;
+    const blocked=await previewMerge();
+    assert.deepEqual(blocked.counts,{source_values:5,target_values:2,copy_values:3,matching_values:1,conflicts:1,
+      source_types:2,target_types:1,added_types:1,source_confirmed_target_unconfirmed:1});
+    assert.equal(blocked.conflicts[0].part_id,conflict.id);
+    assert.equal(blocked.conflicts[0].brand,conflict.brand_name);
+    assert.equal(blocked.conflicts[0].number,conflict.numbers[0].number);
+    assert.equal(blocked.conflicts[0].source.value,'B');
+    assert.equal(blocked.conflicts[0].target.value,'C');
+    status(await owner.request(mergePath,'POST',{...body,confirmation:blocked.token}),409);
+    assert.equal((await db.query('SELECT FROM specs.parameter_merges WHERE source_id=$1',[source.id])).rowCount,0);
+    await saveValue(conflict,source.id,'A',{revision:'1'});
+    await saveValue(conflict,target.id,'A',{revision:'1'});
+    status(await owner.request(mergePath,'POST',{...body,confirmation:blocked.token}),409);
+    const ready=await previewMerge();
+    assert.equal(ready.counts.conflicts,0);
+    assert.deepEqual(ready.options,['A','C','B']);
+    assert.equal(ready.common,true);
+    const oldHistory=ok(await owner.request(specs(first)+'/history/'+source.id)).versions;
+    const merged=ok(await owner.request(mergePath,'POST',{...body,confirmation:ready.token}));
+    assert.equal(merged.merged,true);
+    assert.deepEqual(ok(await owner.request(specs(first)+'/history/'+source.id)).versions,oldHistory);
+    const after=ok(await owner.request(specs(first))),copied=after.values.find((v:Json)=>v.parameter_id===target.id);
+    assert.ok(!after.values.some((v:Json)=>v.parameter_id===source.id));
+    assert.ok(!after.parameters.some((p:Json)=>p.id===source.id));
+    assert.ok(after.parameters.find((p:Json)=>p.id===target.id).global_aliases.includes(source.name));
+    assert.equal(copied.value,firstBefore.value);
+    assert.equal(copied.reviewed_at,firstBefore.reviewed_at);
+    assert.equal(copied.reviewed_by,firstBefore.reviewed_by);
+    assert.deepEqual(copied.sources,firstBefore.sources);
+    assert.deepEqual((await publicSpecs(first)).find((v:Json)=>v.name===target.name)?.value,'B');
+    assert.ok(!(await publicSpecs(first)).some((v:Json)=>v.name===source.name));
+    assert.deepEqual(ok(await owner.request(specs(equal))).values.find((v:Json)=>v.parameter_id===target.id),equalTarget);
+    assert.equal(ok(await owner.request(specs(cleared))).values.find((v:Json)=>v.parameter_id===target.id).state,'unknown');
+    const copiedDraft=ok(await owner.request(specs(ai.p))).values.find((v:Json)=>v.parameter_id===target.id);
+    assert.equal(copiedDraft.reviewed_at,null);
+    assert.equal((await db.query('SELECT run_id FROM specs.part_values WHERE part_id=$1 AND parameter_id=$2',[ai.p.id,target.id])).rows[0].run_id,null);
+    status(await applySpecs(stage,stageBefore),409);
+    const oldRun=await planSpecs({kind:'rollback',target:{scope:'run',run_id:ai.run}});
+    assert.ok(!oldRun.items.some((v:Json)=>[source.id,target.id].includes(v.parameter_id)));
+    const original=(await db.query('SELECT merged_into FROM specs.parameters WHERE id=$1',[source.id])).rows[0];
+    assert.equal(original.merged_into,target.id);
+    const links=(await db.query(`SELECT type_id,sort_order FROM specs.type_parameters WHERE parameter_id=$1 ORDER BY sort_order`,[target.id])).rows;
+    assert.deepEqual(links,[{type_id:shared.id,sort_order:3},{type_id:only.id,sort_order:17}]);
+    assert.equal((await db.query('SELECT FROM specs.type_parameters WHERE parameter_id=$1',[source.id])).rowCount,0);
+    assert.equal((await db.query('SELECT parameter_id FROM specs.current_terms WHERE type_id=$1',[only.id])).rows[0].parameter_id,target.id);
+    const provenance=(await db.query(`SELECT copied,source_revision,target_revision FROM specs.parameter_merge_items
+      WHERE merge_id=$1 AND part_id=$2`,[merged.merge_id,first.id])).rows[0];
+    assert.deepEqual(provenance,{copied:true,source_revision:firstBefore.revision,target_revision:copied.revision});
+    assert.equal((await db.query('SELECT FROM specs.parameter_merge_items WHERE merge_id=$1',[merged.merge_id])).rowCount,5);
+    await assert.rejects(pool.query('DELETE FROM specs.parameter_merge_items WHERE false'),{code:'42501'});
+    await assert.rejects(pool.query('UPDATE specs.part_values SET revision=revision+1 WHERE part_id=$1 AND parameter_id=$2',[first.id,source.id]),{constraint:'active_parameter'});
+    status(await owner.request(parameterPath,'POST',{name:source.name,kind:'choice',options:['A','B']}),409);
+
+    const destination=await create('Merge final',['A','C','B']);
+    const chainedBody={source_id:target.id,target_id:destination.id};
+    const chained=ok(await owner.request(mergePath,'POST',chainedBody)).plan;
+    ok(await owner.request(mergePath,'POST',{...chainedBody,confirmation:chained.token}));
+    assert.equal((await db.query('SELECT merged_into FROM specs.parameters WHERE id=$1',[source.id])).rows[0].merged_into,destination.id);
+    assert.equal((await db.query('SELECT parameter_id FROM specs.current_terms WHERE type_id=$1',[only.id])).rows[0].parameter_id,destination.id);
+    assert.deepEqual(new Set(ok(await owner.request(specs(first))).parameters.find((p:Json)=>p.id===destination.id).global_aliases),
+      new Set([source.name,target.name]));
+    assert.equal(ok(await owner.request(specs(first))).values.find((v:Json)=>v.parameter_id===destination.id).reviewed_at,firstBefore.reviewed_at);
+  });
   it('keeps mixed decisions private until a manager publishes the rechecked selection and withdraws only unchanged values',async()=>{
     const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,false),other=await researched(batch,true);
     const stage={kind:'stage',parts:[a.p.id,b.p.id,other.p.id]};
@@ -3574,6 +3737,23 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     status(await owner.request(tax+'/types/'+type.id,'PUT',{name:type.name,description:type.description,
       category_ids:type.category_ids,parameter_ids:[],revision:before.revision}),409);
   });
+  it('uses the global characteristic order and per-type override on public cards',async()=>{
+    const {p,v}=await researched(randomUUID(),true);
+    const {rows:parameters}=await db.query(`INSERT INTO specs.parameters(name,kind,unit,sort_order)
+      VALUES('Order test A','number','мм',5),('Order test B','number','мм',10) RETURNING id,name`);
+    const [a,b]=parameters;
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Characteristic order '+randomUUID(),
+      category_ids:[],parameter_ids:parameters.map(row=>row.id)})).type;
+    ok(await classify(p,'0',type.id,[]));
+    for(const parameter of parameters) ok(await owner.request(specs(p),'PUT',{...newValue(p),
+      parameter_id:parameter.id,value:'12.5',sources:v.sources,finish:true}));
+    assert.deepEqual((await publicSpecs(p)).map((row:Json)=>row.name),[a.name,b.name]);
+    await db.query('UPDATE specs.type_parameters SET sort_order=1 WHERE type_id=$1 AND parameter_id=$2',[type.id,b.id]);
+    assert.deepEqual((await publicSpecs(p)).map((row:Json)=>row.name),[b.name,a.name]);
+    assert.deepEqual((await preview(p)).card.specifications.map((row:Json)=>row.name),[b.name,a.name]);
+    const ordered=ok(await owner.request(specs(p))).parameters.filter((row:Json)=>parameters.some(p=>p.id===row.id));
+    assert.deepEqual(ordered.map((row:Json)=>row.name),[b.name,a.name]);
+  });
   it('lists only approved type gaps and rematches exact own evidence with reversible drafts',async()=>{
     const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,true),
       empty=await researched(batch,true),changed=await researched(batch,true),legacy=await researched(batch,false),
@@ -3598,7 +3778,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const reader=(await employee(['admin.access','catalog.read'])).browser;
     const read=async(extra:Json={})=>ok(await reader.request('/api/specifications/rework','POST',{type_id:type.id,...extra}));
     const summary=async()=>ok(await reader.request('/api/specifications/rework/types')).types.find((t:Json)=>t.id===type.id);
-    assert.deepEqual(await summary(),{id:type.id,name:type.name,processed:7,incomplete:7});
+    assert.deepEqual(await summary(),{id:type.id,name:type.name,processed:7,incomplete:7,suggestions:1});
     const first=await read();
     assert.deepEqual(first.counts,{research:1,saved:3,review:2,protected:1});
     assert.deepEqual(first.suggestions.map((s:Json)=>s.name),['Высота']);

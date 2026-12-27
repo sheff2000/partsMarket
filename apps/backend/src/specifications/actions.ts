@@ -35,7 +35,7 @@ type Ref={id:string;revision:string;valid:boolean};
 type Version={revision:string;state:string;value:string|null;note:string;reviewed:boolean;stale:boolean;sources:Ref[]};
 type Row={
   part_id:string;brand:string;number:string;part_revision:string;brand_revision:string;
-  parameter_id:string;name:string;unit:string;identification:boolean;
+  parameter_id:string;name:string;unit:string;identification:boolean;global_aliases:string[];
   run_id:string|null;batch_id:string|null;stage_id:string|null;published_by_stage:string|null;
   evidence_level:string|null;current:Version;target:Version|null;proposal:pg.QueryResultRow[]|null;
 };
@@ -81,7 +81,7 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
   const parameter='parameter_id' in d?d.parameter_id:
     d.kind==='rollback' && d.target.scope==='value'?d.target.parameter_id:null;
   return (await c.query<Row>(`SELECT p.id AS part_id,b.name AS brand,n.number,p.revision AS part_revision,
-    b.revision AS brand_revision,v.parameter_id,f.name,f.unit,f.identification,v.run_id,r.batch_id,
+    b.revision AS brand_revision,v.parameter_id,f.name,f.unit,f.identification,f.global_aliases,v.run_id,r.batch_id,
     stage.action_id AS stage_id,stage.evidence_level,
     publication.request->'selection'->>'stage_id' AS published_by_stage,
     ${version('h')} AS current,${version('old')} AS target,
@@ -91,7 +91,7 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
       ORDER BY started_at DESC,id DESC LIMIT 1) AS proposal
     FROM specs.part_values v JOIN catalog.parts p ON p.id=v.part_id
     JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
-    JOIN specs.parameters f ON f.id=v.parameter_id
+    JOIN specs.active_parameters f ON f.id=v.parameter_id
     JOIN specs.value_versions h ON h.part_id=v.part_id AND h.parameter_id=v.parameter_id AND h.revision=v.revision
     LEFT JOIN specs.value_versions old ON old.part_id=v.part_id AND old.parameter_id=v.parameter_id AND old.revision=$3
     LEFT JOIN enrichment.runs r ON r.id=v.run_id
@@ -111,7 +111,7 @@ async function loadRows(c:pg.PoolClient,ids:string[],d:Selection) {
 function visible(row:Row) {
   const v=row.current;
   return v.reviewed && !v.stale && v.sources.every(s=>s.valid) && v.state!=='na' &&
-    !specConflicts([{...v,name:row.name,unit:row.unit}],row.proposal??[]).includes(row.name.trim().replace(/\s+/g,' ').toLowerCase());
+    !specConflicts([{...v,name:row.name,unit:row.unit,global_aliases:row.global_aliases}],row.proposal??[]).includes(row.name.trim().replace(/\s+/g,' ').toLowerCase());
 }
 
 type Decision=Awaited<ReturnType<typeof assessParts>>[number]['items'][number];
@@ -154,6 +154,8 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail) {
   await c.query(`SELECT id FROM taxonomy.part_types WHERE id IN
     (SELECT type_id FROM taxonomy.part_type_assignments WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   if(d.kind==='rematch') return planRematch(c,d,fail);
+  await c.query(`SELECT id FROM specs.parameters WHERE merged_into IS NULL AND id IN (
+    SELECT parameter_id FROM specs.part_values WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   const decisions=new Map<string,Decision>();
   const extra=[];
   const excluded=new Set<string>();
@@ -289,6 +291,7 @@ export function registerActions(route:Route,fail:Fail) {
       SELECT count(*) FILTER (WHERE i.revision_after=v.revision)::int AS pending,
         count(*) FILTER (WHERE published.request->'selection'->>'stage_id'=s.id::text)::int AS released
       FROM specs.action_items i JOIN specs.part_values v USING(part_id,parameter_id)
+      JOIN specs.active_parameters f ON f.id=v.parameter_id
       LEFT JOIN specs.action_items j ON j.part_id=v.part_id AND j.parameter_id=v.parameter_id
         AND j.kind='publish' AND j.revision_after=v.revision
       LEFT JOIN specs.actions published ON published.id=j.action_id WHERE i.action_id=s.id

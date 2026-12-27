@@ -15,6 +15,8 @@ export async function planRematch(c:pg.PoolClient,d:z.infer<typeof rematch>,fail
   const ready=await c.query(`SELECT FROM pg_constraint WHERE conrelid='specs.action_items'::regclass
     AND conname='rematch_first_revision'`);
   if(!ready.rowCount) fail(409,'Для создания черновиков по словарю нужна миграция 0043.');
+  await c.query(`SELECT p.id FROM specs.parameters p JOIN specs.type_parameters t ON t.parameter_id=p.id
+    WHERE t.type_id=$1 AND p.merged_into IS NULL ORDER BY p.id FOR SHARE OF p`,[d.type_id]);
   const {matches,skipped}=await inspectRework(c,{...d,limit:100});
   const items=[...matches,...skipped];
   const summary={parts:d.parts.length,changed:matches.length,skipped:skipped.length,

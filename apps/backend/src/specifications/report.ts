@@ -50,7 +50,7 @@ LEFT JOIN taxonomy.part_type_assignments t ON t.part_id=p.id ORDER BY r.part_id`
 
 export async function definitions(c:pg.PoolClient) {
   return (await c.query<Parameter>(`SELECT id,name,kind,unit,options,identification,common,
-    false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.parameters`)).rows;
+    p.global_aliases,p.revision,false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.active_parameters p`)).rows;
 }
 
 export async function typeTerms(c:pg.PoolClient,types:string[],parameters:Parameter[]) {

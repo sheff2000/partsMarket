@@ -10,7 +10,7 @@ async function specificationReworkPage(params) {
   if (!types.length) return section('Доработка характеристик', el('p', {}, 'Сначала создайте ',
     catalogLink('тип запчасти', '#catalog/types'), ' и назначьте его деталям.'));
   const type = params.has('type') ? types.find(t => t.id === params.get('type')) : types[0];
-  if (!type) return section('Тип не найден', catalogLink('Сбросить фильтры', '#catalog/rework'));
+  if (!type) return section('Тип не найден', catalogLink('Сбросить фильтры', '#catalog/specifications/rework'));
   const after = params.get('after');
   const fieldId = params.get('field');
   const data = await api(path, { method: 'POST', body: { type_id: type.id, after: after || undefined,
@@ -18,16 +18,16 @@ async function specificationReworkPage(params) {
   const fields = new Map(data.fields.map(f => [f.id, f]));
   const available = data.available_fields;
   const field = available.find(f => f.id === fieldId);
-  if (fieldId && !field) return section('Набор изменился', catalogLink('Сбросить фильтры', '#catalog/rework'));
+  if (fieldId && !field) return section('Набор изменился', catalogLink('Сбросить фильтры', '#catalog/specifications/rework'));
   const fieldName = f => f.name + (f.unit ? ', ' + f.unit : '');
   const href = (typeId, fieldId, cursor) => {
     const query = new URLSearchParams({ type: typeId });
     if (fieldId) query.set('field', fieldId);
     if (cursor) query.set('after', cursor);
-    return catalogPath('rework', '', query);
+    return catalogPath('specifications', 'rework', query);
   };
   const typePicker = catalogSelect('Тип запчасти', 'rework_type',
-    types.map(t => [t.id, t.name + ' · ' + t.incomplete]), type.id);
+    types.map(t => [t.id, t.name + ' · пробелы '+t.incomplete+' · предложения '+(t.suggestions??'—')]), type.id);
   const fieldPicker = catalogSelect('Характеристика', 'rework_field',
     [['', 'Все из набора'], ...available.map(f => [f.id, fieldName(f)])], field?.id || '');
   typePicker.addEventListener('change', e => { location.hash = href(e.target.value); });
@@ -36,7 +36,9 @@ async function specificationReworkPage(params) {
     el('div', { class: 'toolbar' }, el('h2', {}, 'Доработка характеристик'),
       manage ? catalogLink('Изменить набор типа', catalogPath('types', type.id)) : null),
     el('div', { class: 'fields' }, typePicker, fieldPicker),
-    el('p', { class: 'help' }, 'Число у типа показывает, у скольких обработанных деталей есть пустые поля. Защищённые решения исключены из заданий.'));
+    el('p',{class:'rework-type-counts'},'Деталей с пробелами — ',el('strong',{},type.incomplete),
+      ' · Предложений для набора — ',el('strong',{},data.suggestions.length)),
+    el('p', { class: 'help' }, 'Пробелы — детали с отсутствующими полями из набора. Предложения — дополнительные характеристики для набора. Защищённые решения исключены из заданий.'));
   const open = selection => rematchDialog(host, selection, type.id);
   if (manage && lastRematch?.owner === identity && lastRematch.type === type.id) {
     const previous = lastRematch;
@@ -211,7 +213,7 @@ async function rematchDialog(host, selection, type) {
         dialog.close();
         const {params}=catalogLocation();
         params.set('type',type);
-        history.replaceState(null,'',catalogPath('rework','',params));
+        history.replaceState(null,'',catalogPath('specifications','rework',params));
         await renderPage((rollback?'Очищено черновиков — ':'Создано черновиков — ')+applied.summary.changed+'. Витрина не изменилась.');
       } catch(error) {
         cancel.disabled=false;
