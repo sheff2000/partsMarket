@@ -3414,6 +3414,52 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     try {return (await storefront(c,storeQuery.parse({part:p.id,lang})))!.card!.specifications;}
     finally {c.release();}
   }
+  it('publishes explicitly selected text and identification values by exact own proof in one group review',async()=>{
+    const batch=randomUUID(),a=await researched(batch,true),b=await researched(batch,true),blocked=await researched(batch,true);
+    const add=async(entry:typeof a,name:string,value:string,condition?:string)=>{
+      const url='https://catalog.example/test';
+      const attribute={parameter:name,unit:'',value,source_urls:[url],basis:'Exact catalog page',...(condition?{condition}:{})};
+      await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',result->'attributes'||$2::jsonb)
+        WHERE id=$1`,[entry.run,JSON.stringify([attribute])]);
+      const c=await pool.connect();
+      try {
+        assert.deepEqual(await draftValues(c,{id:entry.run,part_id:entry.p.id,brand_id:entry.p.brand_id,
+          brand:entry.p.brand_name,number:entry.p.numbers[0].number,started_by:ownerId},[attribute]),[name]);
+      } finally {c.release();}
+      return ok(await owner.request(specs(entry.p))).values.find((v:Json)=>v.parameter_id!==entry.v.parameter_id);
+    };
+    const text=await add(a,'Исполнение','Прямое'),identity=await add(b,'Производитель','Synthetic maker'),conditional=await add(blocked,'Исполнение','Особое','Только для версии X');
+    const fields=[{part_id:a.p.id,parameter_id:text.parameter_id},{part_id:b.p.id,parameter_id:identity.parameter_id},
+      {part_id:blocked.p.id,parameter_id:conditional.parameter_id}];
+    const route='/api/specifications/workbench/review';
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(route,'POST',{fields}),403);
+    const preview=ok(await owner.request(route,'POST',{fields})).plan;
+    assert.deepEqual(preview.counts,{parts:3,values:2,skipped:1});
+    assert.deepEqual(await publicSpecs(a.p),[]);
+    const command={fields,confirmation:preview.token};
+    const result=ok(await owner.request(route,'POST',command));
+    assert.equal(result.published,true);
+    assert.deepEqual(result.counts,preview.counts);
+    assert.deepEqual(ok(await owner.request(route,'POST',command)),result);
+    const aValues=ok(await owner.request(specs(a.p))).values;
+    assert.equal(aValues.find((v:Json)=>v.parameter_id===a.v.parameter_id).reviewed_at,null);
+    assert.ok(aValues.find((v:Json)=>v.parameter_id===text.parameter_id).reviewed_at);
+    assert.equal((await publicSpecs(a.p))[0]!.value,'Прямое');
+    assert.ok(ok(await owner.request(specs(b.p))).values.find((v:Json)=>v.parameter_id===identity.parameter_id).reviewed_at);
+    assert.equal(ok(await owner.request(specs(blocked.p))).values.find((v:Json)=>v.parameter_id===conditional.parameter_id).reviewed_at,null);
+    const rollback={kind:'rollback',target:{scope:'stage',stage_id:result.stage_id}};
+    assert.equal((await planSpecs(rollback)).summary.hidden,2);
+    ok(await applySpecs(rollback,await planSpecs(rollback)));
+    assert.deepEqual(await publicSpecs(a.p),[]);
+    await db.query(`UPDATE specs.jobs SET attempts=3,finished_at=clock_timestamp(),applied=NULL WHERE part_id=$1`,[a.p.id]);
+    const retry='/api/specifications/workbench/retry';
+    status(await reader.request(retry,'POST',{}),403);
+    assert.equal(ok(await owner.request(retry,'POST',{})).queued,1);
+    assert.equal(ok(await owner.request(retry,'POST',{})).queued,0);
+    assert.deepEqual((await db.query('SELECT attempts,finished_at FROM specs.jobs WHERE part_id=$1',[a.p.id])).rows,
+      [{attempts:0,finished_at:null}]);
+  });
   it('merges duplicate technical parameters only after value conflicts are resolved and keeps original revisions',async()=>{
     const suffix=randomUUID(),parameterPath='/api/specifications/parameters',mergePath='/api/specifications/directory/merge';
     const create=async(label:string,options:string[],common=false)=>ok(await owner.request(parameterPath,'POST',{
@@ -4003,6 +4049,68 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(moved.details.trim,'EX');
       assert.equal(moved.revision,'3');
     } finally {await db.query('ROLLBACK');}
+  });
+
+  it('groups saved specification proposals and resolves names, exact values and scoped ignores with revocable rules',async()=>{
+    const root='/api/specifications/workbench',suffix=randomUUID();
+    const first=await researched(suffix,true),second=await researched(suffix,true);
+    const firstType=ok(await owner.request(tax+'/types','POST',{name:'Workbench A '+suffix,category_ids:[]})).type;
+    const secondType=ok(await owner.request(tax+'/types','POST',{name:'Workbench B '+suffix,category_ids:[]})).type;
+    ok(await classify(first.p,'0',firstType.id,[]));
+    ok(await classify(second.p,'0',secondType.id,[]));
+    const create=async(name:string,kind:string,unit='',options:string[]=[])=>ok(await owner.request(
+      '/api/specifications/parameters','POST',{name:name+' '+suffix,kind,unit,options})).parameter;
+    const length=await create('Workbench size','number','мм');
+    const location=await create('Workbench place','choice','',['Спереди','Сзади']);
+    const assembly=await create('Workbench assembly','text');
+    const unknown='Размер крепления '+suffix;
+    const observed='Крепление узла';
+    const claim=(parameter:string,value:string,unit='')=>({parameter,value,unit,source_urls:['https://catalog.example/test'],basis:'Каталог'});
+    const attributes=[claim(unknown,'42','мм'),claim(location.name,observed),claim(location.name,'Спереди')];
+    for(const {run} of [first,second]) await db.query(`UPDATE enrichment.runs SET result=jsonb_set(result,'{attributes}',
+      result->'attributes'||$2::jsonb) WHERE id=$1`,[run,JSON.stringify(attributes)]);
+    const proposals=async()=>ok(await owner.request(root)).proposals;
+    const group=async(type_id:string,label:string)=>(await proposals()).find((g:Json)=>g.type_id===type_id && g.label===label);
+    const decide=async(body:Json)=>{
+      const plan=ok(await owner.request(root+'/decision','POST',body)).plan;
+      const applied=ok(await owner.request(root+'/decision','POST',{...body,confirmation:plan.token}));
+      assert.equal(applied.applied,true);
+      return plan;
+    };
+    const nameGroup=await group(firstType.id,unknown);
+    assert.equal(nameGroup.parts_count,1);
+    assert.equal(nameGroup.examples[0].part_id,first.p.id);
+    assert.deepEqual(nameGroup.examples[0].source_urls,['https://catalog.example/test']);
+    assert.equal((await decide({group_id:nameGroup.id,action:'map_global',parameter_id:length.id})).affected_parts,2);
+    assert.equal(await group(firstType.id,unknown),undefined);
+    assert.equal(await group(secondType.id,unknown),undefined);
+    assert.ok((await vocabulary(pool,first.p.id)).find(p=>p.id===length.id)?.recommended);
+    assert.ok((await vocabulary(pool,second.p.id)).find(p=>p.id===length.id)?.recommended);
+    const format=await group(firstType.id,location.name);
+    assert.deepEqual(format.values,[{value:observed,count:1}]);
+    assert.equal((await decide({group_id:format.id,action:'map_value',parameter_id:assembly.id,value:observed})).affected_parts,1);
+    const firstAssessment=ok(await owner.request(specs(first.p)+'/assessment')).assessment;
+    assert.deepEqual(firstAssessment.items.find((r:Json)=>r.parameter_id===assembly.id).claims.map((r:Json)=>r.value),[observed]);
+    assert.deepEqual(firstAssessment.items.find((r:Json)=>r.parameter_id===location.id).claims.map((r:Json)=>r.value),['Спереди']);
+    assert.equal(await group(firstType.id,location.name),undefined);
+    const otherFormat=await group(secondType.id,location.name);
+    assert.equal(otherFormat.parts_count,1);
+    await decide({group_id:otherFormat.id,action:'ignore',value:observed});
+    assert.equal(await group(secondType.id,location.name),undefined);
+    const current=ok(await owner.request('/api/research/parts/'+second.p.id));
+    assert.ok(!current.latest_spec.result.attributes.some((r:Json)=>r.value===observed));
+    assert.ok(current.runs.find((r:Json)=>r.id===second.run).result.attributes.some((r:Json)=>r.value===observed));
+    const rules=ok(await owner.request(root+'/rules')).rules.filter((r:Json)=>[firstType.id,secondType.id].includes(r.type_id));
+    assert.deepEqual(new Set(rules.map((r:Json)=>r.kind)),new Set(['map_value','ignore']));
+    for(const rule of rules) {
+      const path=root+'/rules/'+rule.id+'/revoke';
+      const plan=ok(await owner.request(path,'POST',{})).plan;
+      assert.equal(ok(await owner.request(path,'POST',{confirmation:plan.token})).revoked,true);
+    }
+    assert.equal((await group(firstType.id,location.name)).parts_count,1);
+    assert.equal((await group(secondType.id,location.name)).parts_count,1);
+    assert.ok(ok(await owner.request(root+'/rules')).rules.filter((r:Json)=>rules.some((old:Json)=>old.id===r.id))
+      .every((r:Json)=>r.revoked_at));
   });
 
   it('excludes deleted labels from current research, progress, MCP, and later processing while keeping the original run',async()=>{

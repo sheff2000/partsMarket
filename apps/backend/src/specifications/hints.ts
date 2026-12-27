@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { deletedParameterNamesForPart, matchParameter, termKey, type Parameter } from './vocabulary.js';
+import { proposalRulesForPart, ignoredClaim } from './proposal-rules.js';
 
 type Field={name:string;unit:string};
 type Context={id:string;part_id:string;batch_id:string|null};
@@ -37,12 +38,14 @@ export async function batchHints(db:pg.Pool,run:Context,parameters:Parameter[]) 
     ORDER BY r.finished_at DESC,r.id LIMIT 100`,[run.batch_id,run.part_id]);
   const fields=new Map<string,Field>();
   const deleted=await deletedParameterNamesForPart(db,run.part_id);
+  const {ignored}=await proposalRulesForPart(db,run.part_id);
   for(const {attrs} of rows) if(Array.isArray(attrs)) for(const a of attrs) {
     if(typeof a?.parameter!=='string'||typeof a.unit!=='string') continue;
     const name=a.parameter.trim().replace(/\s+/g,' ');
     if(!label.test(name)||!unit.test(a.unit)||matchParameter(parameters,name)) continue;
     const key=termKey(name);
-    if(deleted.has(key)) continue;
+    if(deleted.has(key) || ignoredClaim(ignored,{parameter:name,unit:a.unit,value:a.value??''},
+      {parameter:name,unit:a.unit,value:a.value??''})) continue;
     if(parameters.some(p=>p.aliases?.some(s=>termKey(s)===key))) continue;
     const k=JSON.stringify([key,a.unit]);
     if(!fields.has(k)) fields.set(k,{name,unit:a.unit});

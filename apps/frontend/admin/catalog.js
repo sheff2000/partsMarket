@@ -77,8 +77,7 @@ function catalogTabs(kind) {
     catalogLink('Типы запчастей', '#catalog/types', { class: kind === 'types' ? 'active' : '' }),
     catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
     catalogLink('Автомобили', '#catalog/vehicles', { class: kind === 'vehicles' ? 'active' : '' }),
-    has('catalog.manage') ? catalogLink('Утверждения', '#catalog/approvals', { class: kind === 'approvals' ? 'active' : '' }) : null,
-    catalogLink('Характеристики', '#catalog/specifications', { class: ['specifications','rework'].includes(kind) ? 'active' : '' }),
+    catalogLink('Характеристики', '#catalog/specifications', { class: ['specifications','rework','approvals'].includes(kind) ? 'active' : '' }),
     catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
 
@@ -132,10 +131,12 @@ async function catalogBrandPicker(selectedBrand = null, { required = false, all 
 
 async function catalogPage() {
   const route = catalogLocation(), area = el('div', { class: 'catalog-area' }, catalogTabs(route.kind));
-  if (route.kind === 'approvals') area.append(await specificationStages(route.params));
-  else if (['specifications','rework'].includes(route.kind)) {
-    const rework = route.kind === 'rework' || route.subsection === 'rework';
-    area.append(specificationDirectoryNav(rework), rework ? await specificationReworkPage(route.params) : await specificationDirectoryPage(route.params));
+  if (['specifications','rework','approvals'].includes(route.kind)) {
+    const subsection=route.kind==='approvals'?'history':route.kind==='rework'?'rework':route.subsection||'directory';
+    const page={directory:specificationDirectoryPage,approval:params=>specificationWorkbenchPage(params,'review'),
+      proposals:params=>specificationWorkbenchPage(params,'proposals'),rework:specificationReworkPage,history:specificationStages}[subsection];
+    if(!page)throw new Error('Раздел характеристик не найден.');
+    area.append(specificationDirectoryNav(subsection),await page(route.params));
   }
   else if (route.kind === 'research') area.append(route.id==='snapshots'?await taxonomySnapshotsPage(route.params):await researchSettings());
   else if (route.kind==='vehicles') area.append(await vehicleDirectory());

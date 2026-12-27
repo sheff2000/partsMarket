@@ -3,10 +3,11 @@
 const specDirectoryEndpoint = '/api/specifications/directory';
 const specDirectoryKinds = { text:'Текст', number:'Число', boolean:'Да / нет', choice:'Список' };
 
-function specificationDirectoryNav(rework) {
+function specificationDirectoryNav(subsection='directory') {
   const link = (title, href, active) => catalogLink(title, href, active ? {class:'active','aria-current':'page'} : {});
-  return el('nav',{class:'spec-directory-nav','aria-label':'Разделы характеристик'},
-    link('Справочник','#catalog/specifications',!rework),link('Доработка','#catalog/specifications/rework',rework));
+  const pages=[['directory','Справочник'],['approval','Согласование'],['proposals','Новые предложения'],['rework','Доработка'],['history','История']];
+  return el('nav',{class:'spec-directory-nav','aria-label':'Разделы характеристик'},pages.map(([key,label])=>
+    link(label,catalogPath('specifications',key==='directory'?'':key),subsection===key)));
 }
 
 function specificationDefinitionLabel(parameter) {

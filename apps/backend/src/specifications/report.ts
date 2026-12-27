@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { assessSpecifications, ruleVersion, type Snapshot } from './assessment.js';
 import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, type Parameter } from './vocabulary.js';
+import { proposalRules } from './proposal-rules.js';
 
 // One attempt per part. Do not fall back to an older answer after a failure,
 // a dismissal or an identity change. Keep comparisons in catalog.strict_key.
@@ -24,6 +25,19 @@ SELECT r.part_id,t.type_id,p.revision AS part_revision,b.revision AS brand_revis
       AND d.brand_id=r.brand_id AND catalog.strict_key(d.brand)=catalog.strict_key(r.brand)
       AND catalog.strict_key(d.number)=catalog.strict_key(r.number) AND a->>'parameter' IS NOT NULL
   ) AS prior_rejections,
+  ARRAY(SELECT DISTINCT jsonb_build_object('term_key',h.term_key,'parameter_id',coalesce(q.merged_into,q.id))
+    FROM specs.type_terms h JOIN specs.parameters q ON q.id=h.parameter_id
+    JOIN specs.part_values old ON old.parameter_id=coalesce(q.merged_into,q.id) AND old.part_id=r.part_id AND old.run_id=r.id
+    WHERE h.type_id=t.type_id
+  ) AS historical_terms,
+  ARRAY(SELECT DISTINCT jsonb_build_object('type_id',h.type_id,'source_parameter_id',coalesce(source.merged_into,source.id),
+      'source_unit',h.source_unit,'source_value',h.source_value,'target_parameter_id',coalesce(target.merged_into,target.id))
+    FROM specs.proposal_value_mappings h JOIN specs.parameters source ON source.id=h.source_parameter_id
+    JOIN specs.parameters target ON target.id=h.target_parameter_id
+    WHERE h.type_id IS NOT DISTINCT FROM t.type_id AND EXISTS(SELECT FROM specs.part_values old
+      WHERE old.part_id=r.part_id AND old.run_id=r.id AND old.parameter_id IN
+        (coalesce(source.merged_into,source.id),coalesce(target.merged_into,target.id)))
+  ) AS historical_mappings,
   ARRAY(SELECT jsonb_build_object('url',src->>'url','id',s.id,
     'original',s.revision=1 AND (s.run_id=r.id OR (s.recorded_at<=r.finished_at
       AND s.source_name=src->>'source_name' AND s.original_name=src->>'original_name' AND s.findings=src->>'findings')),
@@ -41,7 +55,12 @@ SELECT r.part_id,t.type_id,p.revision AS part_revision,b.revision AS brand_revis
   ARRAY(SELECT jsonb_build_object('parameter_id',v.parameter_id,'state',v.state,'value',v.value,
     'reviewed',v.reviewed_at IS NOT NULL,'revision',v.revision::text,'stale',v.stale,'run_id',base.run_id,
     'urls',ARRAY(SELECT s.url FROM specs.value_sources l JOIN evidence.part_sources s ON s.id=l.source_id
-      WHERE l.part_id=v.part_id AND l.parameter_id=v.parameter_id ORDER BY s.url))
+      WHERE l.part_id=v.part_id AND l.parameter_id=v.parameter_id ORDER BY s.url),
+    'initial',(SELECT jsonb_build_object('run_id',h.run_id,'value',h.snapshot->>'value',
+      'urls',ARRAY(SELECT s.snapshot->>'url' FROM specs.version_sources l
+        JOIN evidence.source_versions s ON s.part_id=l.part_id AND s.source_id=l.source_id AND s.revision=l.source_revision
+        WHERE l.part_id=h.part_id AND l.parameter_id=h.parameter_id AND l.value_revision=h.revision ORDER BY s.snapshot->>'url'))
+      FROM specs.value_versions h WHERE h.part_id=v.part_id AND h.parameter_id=v.parameter_id AND h.revision=1))
     FROM specs.checked_values v JOIN specs.part_values base USING(part_id,parameter_id) WHERE v.part_id=r.part_id
   ) AS current
 FROM latest r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
@@ -73,8 +92,9 @@ async function assessPage(c:pg.PoolClient,rows:Snapshot[],parameters:Parameter[]
   const ids=[...new Set(rows.flatMap(r=>r.type_id?[r.type_id]:[]))];
   const terms=await typeTerms(c,ids,parameters);
   const deletedTerms=await deletedTypeTerms(c,ids);
+  const rules=await proposalRules(c,[...new Set(rows.map(row=>row.type_id??null))]);
   return rows.map(row=>assessSpecifications(row,parameters,row.type_id?terms.get(row.type_id):undefined,
-    deletedNamesForType(deleted,deletedTerms,row.type_id)));
+    deletedNamesForType(deleted,deletedTerms,row.type_id),rules.get(row.type_id??null)));
 }
 
 export async function assessParts(c:pg.PoolClient,ids:string[]) {

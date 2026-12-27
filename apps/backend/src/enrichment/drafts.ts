@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Copy } from './search.js';
 import { canonicalAttributes,deletedParameterNamesForPart,matchParameter,withoutDeletedAttributes,type Parameter } from '../specifications/vocabulary.js';
+import { proposalRulesForPart, applyProposalRules } from '../specifications/proposal-rules.js';
 import { pathResolver } from '../taxonomy/review.js';
 import type pg from 'pg';
 
@@ -158,10 +159,10 @@ type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;st
 type Attribute={parameter:string;value:string;unit:string;source_urls:string[]};
 export async function draftValues(db:pg.PoolClient,run:Run,attributes:Attribute[]) {
   const deleted=await deletedParameterNamesForPart(db,run.part_id);
-  const visible=withoutDeletedAttributes(attributes,deleted);
   const select=`SELECT id,name,unit,kind,options,global_aliases,common,identification,
     false AS recommended,false AS related,ARRAY[]::text[] AS examples FROM specs.active_parameters`;
   const initial=(await db.query<Parameter>(select)).rows;
+  const visible=applyProposalRules(withoutDeletedAttributes(attributes,deleted),await proposalRulesForPart(db,run.part_id),initial);
   const candidates=[...new Set(visible.flatMap(a=>{
     const match=matchParameter(initial,a.parameter);
     return match?[match.id]:[];

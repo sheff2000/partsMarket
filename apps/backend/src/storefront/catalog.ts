@@ -1,5 +1,7 @@
 import { specConflicts } from '../specifications/conflicts.js';
 import { deletedNamesForType, deletedParameterNames, deletedTypeTerms, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { definitions, typeTerms } from '../specifications/report.js';
+import { applyProposalRules, noProposalRules, proposalRules } from '../specifications/proposal-rules.js';
 import { vehicleDirectory, vehicleMatches } from './vehicles.js';
 import { storefrontSettings } from '../configuration/storefront.js';
 import { retailOffers } from '../suppliers/preview-price.js';
@@ -117,9 +119,17 @@ async function specifications(c:pg.PoolClient,args:SelectionArgs) {
       ORDER BY started_at DESC,id DESC LIMIT 1
     ) proposal ON true`,search?args:[partIds]);
   const deleted=await deletedParameterNames(c);
-  const deletedTerms=await deletedTypeTerms(c,[...new Set(rows.flatMap(row=>row.type_id?[row.type_id]:[]))]);
+  const idsByType=[...new Set(rows.map(row=>row.type_id as string|null))];
+  const typeIds=idsByType.filter((id):id is string=>!!id);
+  const deletedTerms=await deletedTypeTerms(c,typeIds);
+  const rules=await proposalRules(c,idsByType);
+  const active=[...rules.values()].some(r=>r.ignored.length || r.mappings.length);
+  const parameters=active?await definitions(c):[];
+  const mappedTerms=active?await typeTerms(c,typeIds,parameters):new Map();
   for(const row of rows) {
-    const items=Array.isArray(row.items)?withoutDeletedAttributes(row.items,deletedNamesForType(deleted,deletedTerms,row.type_id)):[];
+    const items=Array.isArray(row.items)?applyProposalRules(
+      withoutDeletedAttributes(row.items,deletedNamesForType(deleted,deletedTerms,row.type_id)),
+      rules.get(row.type_id)??noProposalRules,parameters,row.type_id?mappedTerms.get(row.type_id):undefined):[];
     const conflicts=specConflicts(row.fields,items);
     groups.set(row.part_id,fields(row.fields.filter((s:Row)=>!s.identification &&
       !conflicts.includes(s.name.trim().replace(/\s+/g,' ').toLowerCase()))));

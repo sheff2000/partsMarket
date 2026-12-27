@@ -25,7 +25,9 @@ export async function planRematch(c:pg.PoolClient,d:z.infer<typeof rematch>,fail
   return {kind:d.kind,rule:ruleVersion,token,summary,items,matches};
 }
 
-export async function saveRematched(c:pg.PoolClient,plan:Awaited<ReturnType<typeof planRematch>>,
+type RematchValues={matches:{part_id:string;parameter_id:string;value_after:string;run_id:string;
+  sources:({id?:string;revision:string|null}|null)[]}[]};
+export async function saveRematched(c:pg.PoolClient,plan:RematchValues,
     actor:string,action:string,fail:Fail) {
   const data=JSON.stringify(plan.matches.map(i=>({part_id:i.part_id,parameter_id:i.parameter_id,
     value:i.value_after,run_id:i.run_id,sources:i.sources.map(s=>({id:s!.id,revision:s!.revision}))})));

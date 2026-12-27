@@ -36,6 +36,7 @@ export async function termsForParts(c:pg.PoolClient,ids:string[]) {
     if(a.status!=='open') continue;
     const context=contexts.get(a.part_id)!;
     for(const item of a.items) for(const claim of item.claims) {
+      if(claim.value_mapped) continue;
       const original=claim.original_parameter,unit=claim.original_unit??claim.unit;
       if(item.parameter_id && !original) continue;
       const name=original??claim.parameter;
@@ -55,7 +56,7 @@ export async function termsForParts(c:pg.PoolClient,ids:string[]) {
     formats:[...g.formats],exceptions:[...g.exceptions]})).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label,'ru'));
 }
 
-async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fail) {
+export async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fail) {
   const type=(await c.query('SELECT id,name,revision FROM taxonomy.part_types WHERE id=$1 FOR UPDATE',[d.type_id])).rows[0];
   if(!type) fail(404,'Тип не найден.');
   await c.query('SELECT pg_advisory_xact_lock(742042,0)');
@@ -97,6 +98,17 @@ async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fail) {
   return {summary,token:createHash('sha256').update(JSON.stringify([d,summary,matched])).digest('hex')};
 }
 
+export async function recordTerm(c:pg.PoolClient,actor:Parameters<Audit>[1],d:z.infer<typeof change>,
+  plan:Awaited<ReturnType<typeof planTerm>>,command_id:string,reason:string,input:object,audit:Audit) {
+  const revision=String(BigInt(plan.summary.revision)+1n);
+  const result={command_id,revision,summary:plan.summary};
+  await c.query(`INSERT INTO specs.type_terms(command_id,type_id,label,term_key,parameter_id,revision,actor_id,reason,request,result)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [command_id,d.type_id,d.label,termKey(d.label),d.parameter_id,revision,actor.id,reason,input,result]);
+  await audit(c,actor,'specs.term.saved','specs.type_terms',command_id,'success',{type_id:d.type_id,reason,revision});
+  return result;
+}
+
 export function registerTerms(route:Route,fail:Fail,audit:Audit) {
   const path='/api/specifications/terms';
   route('post',path,'catalog.read',async(c,req)=>{
@@ -120,12 +132,6 @@ export function registerTerms(route:Route,fail:Fail,audit:Audit) {
     }
     const plan=await planTerm(c,d,fail);
     if(plan.token!==token) fail(409,'Охват изменился. Сверьте расчёт повторно.');
-    const revision=String(BigInt(plan.summary.revision)+1n);
-    const result={command_id,revision,summary:plan.summary};
-    await c.query(`INSERT INTO specs.type_terms(command_id,type_id,label,term_key,parameter_id,revision,actor_id,reason,request,result)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [command_id,d.type_id,d.label,termKey(d.label),d.parameter_id,revision,actor.id,reason,input,result]);
-    await audit(c,actor,'specs.term.saved','specs.type_terms',command_id,'success',{type_id:d.type_id,reason,revision});
-    return result;
+    return recordTerm(c,actor,d,plan,command_id,reason,input,audit);
   });
 }

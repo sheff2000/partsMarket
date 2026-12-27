@@ -1,5 +1,6 @@
 import { specConflicts } from '../specifications/conflicts.js';
-import { deletedParameterNamesForPart, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { deletedParameterNamesForPart, vocabulary, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { applyProposalRules, proposalRulesForPart } from '../specifications/proposal-rules.js';
 import { localize, sameIdentifiers } from './translations.js';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -82,8 +83,10 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     AND catalog.strict_key(brand)=catalog.strict_key($3) AND catalog.strict_key(number)=catalog.strict_key($4)
     ORDER BY started_at DESC,id DESC LIMIT 1`,
     [id,key.brand_id,key.brand_name,key.number])).rows[0];
-  const proposalItems=Array.isArray(proposal?.items)
-    ?withoutDeletedAttributes<pg.QueryResultRow>(proposal.items,await deletedParameterNamesForPart(c,id)):[];
+  const rules=Array.isArray(proposal?.items)?await proposalRulesForPart(c,id):null;
+  const proposalItems=Array.isArray(proposal?.items) && rules
+    ?applyProposalRules(withoutDeletedAttributes<pg.QueryResultRow>(proposal.items,await deletedParameterNamesForPart(c,id)),
+      rules,rules.ignored.length || rules.mappings.length?await vocabulary(c,id):[]):[];
   const conflicts=specConflicts(specs,proposalItems);
   const media=(await c.query(`SELECT id,kind,caption,image_url,file_digest,callout,view,stale,is_main,width,height,
     derived_from,parent_callout,region,decision='pending' AS pending,

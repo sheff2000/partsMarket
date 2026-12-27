@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { lockEvidence, readGeneratedCopy, readSources } from '../content/routes.js';
 import { deletedParameterNamesForPart, vocabulary, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { proposalRulesForPart, applyProposalRules } from '../specifications/proposal-rules.js';
 import { dictionary,contextFor,recentVocabulary } from '../enrichment/drafts.js';
 import { Refusal, type Input } from './contract.js';
 
@@ -124,8 +125,10 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
       AND catalog.strict_key(number)=catalog.strict_key($4)
     ORDER BY block,language,started_at DESC,id DESC`,[part_id,identity.brand_id,identity.brand_name,identity.number])).rows;
   const deleted=await deletedParameterNamesForPart(db,part_id);
+  const rules=await proposalRulesForPart(db,part_id);
+  const fields=rules.ignored.length || rules.mappings.length?await vocabulary(db,part_id):[];
   for(const run of runs) if(run.block==='specifications' && Array.isArray(run.attributes))
-    run.attributes=withoutDeletedAttributes(run.attributes,deleted);
+    run.attributes=applyProposalRules(withoutDeletedAttributes(run.attributes,deleted),rules,fields);
   const texts=(await db.query(`SELECT language,name,aliases,short_description,description,revision,translated_from,
     reviewed_at IS NOT NULL AS reviewed FROM content.part_texts WHERE part_id=$1 ORDER BY language`,[part_id])).rows;
   const generated=await readGeneratedCopy(db,part_id);

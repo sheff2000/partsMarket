@@ -7,6 +7,7 @@ import { startClassificationWorker } from './taxonomy/worker.js';
 import { startFitmentWorker } from './fitment/worker.js';
 import { startRelationWorker } from './relations/worker.js';
 import { startGeneratedWorker } from './content/generated-worker.js';
+import { startSpecificationWorker } from './specifications/worker.js';
 
 const port = Number(process.env.ADMIN_PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('ADMIN_PORT must be 1024..65535.');
@@ -30,8 +31,9 @@ try {
   const stopClassification = startClassificationWorker(pool);
   const stopRelations = startRelationWorker(pool);
   const stopCopies = startGeneratedWorker(pool);
+  const stopSpecifications = startSpecificationWorker(pool);
   const stop = () => {
-    void Promise.all([stopCatalog(), stopFitment(), stopClassification(), stopRelations(), stopCopies()]).then(() => server.close(() => { void pool.end(); }));
+    void Promise.all([stopCatalog(), stopFitment(), stopClassification(), stopRelations(), stopCopies(), stopSpecifications()]).then(() => server.close(() => { void pool.end(); }));
   };
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
 } catch {

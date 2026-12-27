@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { models, providerOf } from './models.js';
 import { drainResearch, secret, type ResearchOptions } from './queue.js';
 import { dailyResearchUsage as today } from './quota.js';
-import { deletedParameterNamesForPart, termKey, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { deletedParameterNamesForPart, termKey, vocabulary, withoutDeletedAttributes } from '../specifications/vocabulary.js';
+import { proposalRulesForPart, applyProposalRules } from '../specifications/proposal-rules.js';
 export type { ResearchOptions } from './queue.js';
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const modelId = z.string().refine(v => Boolean(providerOf(v)));
@@ -141,7 +142,9 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     let currentSpec=latest??null;
     if(latest && Array.isArray(latest.result?.attributes)) {
       const deleted=await deletedParameterNamesForPart(c,id);
-      const attributes=withoutDeletedAttributes(latest.result.attributes,deleted);
+      const rules=await proposalRulesForPart(c,id);
+      const attributes=applyProposalRules(withoutDeletedAttributes(latest.result.attributes,deleted),rules,
+        rules.ignored.length || rules.mappings.length?await vocabulary(c,id):[]);
       if(latest.result.attributes.length && !attributes.length) currentSpec=null;
       else currentSpec={...latest,result:{...latest.result,attributes,
         ...(Array.isArray(latest.result.drafted)?{drafted:latest.result.drafted.filter((name:unknown)=>

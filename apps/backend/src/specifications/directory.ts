@@ -20,7 +20,7 @@ const directoryInput=parameterInput.extend({sort_order:sortOrder.default(0),type
 type Definition=z.infer<typeof parameterInput>;
 type Link=z.infer<typeof typeLinks>[number];
 
-function validateDefinition(d:Definition,fail:Fail) {
+export function validateDefinition(d:Definition,fail:Fail) {
   if (d.kind!=='number' && d.unit) fail(400,'Единицу можно указать только для числа.');
   if ((d.kind==='choice' ? d.options.length<2 : d.options.length>0) ||
     new Set(d.options.map(termKey)).size!==d.options.length)
@@ -32,7 +32,7 @@ async function lockLabels(c:pg.PoolClient,labels:string[]) {
   for(const key of [...new Set(labels.map(termKey))].sort())
     await c.query('SELECT pg_advisory_xact_lock(742042,hashtext($1))',[key]);
 }
-async function ensureName(c:pg.PoolClient,name:string,fail:Fail,except?:string) {
+export async function ensureName(c:pg.PoolClient,name:string,fail:Fail,except?:string) {
   const vocabulary=await definitions(c);
   const key=termKey(name);
   if((await deletedParameterNames(c)).has(key) ||
@@ -47,6 +47,17 @@ async function ensureName(c:pg.PoolClient,name:string,fail:Fail,except?:string) 
     fail(409,'Такой параметр уже есть в общем справочнике.');
   if ((await c.query('SELECT 1 FROM specs.current_terms WHERE term_key=$1 AND parameter_id IS NOT NULL LIMIT 1',[termKey(name)])).rowCount)
     fail(409,'Название уже сопоставлено с параметром типа. Сначала проверьте правило.');
+}
+
+export async function addTypeParameters(c:pg.PoolClient,actor:Parameters<Audit>[1],typeId:string,
+  parameterIds:string[],audit:Audit) {
+  const {rows}=await c.query<{parameter_id:string}>(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
+    SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING RETURNING parameter_id`,[typeId,parameterIds,actor.id]);
+  if(rows.length) {
+    await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=$1',[typeId]);
+    for(const row of rows) await audit(c,actor,'specs.type.assigned','specs.type_parameters',typeId,'success',{parameter_id:row.parameter_id});
+  }
+  return rows.length;
 }
 
 export async function createParameter(c:pg.PoolClient,actor:Parameters<Audit>[1],d:Definition,fail:Fail,audit:Audit,sort_order=0) {

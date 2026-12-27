@@ -1,8 +1,10 @@
-import { createParameter, parameterInput, registerParameterDirectory } from './directory.js';
+import { addTypeParameters, createParameter, parameterInput, registerParameterDirectory } from './directory.js';
 import { registerSpecificationMerge } from './merge.js';
 import { rework, reworkQuery, reworkTypes } from './rework.js';
 import { registerTerms } from './terms.js';
 import { registerActions } from './actions.js';
+import { registerWorkbench } from './workbench.js';
+import { registerManualGroup } from './manual-group.js';
 import { valueHistory } from './history.js';
 import { assessPart } from './report.js';
 import { vocabulary } from './vocabulary.js';
@@ -34,16 +36,6 @@ async function read(c:pg.PoolClient, id:string, identity:Awaited<ReturnType<type
 }
 
 export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
-  async function addTypeParameters(c:pg.PoolClient,actor:Parameters<Audit>[1],typeId:string,parameterIds:string[]) {
-    const {rows}=await c.query<{parameter_id:string}>(`INSERT INTO specs.type_parameters(type_id,parameter_id,created_by)
-      SELECT $1,unnest($2::uuid[]),$3 ON CONFLICT DO NOTHING RETURNING parameter_id`,[typeId,parameterIds,actor.id]);
-    if (rows.length) {
-      // Protect an already-open editor of the full type set.
-      await c.query('UPDATE taxonomy.part_types SET revision=revision+1 WHERE id=$1',[typeId]);
-      for (const row of rows) await audit(c,actor,'specs.type.assigned','specs.type_parameters',typeId,'success',{parameter_id:row.parameter_id});
-    }
-    return rows.length;
-  }
   route('post','/api/specifications/parameters','catalog.manage',async(c,req,_res,actor)=>{
     if (!actor.permissions.includes('catalog.read')) fail(403);
     const {id,name,kind,unit,common,options}=await createParameter(c,actor,parameterInput.parse(req.body),fail,audit);
@@ -67,10 +59,12 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
       fail(404,'Тип запчасти не найден.');
     const fields=await c.query('SELECT id FROM specs.parameters WHERE id=ANY($1::uuid[]) AND NOT identification AND merged_into IS NULL AND deleted_at IS NULL ORDER BY id FOR UPDATE',[parameter_ids]);
     if (fields.rowCount!==parameter_ids.length) fail(400,'Выберите существующие технические характеристики.');
-    return {added:await addTypeParameters(c,actor,type_id,parameter_ids)};
+    return {added:await addTypeParameters(c,actor,type_id,parameter_ids,audit)};
   });
   registerActions(route,fail);
   registerTerms(route,fail,audit);
+  registerWorkbench(route,fail,audit);
+  registerManualGroup(route,fail);
   const path='/api/specifications/parts/:id';
   route('get',path,'catalog.read',async (c,req)=>{
     const id=uuid.parse(req.params.id);
@@ -124,7 +118,7 @@ export function registerSpecifications(route:Route, fail:Fail, audit:Audit) {
     }
     if (value && def.kind==='choice' && !def.options.includes(value)) fail(400,'Выберите вариант из списка.');
     if (value && def.kind==='boolean' && !['Да','Нет'].includes(value)) fail(400,'Выберите «Да» или «Нет».');
-    if (d.recommend_for) await addTypeParameters(c,actor,d.recommend_for,[def.id]);
+    if (d.recommend_for) await addTypeParameters(c,actor,d.recommend_for,[def.id],audit);
     await c.query(`INSERT INTO specs.part_values AS v
       (part_id,parameter_id,kind,state,value,note,brand_id,brand_name,number,updated_by,reviewed_by,reviewed_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN $10::uuid END,CASE WHEN $11 THEN clock_timestamp() END)

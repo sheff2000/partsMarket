@@ -9,6 +9,8 @@ const specReasons = {
   source_mismatch:'Не совпадает бренд или номер', identity_changed:'Изменилась деталь',
   missing_source:'Нет источника', stale_source:'Устарел источник', incomplete_evidence:'Недостаточно подтверждений',
   different_run:'Из другого запуска', different_value:'Другое значение', different_sources:'Изменились источники',
+  historical_mapping:'Предложение ранее сопоставлено с другой характеристикой',
+  automation_failed:'Локальный расчёт не завершён',
   rejected_source:'Источник отклонён', dismissed:'Предложение отклонено', seen:'Просмотрено',
   manual:'Ручная правка', cleared:'Очищено вручную', reviewed:'Уже подтверждено', protected:'Решение сохранено',
   already_staged:'Уже в партии', not_eligible:'Нет подходящего предложения', excluded:'Исключено из партии',
@@ -17,31 +19,38 @@ const specReasons = {
 };
 
 async function specificationStages(params) {
-  if (!has('catalog.manage')) throw new Error('Для управления партиями нужно право редактировать каталог.');
-  const page = Number(params.get('page') || 1);
-  const { stages, more } = await api(specificationActions+'stages?page='+page);
+  const manage=has('catalog.manage');
+  const page=Math.max(1,Number(params.get('page'))||1), method=['auto','manual'].includes(params.get('method'))?params.get('method'):'';
+  const query=new URLSearchParams({page:String(page)});if(method)query.set('method',method);
+  const { stages, more } = await api(specificationActions+'stages?'+query);
+  const historyPath=(n,value=method)=>{
+    const next=new URLSearchParams();if(n>1)next.set('page',String(n));if(value)next.set('method',value);
+    return catalogPath('specifications','history',next);
+  };
+  const methodField=catalogSelect('Способ согласования','spec_history_method',[['','Все операции'],['auto','Автоматически'],['manual','Вручную']],method);
+  methodField.querySelector('select').addEventListener('change',event=>{location.hash=historyPath(1,event.target.value);});
   const host = el('section',{class:'panel spec-stages'}, el('div',{class:'toolbar'},
-    el('h2',{},'Партии характеристик'),catalogLink('Выбрать запчасти','#catalog')),
-    el('p',{},'Утверждение сохраняет решение внутри каталога. Показ на витрине разрешается отдельно для каждой партии.'));
-  if (!stages.length) host.append(el('p',{class:'empty'},
-    'Партий пока нет. Отметьте детали во вкладке «Запчасти» и нажмите «Проверить характеристики».'));
+    el('h2',{},'История согласования'),catalogLink('К согласованию','#catalog/specifications/approval')),
+    methodField,el('p',{class:'help'},'История содержит автоматические и ручные партии, опубликованные значения и отозванные решения.'));
+  if (!stages.length) host.append(el('p',{class:'empty'},'Операций по выбранному способу пока нет.'));
   for (const s of stages) {
     const controls = el('div',{class:'actions'});
     const button = (label,selection) => el('button',{type:'button',onClick:()=>specificationDecision(host,selection)},label);
     const pending = s.pending ?? s.summary.changed;
     const released = s.released ?? 0;
-    if (pending) controls.append(button('Проверить показ',{kind:'publish',stage_id:s.id}));
-    if (pending || released) controls.append(button('Проверить откат',{kind:'rollback',target:{scope:'stage',stage_id:s.id}}));
+    if (manage&&pending) controls.append(button('Проверить показ',{kind:'publish',stage_id:s.id}));
+    if (manage&&(pending || released)) controls.append(button('Проверить откат',{kind:'rollback',target:{scope:'stage',stage_id:s.id}}));
     const other = s.summary.changed-pending-released;
     host.append(el('article',{class:'spec-stage'},
-      el('div',{},el('strong',{},date(s.created_at)+' · '+s.author), el('div',{},s.reason),
+      el('div',{},el('div',{class:'spec-history-title'},badge(s.automatic?'Автоматически':s.explicit_review?'Групповая сверка':'Вручную',!!s.automatic),
+        el('strong',{},date(s.created_at)+' · '+s.author)),el('div',{},s.reason),
         el('small',{},'Утверждено — '+s.summary.changed+' · С номером на странице — '+s.summary.exact+
           ' · По старому API — '+s.summary.legacy)),
       el('div',{},pending ? el('div',{},'До показа — '+pending) : null,
         released ? el('div',{},'Показ разрешён — '+released) : null,
         other ? el('div',{},'Изменено или отозвано — '+other) : null),controls));
   }
-  const link = (text,n) => catalogLink(text,'#catalog/approvals?page='+n);
+  const link = (text,n) => catalogLink(text,historyPath(n));
   host.append(el('div',{class:'actions'},page>1?link('Назад',page-1):null,more?link('Далее',page+1):null));
   return host;
 }
@@ -75,8 +84,9 @@ function specificationProof(item) {
   return proof;
 }
 
-async function specificationDecision(host, initial) {
+async function specificationDecision(host, initial, onCommitted) {
   const stage=initial.kind==='stage', publish=initial.kind==='publish';
+  const opener=document.activeElement;
   const title=stage?'Проверка характеристик':publish?'Показ на витрине':'Откат партии';
   const verb=stage?'Утвердить без показа':publish?'Разрешить показ на витрине':'Отозвать утверждение';
   const reason=inputField('Основание решения','approval_reason',stage?'Проверка сохранённых источников':
@@ -86,7 +96,8 @@ async function specificationDecision(host, initial) {
   const body=el('div',{class:'spec-report'});
   const cancel=el('button',{type:'button',onClick:()=>dialog.close()},'Закрыть');
   const apply=el('button',{class:stage?'primary':publish?'primary':'danger',type:'button',disabled:true},verb);
-  const dialog=el('dialog',{class:'spec-decision','aria-label':title,onClose:()=>dialog.remove(),
+  const dialog=el('dialog',{class:'spec-decision','aria-label':title,onClose:()=>{
+    dialog.remove();if(opener?.isConnected)opener.focus({preventScroll:true});},
     onCancel:e=>{if(cancel.disabled)e.preventDefault();}},
     el('h2',{},title),message,body,el('div',{class:'spec-confirm'},reason,el('div',{class:'actions'},apply,cancel)));
   host.append(dialog);
@@ -184,8 +195,10 @@ async function specificationDecision(host, initial) {
       if(!host.isConnected) return;
       dialog.close();
       const count=answer.summary.changed;
-      await catalogNavigate('#catalog/approvals',stage?'Утверждено без показа — '+count+'.':
-        publish?'Показ разрешён для значений — '+count+'.':'Отозвано решений — '+count+'. Скрыто полей — '+answer.summary.hidden+'.');
+      const message=stage?'Утверждено без показа — '+count+'.':
+        publish?'Показ разрешён для значений — '+count+'.':'Отозвано решений — '+count+'. Скрыто полей — '+answer.summary.hidden+'.';
+      if(onCommitted)await onCommitted(message,answer);
+      else await catalogNavigate('#catalog/specifications/history',message);
     } catch(error) {
       cancel.disabled=false;
       if(error.status===409) {

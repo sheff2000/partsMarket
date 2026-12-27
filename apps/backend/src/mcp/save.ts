@@ -9,7 +9,8 @@ import { dictionary, matchDraft, draftMedia, draftText, draftValues, recordSourc
   classificationSourceRevisions } from '../enrichment/drafts.js';
 import { referencePaths, selectedReferences } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
-import { canonicalAttributes, deletedParameterNamesForPart, termKey, vocabulary } from '../specifications/vocabulary.js';
+import { deletedParameterNamesForPart, termKey, vocabulary } from '../specifications/vocabulary.js';
+import { canonicalResearchAttributes, proposalRulesForPart } from '../specifications/proposal-rules.js';
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
 import { context, digest, fail } from './read.js';
@@ -82,7 +83,8 @@ export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>)
   if(input.attributes) {
     const candidates=input.attributes.map(a=>({...a,source_urls:[...new Set(a.source_urls.map(checked))]}));
     if(!candidates.length && !input.unknown.length) throw new Refusal('Пустой результат.');
-    const attributes=canonicalAttributes(await vocabulary(db,part_id),candidates,await deletedParameterNamesForPart(db,part_id))
+    const attributes=canonicalResearchAttributes(await vocabulary(db,part_id),candidates,await deletedParameterNamesForPart(db,part_id),
+      await proposalRulesForPart(db,part_id))
       .map((a,i)=>({...a,basis:candidates[i]!.basis,condition:candidates[i]!.condition}));
     const conditional=new Set(attributes.filter(a=>a.condition).map(a=>a.parameter));
     notes.push(...attributes.map(a=>[a.parameter+' '+a.value+' '+a.unit,a.basis,a.condition].filter(Boolean).join(' · ')),

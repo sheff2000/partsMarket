@@ -8,7 +8,7 @@ export async function valueHistory(c:Pick<pg.PoolClient,'query'>,part:string,par
   if(!available) return {available:false,versions:[],next:null};
   const {rows}=await c.query(`SELECT v.revision,v.method,v.action,v.changed_at,u.display_name AS author,
     ${actions?`ARRAY(SELECT jsonb_build_object('id',a.id,'kind',a.kind,'reason',a.reason,'rule',a.rule,
-      'evidence_level',i.evidence_level,'author',staff_user.display_name,'at',a.created_at,
+      'evidence_level',i.evidence_level,'automatic',coalesce(a.request->>'automatic'='true',false),'author',staff_user.display_name,'at',a.created_at,
       'restored_from',a.request->'selection'->>'revision','stage_id',a.request->'selection'->>'stage_id')
       FROM specs.action_items i JOIN specs.actions a ON i.action_id=a.id JOIN staff.users staff_user ON staff_user.id=a.actor_id
       WHERE i.part_id=v.part_id AND i.parameter_id=v.parameter_id AND i.revision_after=v.revision

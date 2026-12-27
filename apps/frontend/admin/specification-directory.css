@@ -62,6 +62,68 @@
 .spec-delete-dialog .spec-confirm .danger{color:#fff;background:#a22a28;border-color:#a22a28}
 .spec-delete-dialog .spec-confirm .danger:hover{background:#8b2523}
 .spec-delete-dialog .spec-delete-result .type-template-scope{margin-top:12px}
+.spec-workbench,.spec-workbench-dialog{overflow-wrap:anywhere}
+.spec-workbench :focus-visible,.spec-workbench-dialog :focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.spec-workbench [hidden],.spec-workbench-dialog [hidden]{display:none}
+.spec-workbench-filters{display:grid;grid-template-columns:minmax(180px,1.2fr) repeat(3,minmax(130px,1fr));gap:12px;align-items:end}
+.spec-workbench-filters>.field{margin:0;min-width:0}
+.spec-workbench-results{margin:14px 0 4px;gap:12px}
+.spec-workbench-metrics{margin-bottom:14px}
+.spec-workbench-metrics .help{margin:8px 0}
+.spec-workbench-failures,.spec-workbench-pending,.spec-workbench-rules{margin-block:8px}
+.spec-workbench-pending li,.spec-workbench-rule{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 0;border-bottom:1px solid #dce2e7}
+.spec-workbench-rule small{display:block;margin-top:3px}
+.spec-workbench-list{min-width:0}
+.spec-workbench-toast{position:fixed;z-index:100;right:24px;bottom:16px;max-width:min(460px,calc(100vw - 32px));box-shadow:0 3px 12px #102b3324;margin:0}
+.spec-workbench-toast button{display:block;margin-top:8px}
+.spec-workbench-group{border-top:1px solid #dce2e7;padding:15px 0}
+.spec-workbench-group-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(145px,auto) auto;gap:12px;align-items:start;margin-bottom:8px}
+.spec-workbench-group-title>strong{font-size:16px}
+.spec-workbench-group-title small,.spec-workbench-group-state small{display:block;font-size:13px;margin-top:3px}
+.spec-workbench-group-state .badge{white-space:normal}
+.spec-workbench-reasons{font-size:13px;color:#506472;margin-bottom:4px}
+.spec-workbench-group>.help{margin:6px 0}
+.spec-workbench-examples{margin-top:9px}
+.spec-workbench-examples>summary,.spec-workbench-failures>summary,.spec-workbench-pending>summary,.spec-workbench-rules summary{cursor:pointer;color:#145e95;padding:5px 0}
+.spec-workbench-group-tools{margin:10px 0;gap:10px;justify-content:flex-start;flex-wrap:wrap}
+.spec-workbench-group-tools>.check{cursor:pointer;align-items:center;min-height:34px}
+.spec-workbench-group-tools>.check>input{flex:none;width:18px;height:18px;margin:0}
+.spec-workbench-examples table{table-layout:fixed;overflow-wrap:anywhere;width:100%}
+.spec-workbench-examples table th:first-child{width:30%}
+.spec-workbench-examples table th:nth-child(2){width:34%}
+.spec-workbench-examples table td{padding:9px}
+.spec-workbench-examples table details{margin-top:5px;font-size:13px}
+.spec-workbench-examples table td:nth-child(3){font-size:13px;color:#506472}
+.spec-workbench-examples table .badge{margin-bottom:4px}
+.spec-workbench-pager{justify-content:flex-end;margin-top:12px}
+.spec-workbench-dialog>.spec-report{min-height:0}
+.spec-workbench-dialog>.spec-confirm{flex:none;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+.spec-proposal-fields .field,.spec-proposal-fields fieldset{min-width:0}
+.spec-proposal-fields .check{align-items:center;cursor:pointer;min-height:34px}
+.spec-proposal-fields .check input{flex:none;margin:0;width:18px;height:18px}
+.spec-history-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.spec-stages>.field{max-width:320px}
+@media(max-width:1100px){.spec-workbench-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+  .spec-workbench-filters{gap:10px}
+  .spec-workbench-filters>.field:first-child{grid-column:1/-1}
+  .spec-workbench-group-head{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .spec-workbench-group-head>button{grid-column:1/-1;justify-self:start}
+  .spec-workbench button,.spec-workbench-dialog button,.spec-workbench-group-tools>.check{min-height:44px}
+  .spec-workbench-examples>summary{min-height:44px;padding-block:10px}
+  .spec-workbench-examples table,.spec-workbench-examples tbody{display:block}
+  .spec-workbench-examples thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .spec-workbench-examples tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:9px 0;border-top:1px solid #dce2e7}
+  .spec-workbench-examples table td{padding:0;border:0}
+  .spec-workbench-examples table td:first-child{grid-column:1/-1}
+  .spec-workbench-examples table td:nth-child(2)::before,.spec-workbench-examples table td:nth-child(3)::before{display:block;font-size:12px;color:#506472;font-weight:650;margin-bottom:4px}
+  .spec-workbench-examples table td:nth-child(2)::before{content:'Значение'}
+  .spec-workbench-examples table td:nth-child(3)::before{content:'Решение'}
+  .spec-proposal-fields .check{min-height:44px}
+  .spec-workbench-dialog>.spec-confirm{justify-content:flex-start;gap:8px}
+  .spec-workbench-toast{right:12px;bottom:12px}
+}
+@media(max-width:400px){.spec-workbench-filters{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1250px){.spec-directory-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.spec-directory-filters>.field:first-child{grid-column:span 2}}
 @media(max-width:1100px){
   .spec-directory-table,.spec-directory-table tbody{display:block}

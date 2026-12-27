@@ -150,6 +150,9 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
       IF to_regclass('specs.actions') IS NOT NULL THEN
         GRANT SELECT, INSERT ON specs.actions, specs.action_items TO partsmarket_app;
       END IF;
+      IF to_regclass('specs.jobs') IS NOT NULL THEN
+        GRANT SELECT,INSERT,UPDATE ON specs.jobs TO partsmarket_app;
+      END IF;
       IF to_regclass('specs.parameter_aliases') IS NOT NULL THEN
         GRANT UPDATE (name,kind,unit,options,common,sort_order,merged_into,revision) ON specs.parameters TO partsmarket_app;
         GRANT UPDATE (sort_order) ON specs.type_parameters TO partsmarket_app;
@@ -160,6 +163,10 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
       IF to_regclass('specs.deleted_parameter_names') IS NOT NULL THEN
         GRANT UPDATE (deleted_at,deleted_by) ON specs.parameters TO partsmarket_app;
         GRANT SELECT ON specs.deleted_parameter_names,specs.deleted_type_terms TO partsmarket_app;
+      END IF;
+      IF to_regclass('specs.proposal_ignores') IS NOT NULL THEN
+        GRANT SELECT,INSERT ON specs.proposal_ignores,specs.proposal_value_mappings TO partsmarket_app;
+        GRANT UPDATE(revoked_at,revoked_by) ON specs.proposal_ignores,specs.proposal_value_mappings TO partsmarket_app;
       END IF;
       IF to_regclass('specs.type_terms') IS NOT NULL THEN
         GRANT SELECT, INSERT ON specs.type_terms TO partsmarket_app;
