@@ -36,15 +36,16 @@ const line = (article = '00123', price = '12.340001', stock = '0', brand = 'ACME
 class Browser {
   cookies = new Map<string, string>();
   csrf = '';
-  async request(path: string, method = 'GET', body?: Json | Buffer, options: { csrf?: boolean; origin?: string; binary?: boolean } = {}): Promise<Result> {
+  async request(path: string, method = 'GET', body?: Json | Buffer, options: { csrf?: boolean; origin?: string; binary?: boolean; operation?: string; signal?: AbortSignal } = {}): Promise<Result> {
     const requestHeaders: Record<string, string> = { cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ') };
     if (method !== 'GET') {
       requestHeaders['content-type'] = options.binary ? 'application/octet-stream' : 'application/json';
       requestHeaders.origin = options.origin ?? origin;
       if (options.csrf !== false) requestHeaders['x-csrf-token'] = this.csrf;
+      if (options.operation) requestHeaders['x-import-operation'] = options.operation;
     }
     const response = await fetch(origin + path, {
-      method, headers: requestHeaders,
+      method, headers: requestHeaders, signal: options.signal,
       body: body === undefined ? undefined : Buffer.isBuffer(body) ? new Uint8Array(body).buffer : JSON.stringify(body),
     });
     for (const cookie of response.headers.getSetCookie()) {
@@ -61,7 +62,7 @@ class Browser {
     this.csrf = (await this.request('/api/auth/csrf')).data.csrfToken;
     ok(await this.request('/api/auth/login', 'POST', { login, password }));
   }
-  upload(source: string, body: Buffer, filename = 'synthetic.csv', options: { csrf?: boolean; origin?: string } = {}) {
+  upload(source: string, body: Buffer, filename = 'synthetic.csv', options: { csrf?: boolean; origin?: string; operation?: string } = {}) {
     return this.request(`/api/supplier-sources/${source}/imports/upload?filename=${encodeURIComponent(filename)}`, 'POST', body, { ...options, binary: true });
   }
 }
@@ -172,9 +173,56 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     ok(await reader.request('/api/suppliers'));
     assert.equal((await reader.request('/api/suppliers', 'POST', { name: 'Forbidden' })).status, 403);
     assert.equal((await reader.upload(s, encode([headers, line()]))).status, 403);
+    assert.equal((await reader.request(`/api/supplier-import-operations/${randomUUID()}`)).status, 403);
     denied(await browser.upload(s, encode([headers, line()]), 'synthetic.csv', { csrf: false }));
     denied(await browser.upload(s, encode([headers, line()]), 'synthetic.csv', { origin: 'https://other.invalid' }));
     assert.equal((await db.query('SELECT count(*) FROM supply.imports WHERE source_id=$1', [s])).rows[0].count, '0');
+  });
+
+  it('reports in-flight import stages without waiting for the importing session transaction', async () => {
+    const s = await source(await supplier());
+    const otherSession = new Browser();
+    await otherSession.login('import_owner');
+    async function whileLocked(lock: string, stage: string, start: (operation: string) => Promise<Result>) {
+      const operation = randomUUID(), path = `/api/supplier-import-operations/${operation}`;
+      await db.query('BEGIN');
+      let pending: Promise<Result> | undefined;
+      try {
+        await db.query(lock);
+        pending = start(operation);
+        let progress: Json | null = null;
+        for (let attempt = 0; attempt < 50; attempt++) {
+          progress = ok(await browser.request(path, 'GET', undefined, { signal: AbortSignal.timeout(2000) })).progress;
+          if (progress?.stage === stage) break;
+          await delay(50);
+        }
+        assert.equal(progress?.stage, stage);
+        assert.equal(typeof progress.updated_at, 'number');
+        assert.equal(ok(await otherSession.request(path)).progress, null);
+        assert.equal((await new Browser().request(path)).status, 401);
+      } finally {
+        await db.query('ROLLBACK');
+        if (pending) await pending;
+      }
+      const response = ok(await pending!);
+      assert.equal(ok(await browser.request(path)).progress, null);
+      return response;
+    }
+    const uploaded = await whileLocked('LOCK TABLE supply.files IN SHARE MODE', 'storing_file',
+      operation => browser.upload(s, encode([headers, line()]), 'progress.csv', { operation }));
+    assert.equal(uploaded.status, 'uploaded');
+    const checked = await whileLocked('LOCK TABLE supply.import_rows IN SHARE MODE', 'staging_rows',
+      operation => browser.request(`/api/supplier-imports/${uploaded.id}/validate`, 'POST', {
+        profile_name: 'Progress', sheet: 'Sheet1', header_row: 1, mapping: defaultMapping,
+      }, { operation }));
+    assert.equal(checked.status, 'ready');
+    const saved = await whileLocked('LOCK TABLE supply.draft_rows IN SHARE MODE', 'comparing_stock',
+      operation => browser.request(`/api/supplier-imports/${uploaded.id}/apply`, 'POST', { expected_rows: 1 }, { operation }));
+    assert.equal(saved.status, 'published');
+    assert.equal((await rows(s)).total, 1);
+    const operation = randomUUID(), failure = await browser.request(`/api/supplier-imports/${uploaded.id}/apply`, 'POST', { expected_rows: 1 }, { operation });
+    assert.equal(failure.status, 409);
+    assert.equal(ok(await browser.request(`/api/supplier-import-operations/${operation}`)).progress, null);
   });
 
   it('keeps warehouse logistics and source ownership explicit without storing API secrets', async () => {

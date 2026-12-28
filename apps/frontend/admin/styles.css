@@ -163,6 +163,14 @@ nav[aria-label="Разделы админ-панели"] .supplier-sidebar a{fon
 .supplier-link-editor td{overflow-wrap:anywhere}
 .supplier-link-editor .table-scroll{margin-bottom:18px}
 progress{width:100%;height:14px;accent-color:#14644b;margin-bottom:14px}
+.supplier-import-progress{margin-top:14px;padding:12px 14px;border:1px solid #b8cbd6;border-radius:7px;background:#f0f7fc;max-width:720px;overflow-wrap:anywhere}
+.supplier-import-progress[hidden],.supplier-import-progress progress[hidden]{display:none}
+.supplier-import-stage{font-weight:650;margin:0 0 8px}
+.supplier-import-progress progress{display:block;margin:0 0 6px}
+.supplier-import-timing{margin:0}
+.supplier-import-timing:empty{display:none}
+.supplier-import-progress.is-error{background:#fcebea;border-color:#d9a3a0;color:#962a27}
+@media(prefers-reduced-motion:reduce){.supplier-import-progress progress:not([value]){visibility:hidden}}
 @media(max-width:500px){.supplier-link-editor .actions>button{max-width:100%;white-space:normal}.supplier-link-editor{overflow-wrap:anywhere}}
 .supplier-jobs{scroll-margin-top:18px;min-width:0}
 .supplier-job-status{border:1px solid #b8cbd6;border-left:5px solid #32759a;border-radius:8px;padding:18px;background:#f0f7fc}

@@ -257,27 +257,138 @@ async function supplierSourcePage(detail, sourceDetail, selectedRunId = '') {
   }
   await loadHistory(1, history); area.append(historyHost); return area;
 }
+const supplierImportStages = {
+  starting: 'Проверяем доступность прайса…',
+  storing_file: 'Сохраняем исходный файл…',
+  reading_file: 'Читаем содержимое файла…',
+  saving_preview: 'Сохраняем сведения о листах и колонках…',
+  checking_rows: 'Проверяем значения и дубли строк…',
+  staging_rows: 'Записываем проверенные строки',
+  comparing_rows: 'Сопоставляем строки с текущим прайсом…',
+  comparing_stock: 'Сравниваем позиции и прежние остатки…',
+  saving_positions: 'Добавляем новые и обновляем существующие позиции…',
+  resetting_stock: 'Обнуляем остатки отсутствующих позиций…',
+  updating_history: 'Записываем результаты в историю импорта…',
+  committing: 'Ожидаем подтверждения сохранения от базы данных…',
+};
+function supplierImportProgress() {
+  const status = el('p', { class: 'supplier-import-stage', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  const meter = el('progress', { 'aria-label': 'Ход импорта прайса' });
+  const timing = el('p', { class: 'help supplier-import-timing' });
+  const element = el('div', { class: 'supplier-import-progress', hidden: true }, status, meter, timing);
+  function display(message, processed = null, total = null) {
+    if (status.textContent !== message) status.textContent = message;
+    if (total > 0 && processed != null) { meter.max = total; meter.value = processed; }
+    else meter.removeAttribute('value');
+  }
+  async function track(form, request, uploading = false) {
+    const operation = crypto.randomUUID(), started = Date.now();
+    let stopped = false, polling = !uploading, lastChange = started, lastReport = null, serverResponded = false, contactFailed = false, pollTimer;
+    const scope = form.closest('#content') || form;
+    const controls = [...scope.querySelectorAll('.supplier-import-form input, .supplier-import-form select, .supplier-import-form button')].filter(control => !control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    element.hidden = false; meter.hidden = false; element.classList.remove('is-error');
+    display(uploading ? 'Передаём файл на сервер…' : 'Ожидаем начала обработки…');
+    function tick() {
+      const elapsed = Math.floor((Date.now() - started) / 1000);
+      const unchanged = Math.floor((Date.now() - lastChange) / 1000);
+      const time = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
+      timing.textContent = `Время выполнения: ${time}.` +
+        (contactFailed ? ' Не удалось обновить статус с сервера. Ожидаем ответ на запрос.' :
+          unchanged >= 20 ? ` ${serverResponded ? 'Сервер отвечает. ' : ''}Без изменений ${unchanged} сек. Операция ещё не подтверждена.` : '');
+    }
+    async function poll() {
+      if (stopped || !polling) return;
+      try {
+        const data = await api(`/api/supplier-import-operations/${operation}`, { signal: AbortSignal.timeout(5000) });
+        if (stopped) return;
+        serverResponded = true; contactFailed = false;
+        const state = data.progress;
+        if (state && (lastReport?.updated_at !== state.updated_at || lastReport?.stage !== state.stage || lastReport?.processed !== state.processed)) {
+          lastReport = state; lastChange = Date.now();
+          const label = supplierImportStages[state.stage] || 'Обработка файла…';
+          const counted = state.total > 0 && state.processed != null;
+          display(counted ? `${label}: ${state.processed.toLocaleString('ru-RU')} из ${state.total.toLocaleString('ru-RU')} (${Math.floor(state.processed * 100 / state.total)}%)` : label, state.processed, state.total);
+        }
+      } catch {
+        if (!stopped) contactFailed = true;
+      } finally {
+        if (!stopped) { tick(); pollTimer = setTimeout(poll, 1000); }
+      }
+    }
+    function transfer(loaded, total) {
+      if (stopped) return;
+      lastChange = Date.now();
+      if (total > 0 && loaded < total) {
+        display(`Передаём файл на сервер: ${Math.floor(loaded * 100 / total)}%`, loaded, total);
+      } else if (!polling) {
+        display('Файл передан. Ожидаем обработки сервером…');
+        polling = true; void poll();
+      }
+    }
+    tick();
+    const clock = setInterval(tick, 1000);
+    if (polling) void poll();
+    try {
+      const result = await request({ 'X-Import-Operation': operation }, transfer);
+      display('Ответ получен. Обновляем результаты…', 1, 1);
+      return result;
+    } catch (error) {
+      element.classList.add('is-error'); meter.hidden = true;
+      const message = error.status ? errorText(error) : 'Ответ сервера не получен. Проверьте историю файла перед повторным запуском.';
+      display(error.status ? `Ошибка: ${message}` : message);
+      timing.textContent = '';
+      throw error.status ? error : new Error(message);
+    } finally {
+      stopped = true; clearInterval(clock); clearTimeout(pollTimer);
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
+  return { element, track };
+}
+function supplierUploadFile(path, file, headers, transfer) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.responseType = 'json';
+    for (const [key, value] of Object.entries({ 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': csrfToken, Accept: 'application/json', ...headers })) xhr.setRequestHeader(key, value);
+    xhr.upload.addEventListener('progress', event => {
+      if (event.lengthComputable) transfer(event.loaded, event.total);
+    });
+    xhr.upload.addEventListener('load', () => transfer(file.size, file.size));
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.id) return resolve(xhr.response);
+      if (xhr.status === 401) { identity = null; renderLogin('Сессия завершена. Войдите снова.'); }
+      const error = new Error(xhr.response?.error || 'Не удалось загрузить файл.');
+      if (xhr.status < 200 || xhr.status >= 300) error.status = xhr.status;
+      reject(error);
+    });
+    xhr.addEventListener('error', () => reject(new Error('Связь с сервером потеряна. Проверьте историю файлов.')));
+    xhr.addEventListener('abort', () => reject(new Error('Передача файла прервана.')));
+    xhr.send(file);
+  });
+}
 function supplierUploadPanel(source, supplierId, defaultProfile, availability) {
-  const fileInput = el('input', { id: 'supplier-upload', type: 'file', accept: '.xls,.xlsx,.csv', required: true }), progress = el('p', { class: 'help', role: 'status' });
-  const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
+  const fileInput = el('input', { id: 'supplier-upload', type: 'file', accept: '.xls,.xlsx,.csv', required: true }), progress = supplierImportProgress();
+  const form = el('form', { class: 'supplier-import-form', onSubmit: event => { event.preventDefault(); submit(form, async () => {
     const file = fileInput.files?.[0];
     if (!file) throw new Error('Выберите файл прайса.');
     if (!/\.(csv|xls|xlsx)$/i.test(file.name)) throw new Error('Поддерживаются CSV, XLS и XLSX.');
     if (file.size > 20 * 1024 * 1024) throw new Error('Размер файла превышает 20 МиБ.');
     const values = formValues(form), query = new URLSearchParams({ filename: file.name, encoding: values.upload_encoding, delimiter: values.upload_delimiter });
-    progress.textContent = 'Загрузка и чтение файла…';
-    try {
-      const response = await fetch(`/api/supplier-sources/${source.id}/imports/upload?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': csrfToken, Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', body: file });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) { if (response.status === 401) { identity = null; renderLogin('Сессия завершена. Войдите снова.'); } throw new Error(data.error || 'Не удалось загрузить файл.'); }
-      await supplierNavigate(`${supplierSourcePath(supplierId, source.id)}?run=${encodeURIComponent(data.id)}`, 'Файл сохранён. Проверьте колонки и строки.');
-    } finally { progress.textContent = ''; }
+    const data = await progress.track(form, (headers, transfer) => supplierUploadFile(`/api/supplier-sources/${source.id}/imports/upload?${query}`, file, headers, transfer), true);
+    const path = `${supplierSourcePath(supplierId, source.id)}?run=${encodeURIComponent(data.id)}`;
+    if (data.status === 'uploaded') await supplierNavigate(path, 'Файл сохранён. Проверьте колонки и строки.');
+    else {
+      await supplierNavigate(path);
+      notice(data.error || 'Файл не удалось прочитать.', 'error');
+    }
   }); } }, el('div', { class: 'field' }, el('label', { htmlFor: 'supplier-upload' }, 'Исходный файл'), fileInput),
     defaultProfile ? el('p', { class: 'help' }, `Будет подставлено сопоставление «${defaultProfile.profile_name}». Проверьте его после загрузки.`) : null,
     el('div', { class: 'fields' }, supplierSelect('Кодировка CSV', 'upload_encoding', [['utf8', 'UTF-8'], ['windows-1251', 'Windows-1251']], defaultProfile?.encoding || 'utf8'),
       supplierSelect('Разделитель CSV', 'upload_delimiter', [['', 'Автоматически'], [',', 'Запятая'], [';', 'Точка с запятой'], ['\t', 'Табуляция']], defaultProfile?.delimiter || '')),
     el('p', { class: 'help' }, 'CSV, XLS, XLSX · до 20 МиБ. Для CSV задайте кодировку и разделитель до загрузки. Новые строки сохраняются только после проверки.'),
-    el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Загрузить файл'), progress);
+    el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Загрузить файл'), progress.element);
   return section('Загрузить новый файл', form);
 }
 function supplierImportPanel(source, supplierId, profiles, data, availability) {
@@ -312,9 +423,10 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
   if (has('suppliers.import') && run.status === 'ready') {
     const accepted = run.new_rows + run.updated_rows;
     const repeated = Boolean(source.last_import_id);
-    const resetStock = el('input', { type: 'checkbox', name: 'reset_missing_stock', checked: true });
-    const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
-      const result = await api(`/api/supplier-imports/${runId}/apply`, { method: 'POST', body: { expected_rows: Number(run.total_rows), reset_missing_stock: repeated && resetStock.checked } }), saved = result.run || result;
+    const resetStock = el('input', { type: 'checkbox', name: 'reset_missing_stock', checked: true }), progress = supplierImportProgress();
+    const form = el('form', { class: 'supplier-import-form', onSubmit: event => { event.preventDefault(); submit(form, async () => {
+      const body = { expected_rows: Number(run.total_rows), reset_missing_stock: repeated && resetStock.checked };
+      const result = await progress.track(form, headers => api(`/api/supplier-imports/${runId}/apply`, { method: 'POST', headers, body })), saved = result.run || result;
       await renderPage();
       if (saved.status === 'published') notice(`Сохранено строк: ${saved.new_rows + saved.updated_rows}. Пропущено: ${saved.rejected_rows}. Обнулено остатков: ${saved.zeroed_stock_rows}.`, 'success');
       else notice(saved.error || `Позиции не сохранены: ${supplierRunLabels[saved.status] || saved.status || 'статус неизвестен'}.`, 'error');
@@ -322,7 +434,7 @@ function supplierImportPanel(source, supplierId, profiles, data, availability) {
     el('p', { class: 'muted' }, 'Новые позиции добавятся, совпавшие обновятся. При отсутствии позиции в файле её карточка и прежняя цена сохранятся.'),
     repeated ? el('div', {}, el('label', { class: 'check' }, resetStock, 'Обнулить остатки при повторной загрузке'),
       el('p', { class: 'help' }, 'При включённой галочке позиции без корректной строки в новом файле получат остаток 0, включая отклонённые строки. При выключенной их прежний остаток сохранится.')) : null,
-    el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Сохранить позиции прайса'));
+    el('button', { type: 'submit', class: 'primary', disabled: !availability.active }, 'Сохранить позиции прайса'), progress.element);
     area.append(section('Сохранение позиций', form));
   }
   return area;
@@ -331,23 +443,24 @@ function supplierMappingForm(source, supplierId, profiles, run) {
   const runId = run.id, initialConfig = run.config || run.profile || {}, sheets = run.sheets || [];
   const matchedProfile = profiles.find(p => (p.name || p.profile_name) === initialConfig.profile_name);
   const savedChoice = supplierSelect('Профиль формата', 'saved_profile', [['', 'Новое сопоставление'], ...profiles.map(p => [p.id || p.name, p.name || p.profile_name])], matchedProfile?.id || matchedProfile?.name || '');
-  const fields = el('div'), sample = el('div'); let config = initialConfig;
+  const fields = el('div'), sample = el('div'), progress = supplierImportProgress(); let config = initialConfig;
   const sheetChoice = supplierSelect('Лист', 'sheet', sheets.map(s => [s.name, `${s.name} · ${s.rows ?? '?'} строк`]), sheets.some(s => s.name === config.sheet) ? config.sheet : sheets[0].name);
-  const form = el('form', { onSubmit: event => { event.preventDefault(); submit(form, async () => {
+  const form = el('form', { class: 'supplier-import-form', onSubmit: event => { event.preventDefault(); submit(form, async () => {
     const values = formValues(form), mapping = {};
     for (const [key, label, required] of supplierFields) {
       if (values[`map_${key}`] !== '') mapping[key] = Number(values[`map_${key}`]);
       else if (required) throw new Error(`Выберите колонку: ${label}.`);
     }
     if (mapping.currency == null && !values.default_currency) throw new Error('Выберите валюту прайса или сопоставьте колонку валюты.');
-    const result = await api(`/api/supplier-imports/${runId}/validate`, { method: 'POST', body: { profile_name: values.profile_name, sheet: values.sheet, header_row: Number(values.header_row), mapping,
+    const body = { profile_name: values.profile_name, sheet: values.sheet, header_row: Number(values.header_row), mapping,
       default_currency: values.default_currency, decimal_separator: values.decimal_separator, encoding: values.encoding, delimiter: values.delimiter,
-      supplier_data_at: values.supplier_data_at ? new Date(values.supplier_data_at).toISOString() : null } }), checked = result.run || result;
+      supplier_data_at: values.supplier_data_at ? new Date(values.supplier_data_at).toISOString() : null };
+    const result = await progress.track(form, headers => api(`/api/supplier-imports/${runId}/validate`, { method: 'POST', headers, body })), checked = result.run || result;
     await renderPage();
     if (checked.status === 'ready') notice(`Можно сохранить строк: ${checked.new_rows + checked.updated_rows}. Отклонено: ${checked.rejected_rows}.`, 'success');
     else notice(checked.error || `Проверка завершена: ${supplierRunLabels[checked.status] || checked.status || 'статус неизвестен'}. Позиции не сохранены.`, 'error');
   }); } }, run.status === 'uploaded' && Object.keys(initialConfig.mapping || {}).length ? el('p', { class: 'notice' }, 'Подставлено сохранённое сопоставление колонок. Сверьте его с заголовками и примерами нового файла, затем нажмите «Проверить колонки и строки».') : null,
-  savedChoice, fields);
+  savedChoice, fields, progress.element);
   function remember() {
     const values = formValues(form);
     config = { ...config, ...values, mapping: Object.fromEntries(supplierFields.filter(([key]) => values[`map_${key}`] !== '').map(([key]) => [key, Number(values[`map_${key}`])])) };

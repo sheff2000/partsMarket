@@ -6,7 +6,10 @@ import {rowFilterSchema,rowConditions,importChanges,presentChanges} from './row-
 import {parseFile,prepareRows,profileSchema,normalize,decimal,currencies,requiredPriceFields} from './parser.js';
 type Actor={id:string;sessionId:string;permissions:string[];login:string;display_name:string;superAdmin:boolean};
 type Action=(c:pg.PoolClient,req:Request,res:Response,a:Actor)=>Promise<unknown>;
-type Route=(method:'get'|'post'|'put'|'delete',path:string,permission:string,action:Action)=>void;
+type Route=(method:'get'|'post'|'put'|'delete',path:string,permission:string,action:Action,touchSession?:boolean)=>void;
+type ImportProgress={stage:string; processed:number|null; total:number|null; updated_at:number};
+type ReportProgress=(stage:string,processed?:number,total?:number)=>void;
+type ImportAction=(c:pg.PoolClient,req:Request,res:Response,a:Actor,report:ReportProgress)=>Promise<unknown>;
 type Fail=(status:number,message?:string)=>never;
 type Audit=(c:pg.PoolClient,a:Actor,event:string,resource:string,id:string)=>Promise<void>;
 const uuid=z.uuid();
@@ -52,7 +55,36 @@ const runColumns='id,source_id,filename,status,created_by,created_at,published_a
 const pageNumber=(value:unknown)=>z.coerce.number().int().min(1).max(100000).default(1).parse(value);
 export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
  let importing=false;
- function importRoute(path:string,action:Action){route('post',path,'suppliers.import',async(...args)=>{if(importing)fail(429,'Обрабатывается другой файл. Повторите позже.');importing=true;try{return await action(...args);}finally{importing=false;}});}
+ // Live reports are scoped to the initiating session and live only for the HTTP request.
+ // The response and persisted import record remain authoritative for transaction success.
+ const operations=new Map<string,ImportProgress>();
+ route('get','/api/supplier-import-operations/:id','suppliers.import',async(_c,req,_res,a)=>{
+  const key=`${a.sessionId}:${uuid.parse(req.params.id)}`;
+  return {progress:operations.get(key)??null};
+ },false); // Do not lock the session row held by the importing transaction.
+ function importRoute(path:string,action:ImportAction,exclusive=true){
+  route('post',path,'suppliers.import',async(c,req,res,a)=>{
+   if(exclusive && importing)fail(429,'Обрабатывается другой файл. Повторите позже.');
+   const operation=req.get('X-Import-Operation');
+   const key=operation===undefined?null:`${a.sessionId}:${uuid.parse(operation)}`;
+   if(key && operations.has(key))fail(409,'Операция уже выполняется.');
+   const progress:ImportProgress={stage:'starting',processed:null,total:null,updated_at:Date.now()};
+   if(key){
+    operations.set(key,progress);
+    const clear=()=>{if(operations.get(key)===progress)operations.delete(key);};
+    res.once('finish',clear);res.once('close',clear);
+   }
+   const report:ReportProgress=(stage,processed,total)=>{
+    Object.assign(progress,{stage,processed:processed??null,total:total??null,updated_at:Date.now()});
+   };
+   if(exclusive)importing=true;
+   try{
+    const response=await action(c,req,res,a,report);
+    report('committing');
+    return response;
+   }finally{if(exclusive)importing=false;}
+  });
+ }
  async function supplier(c:pg.PoolClient,id:string){const s=(await c.query('SELECT * FROM supply.suppliers WHERE id=$1',[uuid.parse(id)])).rows[0];if(!s)fail(404);return s;}
  async function source(c:pg.PoolClient,id:string,lock=false){const s=(await c.query(`SELECT * FROM supply.sources WHERE id=$1 ${lock?'FOR UPDATE':''}`,[uuid.parse(id)])).rows[0];if(!s)fail(404);return s;}
  async function editable(c: pg.PoolClient, s: { id: string; supplier_id: string; warehouse_id: string | null }) {
@@ -177,10 +209,11 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    imports:(await c.query(`SELECT ${runColumns} FROM supply.imports WHERE source_id=$1 ORDER BY created_at DESC,id LIMIT 20`,[id])).rows};
  });
  route('get','/api/supplier-sources/:id/imports','suppliers.read',async(c,req)=>{const s=await source(c,uuid.parse(req.params.id)),page=pageNumber(req.query.page);return {imports:(await c.query(`SELECT ${runColumns} FROM supply.imports WHERE source_id=$1 ORDER BY created_at DESC,id LIMIT 20 OFFSET $2`,[s.id,(page-1)*20])).rows,total:Number((await c.query('SELECT count(*) FROM supply.imports WHERE source_id=$1',[s.id])).rows[0].count),page,page_size:20};});
- importRoute('/api/supplier-sources/:id/imports/upload',async(c,req,_res,a)=>{
+ importRoute('/api/supplier-sources/:id/imports/upload',async(c,req,_res,a,report)=>{
   const s=await source(c,uuid.parse(req.params.id),true);await editable(c,s);
   const filename=z.string().min(1).max(200).regex(/^[^\x00-\x1f/\\]+\.(csv|xls|xlsx)$/i).parse(req.query.filename);
   if(!Buffer.isBuffer(req.body)||req.body.length<1)fail(400,'Файл пуст.');
+  report('storing_file');
   const file=(await c.query('INSERT INTO supply.files(content,sha256) VALUES($1,$2) RETURNING id',[req.body,createHash('sha256').update(req.body).digest('hex')])).rows[0];
   const id=(await c.query('INSERT INTO supply.imports(source_id,file_id,filename,created_by,source_revision,update_mode) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[s.id,file.id,filename,a.id,s.revision,s.update_mode])).rows[0].id;
   const storedProfile = await defaultProfile(c,s.id,s.last_import_id);
@@ -189,7 +222,9 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    encoding:req.query.encoding ?? storedProfile?.encoding ?? 'utf8',
    delimiter:req.query.delimiter ?? storedProfile?.delimiter ?? '', supplier_data_at:null,
   });
+  report('reading_file');
   let parsed;try{parsed=await parseFile(req.body,filename,uploadConfig,true);}catch(e){parsed={error:e instanceof Error?e.message:'Не удалось прочитать файл.',sheets:[]};}
+  report('saving_preview');
   await c.query("UPDATE supply.imports SET sheets=$2,status=$3,error=$4,config=$5 WHERE id=$1",[id,JSON.stringify(parsed.sheets??[]),parsed.error?'invalid':'uploaded',parsed.error??null,uploadConfig]);
   await c.query('UPDATE supply.sources SET last_attempt_at=clock_timestamp() WHERE id=$1',[s.id]);await audit(c,a,'supply.import.uploaded','import',id);return result(c,id);
  });
@@ -216,7 +251,7 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   await audit(c,actor,'supply.import.recheck','import',id);
   return result(c,id);
  });
- importRoute('/api/supplier-imports/:id/validate',async(c,req,_res,a)=>{
+ importRoute('/api/supplier-imports/:id/validate',async(c,req,_res,a,report)=>{
   const initial=await run(c,uuid.parse(req.params.id));const s=await source(c,initial.source_id,true);await editable(c,s);const r=await run(c,initial.id);
   if(!['uploaded','invalid','ready'].includes(r.status))fail(409,'Этот запуск уже завершён. Загрузите файл заново.');
   if(r.source_revision!==s.revision){await c.query("UPDATE supply.imports SET status='superseded',error='После загрузки настройки или позиции прайса изменились. Повторите проверку файла.' WHERE id=$1",[r.id]);return result(c,r.id);}
@@ -235,22 +270,29 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    fail(409,'У этого прайса прежний формат ключа. Создайте отдельный прайс с текущими правилами.');
   if (previous && (previous.mapping.packaging !== undefined) !== (p.mapping.packaging !== undefined))
    fail(409,'Сохраните сопоставление упаковки таким же, как при предыдущей загрузке.');
+  report('reading_file');
   const f=(await c.query('SELECT content FROM supply.files WHERE id=$1',[r.file_id])).rows[0];let parsed;
   try{parsed=await parseFile(f.content,r.filename,p);}catch(e){parsed={error:e instanceof Error?e.message:'Не удалось прочитать файл.',sheets:[],rows:[]};}
+  report('checking_rows');
   const prepared = prepareRows(parsed.rows ?? [], p, 'composite', s.warehouse_id, true);
   const rejected = prepared.filter(row => row.error !== null).length;
   let error = parsed.error ?? null;
   if (!error && prepared.length > 150_000) error = 'Превышен лимит 150000 строк.';
   if (!error && prepared.length === 0) error = 'Нет строк данных.';
   if (!error && prepared.length === rejected) error = 'Нет корректных строк для сохранения. Причины указаны в списке отклонённых строк.';
+  report('staging_rows',0,prepared.length);
   await c.query('DELETE FROM supply.import_rows WHERE run_id=$1',[r.id]);
-  for(let i=0;i<prepared.length;i+=500)await c.query(`INSERT INTO supply.import_rows(run_id,row_number,raw_fields,identity,data,error,article_search) SELECT $1,x.row_number,x.raw_fields,x.identity,x.data,x.error,x.article_search FROM jsonb_to_recordset($2::jsonb) AS x(row_number integer,raw_fields jsonb,identity text,data jsonb,error text,article_search text)`,[r.id,JSON.stringify(prepared.slice(i,i+500))]);
+  for(let i=0;i<prepared.length;i+=500){
+   await c.query(`INSERT INTO supply.import_rows(run_id,row_number,raw_fields,identity,data,error,article_search) SELECT $1,x.row_number,x.raw_fields,x.identity,x.data,x.error,x.article_search FROM jsonb_to_recordset($2::jsonb) AS x(row_number integer,raw_fields jsonb,identity text,data jsonb,error text,article_search text)`,[r.id,JSON.stringify(prepared.slice(i,i+500))]);
+   report('staging_rows',Math.min(i+500,prepared.length),prepared.length);
+  }
+  report('comparing_rows');
   const counts=(await c.query(`SELECT count(*) FILTER(WHERE d.id IS NULL)::int AS new_rows,count(*) FILTER(WHERE d.id IS NOT NULL)::int AS updated_rows FROM supply.import_rows r LEFT JOIN supply.draft_rows d ON d.source_id=$2 AND d.identity=r.identity WHERE r.run_id=$1 AND r.error IS NULL`,[r.id,s.id])).rows[0];
   await c.query('UPDATE supply.imports SET status=$2,config=$3,sheets=$10,validated_at=clock_timestamp(),supplier_data_at=$4,total_rows=$5,new_rows=$6,updated_rows=$7,rejected_rows=$8,error=$9 WHERE id=$1',[r.id,error?'invalid':'ready',p,p.supplier_data_at,prepared.length,counts.new_rows,counts.updated_rows,rejected,error,JSON.stringify(parsed.sheets??[])]);
   if (!error) await c.query('INSERT INTO supply.profiles(source_id,name,config) VALUES($1,$2,$3) ON CONFLICT(source_id,name) DO UPDATE SET config=EXCLUDED.config,updated_at=clock_timestamp()',[s.id,p.profile_name,{...p,supplier_data_at:null}]);
   await audit(c,a,'supply.import.validated','import',r.id);return result(c,r.id);
  });
- route('post','/api/supplier-imports/:id/apply','suppliers.import',async(c,req,_res,a)=>{
+ importRoute('/api/supplier-imports/:id/apply',async(c,req,_res,a,report)=>{
   const initial=await run(c,uuid.parse(req.params.id));const s=await source(c,initial.source_id,true);await editable(c,s);const r=await run(c,initial.id);
   if(r.status!=='ready')fail(409,'Сначала успешно проверьте файл.');
   const d = z.strictObject({expected_rows:z.number().int().min(1), reset_missing_stock:z.boolean().default(true)}).parse(req.body);
@@ -262,11 +304,13 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   if (olderFile.rowCount) fail(409,'Этот файл старше последнего сохранённого файла. Загрузите актуальный прайс.');
   // Snapshot only nonaccepted rows; accepted rows capture their previous quantity in ON CONFLICT.
   // The source lock and enclosing transaction keep comparison, values and reset policy consistent.
+  report('comparing_stock');
   await c.query(`UPDATE supply.draft_rows draft SET previous_stock=draft.stock,
    import_change=CASE WHEN EXISTS (SELECT 1 FROM supply.import_rows incoming
     WHERE incoming.run_id=$2 AND incoming.identity=draft.identity) THEN 'rejected' ELSE 'missing' END
    WHERE draft.source_id=$1 AND NOT EXISTS (SELECT 1 FROM supply.import_rows incoming
     WHERE incoming.run_id=$2 AND incoming.identity=draft.identity AND incoming.error IS NULL)`,[s.id,r.id]);
+  report('saving_positions');
   await c.query(`INSERT INTO supply.draft_rows AS draft(source_id,identity,raw_fields,data,brand,category,article_search,purchase_price,rrp,stock,currency,last_import_id,import_change)
    SELECT $2,identity,raw_fields,data,NULLIF(data->>'brand',''),NULLIF(data->>'category',''),article_search,(data->>'purchase_price')::numeric,(data->>'rrp')::numeric,(data->>'stock')::numeric,data->>'currency',$1,'new' FROM supply.import_rows WHERE run_id=$1 AND error IS NULL
    ON CONFLICT(source_id,identity) DO UPDATE SET previous_stock=draft.stock,
@@ -276,6 +320,7 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   const resetMissingStock = Boolean(s.last_import_id && d.reset_missing_stock);
   let zeroedStockRows = 0;
   if (resetMissingStock) {
+   report('resetting_stock');
    // A single transaction replaces present quantities and resets only rows without a valid replacement.
    // Preserve the original fields, the last observation and the catalog link for absent rows.
    const zeroed = await c.query(`UPDATE supply.draft_rows AS draft
@@ -285,10 +330,11 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
                     WHERE incoming.run_id=$2 AND incoming.identity=draft.identity AND incoming.error IS NULL)`, [s.id,r.id]);
    zeroedStockRows = zeroed.rowCount ?? 0;
   }
+  report('updating_history');
   await c.query("UPDATE supply.imports SET status='published',published_at=clock_timestamp(),reset_missing_stock=$2,zeroed_stock_rows=$3 WHERE id=$1",[r.id,resetMissingStock,zeroedStockRows]);
   await c.query('UPDATE supply.sources SET revision=revision+1,last_success_at=clock_timestamp(),last_import_id=$2,supplier_data_at=$3 WHERE id=$1',[s.id,r.id,r.supplier_data_at]);
   await audit(c,a,'supply.import.published','import',r.id);return result(c,r.id);
- });
+ },false);
  route('get','/api/supplier-sources/:id/rows','suppliers.read',async(c,req,_res,actor)=>{
   // Keep the rows, their comparison summary and last-import metadata from the same applied file.
   const s = (await c.query('SELECT * FROM supply.sources WHERE id=$1 FOR SHARE',[uuid.parse(req.params.id)])).rows[0];

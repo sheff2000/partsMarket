@@ -49,14 +49,14 @@ async function targetOwner(c: pg.PoolClient, id: string) { return (await access(
 async function ownersRemain(c: pg.PoolClient) {
   if (!(await c.query(`SELECT 1 FROM staff.users u JOIN staff.user_groups ug ON ug.user_id=u.id JOIN staff.groups g ON g.id=ug.group_id WHERE g.code='super_admin' AND u.status='active' AND u.deleted_at IS NULL LIMIT 1`)).rowCount) fail(409, 'Нужен хотя бы один активный суперадминистратор.');
 }
-async function session(c: pg.PoolClient, req: Request): Promise<Actor> {
+async function session(c: pg.PoolClient, req: Request, touch = true): Promise<Actor> {
   const raw = cookie(req, 'pm_session');
   if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) fail(401, 'Войдите в систему.');
   const row = (await c.query(`SELECT u.id,u.login,u.display_name,s.id AS session_id FROM staff.sessions s JOIN staff.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND s.absolute_expires_at>clock_timestamp() AND s.auth_version=u.auth_version AND u.status='active' AND u.deleted_at IS NULL`, [digest(raw)])).rows[0];
   if (!row) fail(401, 'Войдите в систему.');
   const a = { ...row, sessionId: row.session_id, ...await access(c, row.id) } as Actor;
   if (!a.permissions.includes('admin.access')) fail(403);
-  await c.query(`UPDATE staff.sessions SET last_seen_at=clock_timestamp(),expires_at=least(clock_timestamp()+interval '30 minutes',absolute_expires_at) WHERE id=$1`, [a.sessionId]);
+  if (touch) await c.query(`UPDATE staff.sessions SET last_seen_at=clock_timestamp(),expires_at=least(clock_timestamp()+interval '30 minutes',absolute_expires_at) WHERE id=$1`, [a.sessionId]);
   return a;
 }
 async function issueSession(c: pg.PoolClient, req: Request, id: string, linkId?: string) {
@@ -121,7 +121,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   app.post('/api/supplier-sources/:id/imports/upload', upload('suppliers.import'), express.raw({ type: 'application/octet-stream', limit: '20mb' }));
   app.post('/api/media/parts/:id/upload', upload('catalog.manage'), express.raw({ type: 'application/octet-stream', limit: '12mb',inflate:false }));
   type Action = (c: pg.PoolClient, req: Request, res: Response, a: Actor) => Promise<unknown>;
-  function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true, retries = 0, retryUnique = false) {
+  function route(method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, permission: string | null, action: Action, publicRoute = false, serialize = true, retries = 0, retryUnique = false, touchSession = true) {
     app[method](path, async (req, res) => {
       const c = await pool.connect();
       let actor: Actor | null = null;
@@ -134,7 +134,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
             if (serialize) await c.query('SELECT pg_advisory_xact_lock(742001,2)');
             else if (retries) await c.query('SELECT pg_advisory_xact_lock_shared(742001,2)');
             if (!publicRoute) {
-              actor = await session(c, req);
+              actor = await session(c, req, touchSession);
               if (permission && !actor.permissions.includes(permission)) fail(403);
             }
             delete res.locals.afterCommit;
@@ -279,7 +279,7 @@ export async function createApp(pool: pg.Pool, options: { origin?: string; secur
   route('get', '/api/audit', 'staff.audit.read', async (c) => ({ events: (await c.query(`SELECT e.*,a.login AS actor_login,t.login AS target_login FROM staff.audit_events e LEFT JOIN staff.users a ON a.id=e.actor_user_id LEFT JOIN staff.users t ON t.id::text=CASE WHEN e.resource_type IN ('users','staff.user') THEN e.resource_id ELSE e.details->>'target_user_id' END ORDER BY e.id DESC LIMIT 500`)).rows }));
   registerConfiguration(route,fail,audit);
   registerStorefrontSettings(route,fail,audit);
-  registerSuppliers((method, path, permission, action) => route(method, path, permission, action, false, false), fail, audit);
+  registerSuppliers((method, path, permission, action, touchSession = true) => route(method, path, permission, action, false, false, 0, false, touchSession), fail, audit);
   registerResearch((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit, pool,
     options.research ?? { credentials: { read: async () => '' } });
   registerSpecifications((method, path, permission, action) => route(method, path, permission, action, false, false, 2), fail, audit);
