@@ -230,6 +230,10 @@ function catalogMcpPrompt(host,parts) {
     'Сохраняй только через save_research_draft, по одному блоку за вызов, сначала русский текст, затем украинский. Не утверждай, не публикуй вручную и не запускай платный API магазина. Не передавай внутренние ID, цены или иные внутренние сведения поисковикам. Если подтверждённых оснований для записи нет, сообщи о пробеле и продолжи обработку.',
     'В конце проверь сохранённое через get_part и дай краткий итог по каждой карточке: ссылка, какие блоки исследованы и сохранены, какие использованы из ранее сохранённых результатов, пробелы и препятствия. Не считай незавершённые карточки обработанными.',
   ].join('\n\n');
+  openMcpPrompt(host,'Задание для Codex MCP',`Выбрано карточек — ${parts.length}. Все шесть блоков. Скопируйте задание и вставьте его в чат проекта.`,prompt);
+}
+
+function openMcpPrompt(host,title,description,prompt) {
   const opener=document.activeElement;
   const text=el('textarea',{readOnly:true,value:prompt,rows:12,'aria-label':'Задание для Codex MCP'});
   const status=el('p',{class:'help',role:'status'});
@@ -237,8 +241,8 @@ function catalogMcpPrompt(host,parts) {
     try{await navigator.clipboard.writeText(prompt);status.textContent='Задание скопировано.';copy.textContent='Скопировано';}
     catch{text.focus();text.select();status.textContent='Выделенный текст можно скопировать вручную.';}
   }},'Скопировать задание');
-  const dialog=el('dialog',{class:'pm-image-dialog catalog-mcp-prompt','aria-label':'Задание для Codex MCP',onClose:()=>{dialog.remove();if(opener?.isConnected)opener.focus({preventScroll:true});}},
-    el('h2',{},'Задание для Codex MCP'),el('p',{},`Выбрано карточек — ${parts.length}. Все шесть блоков. Скопируйте задание и вставьте его в чат проекта.`),
+  const dialog=el('dialog',{class:'pm-image-dialog catalog-mcp-prompt','aria-label':title,onClose:()=>{dialog.remove();if(opener?.isConnected)opener.focus({preventScroll:true});}},
+    el('h2',{},title),el('p',{},description),
     text,status,el('div',{class:'actions'},copy,el('button',{type:'button',onClick:()=>dialog.close()},'Закрыть')));
   host.append(dialog);dialog.showModal();text.scrollTop=0;copy.focus();
 }
