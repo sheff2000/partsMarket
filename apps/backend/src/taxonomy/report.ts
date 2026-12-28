@@ -22,7 +22,9 @@ export async function classificationRecommendations(c:pg.PoolClient,items:Assess
 // Group only the latest pending observations by the full type and path set.
 // The group is an aid for the manager. The assessment is still per part.
 export async function classificationGroups(c:pg.PoolClient) {
-  const rows=(await c.query<{part_id:string;snapshot_context:SnapshotReference[]|null}>(`SELECT p.part_id,r.result->'snapshot_context' AS snapshot_context FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id ORDER BY p.part_id`)).rows;
+  const rows=(await c.query<{part_id:string;snapshot_context:SnapshotReference[]|null}>(`SELECT p.part_id,r.result->'snapshot_context' AS snapshot_context FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id
+    WHERE NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.part_id AND d.deferred_at IS NOT NULL)
+    ORDER BY p.part_id`)).rows;
   const groups=new Map<string,{
     proposed_type:string;proposed_paths:string[][];parts:string[];
     ready:number;reasons:Record<string,number>;input_references:SnapshotReference[];

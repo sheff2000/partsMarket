@@ -17,7 +17,8 @@ export async function reworkTypes(c:pg.PoolClient) {
   const hasTerms=(await c.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready;
   return (await c.query(`WITH processed AS (
     SELECT a.type_id,a.part_id FROM taxonomy.part_type_assignments a
-    WHERE a.type_id IS NOT NULL AND (EXISTS (SELECT FROM specs.part_values WHERE part_id=a.part_id)
+    WHERE a.type_id IS NOT NULL AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=a.part_id AND d.deferred_at IS NOT NULL)
+      AND (EXISTS (SELECT FROM specs.part_values WHERE part_id=a.part_id)
       OR EXISTS (SELECT FROM enrichment.runs WHERE part_id=a.part_id AND block='specifications' AND status='completed'))
   ), fields AS (
     SELECT t.type_id,t.parameter_id FROM specs.type_parameters t JOIN specs.active_parameters f ON f.id=t.parameter_id
@@ -25,6 +26,7 @@ export async function reworkTypes(c:pg.PoolClient) {
   ), candidates AS (
     SELECT a.type_id,v.parameter_id FROM taxonomy.part_type_assignments a JOIN specs.checked_values v ON v.part_id=a.part_id
     WHERE a.type_id IS NOT NULL AND NOT v.stale AND v.state='known'
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=a.part_id AND d.deferred_at IS NOT NULL)
     ${hasTerms?'UNION SELECT type_id,parameter_id FROM specs.current_terms WHERE parameter_id IS NOT NULL':''}
   ), suggestions AS (
     SELECT c.type_id,count(DISTINCT c.parameter_id)::int AS total FROM candidates c JOIN specs.active_parameters f ON f.id=c.parameter_id
@@ -66,6 +68,7 @@ export async function inspectRework(c:pg.PoolClient,q:Query) {
     FROM taxonomy.part_type_assignments t JOIN catalog.parts p ON p.id=t.part_id
     JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     WHERE t.type_id=$1 AND ($2::uuid[] IS NULL OR p.id=ANY($2)) AND ($3::uuid IS NULL OR p.id>$3)
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.id AND d.deferred_at IS NOT NULL)
       AND (EXISTS(SELECT FROM specs.part_values WHERE part_id=p.id)
         OR EXISTS(SELECT FROM enrichment.runs WHERE part_id=p.id AND block='specifications' AND status='completed'))
       AND EXISTS(SELECT FROM unnest($4::uuid[]) f(id) WHERE NOT EXISTS
@@ -128,6 +131,7 @@ export async function rework(c:pg.PoolClient,q:Query) {
     FROM taxonomy.part_type_assignments a JOIN specs.checked_values v ON v.part_id=a.part_id
     JOIN specs.active_parameters f ON f.id=v.parameter_id
     WHERE a.type_id=$1 AND NOT f.identification AND NOT v.stale AND v.state='known'
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=a.part_id AND d.deferred_at IS NOT NULL)
     GROUP BY f.id
   ), mapped AS (
     ${hasTerms?'SELECT DISTINCT parameter_id AS id FROM specs.current_terms WHERE type_id=$1 AND parameter_id IS NOT NULL':

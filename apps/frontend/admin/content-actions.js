@@ -14,6 +14,12 @@ const descriptionReviewReasons={
   rolled_back:'Сохранено решение об отмене публикации',
   conflict:'Нужно сверить расхождения',
   incomplete:'Недостаточно сведений для описания',
+  text_pair:'Нужна согласованная пара текстов RU / UA',
+  text_evidence:'Не хватает точного подтверждения сведений текста',
+  text_translation:'Нужно сверить согласованность перевода',
+  text_conflict:'Есть расхождения по тексту или основанию',
+  text_uncertain:'В описании остались неподтверждённые условия',
+  facts_conflict:'Факты описания расходятся с данными карточки',
 };
 
 function descriptionText(copy,language) {
@@ -32,7 +38,7 @@ function descriptionDecision(host,parts,onComplete=renderPage) {
     notice('Выберите до 100 запчастей для проверки описаний.','error');
     return;
   }
-  const endpoint='/api/content/actions',defaultReason='Подтверждённое назначение деталей';
+  const endpoint='/api/content/actions',defaultReason='Подтверждённые сведения о запчастях';
   const title=el('h2',{id:'description-action-title'},'Проверка описаний RU / UA');
   const message=el('div',{class:'notice',role:'status',tabIndex:-1});
   const body=el('div',{class:'spec-report'});

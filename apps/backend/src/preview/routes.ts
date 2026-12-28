@@ -64,9 +64,9 @@ export const eligibleMedia=`decision IN ('exact','reference') AND rights='allowe
 export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false) {
   await c.query('SET LOCAL jit=off');
   const languages=await editions(c,id,key);
-  const info=(await c.query(`SELECT t.name AS type,EXISTS(SELECT FROM taxonomy.pending WHERE part_id=$1) AS pending
-    FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
-    LEFT JOIN taxonomy.part_types t ON t.id=a.type_id WHERE p.id=$1`,[id])).rows[0];
+  const info=(await c.query(`SELECT t.name AS type,EXISTS(SELECT FROM taxonomy.pending WHERE part_id=$1) AS pending,
+    d.deferred_at,d.reason AS deferred_reason FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
+    LEFT JOIN taxonomy.part_types t ON t.id=a.type_id LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id WHERE p.id=$1`,[id])).rows[0];
   const paths=(await c.query(`WITH RECURSIVE paths AS (
     SELECT c.parent_id,ARRAY[c.id] AS ids,ARRAY[c.name] AS path,a.is_primary FROM taxonomy.part_categories a
     JOIN ${storefront?'taxonomy.published_categories':'taxonomy.categories'} c ON c.id=a.category_id WHERE a.part_id=$1
@@ -113,14 +113,19 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
       r.decision='confirmed' AND (r.opposed OR r.owner_key=r.other_key) AS conflict,change.public_text
     FROM relations.resolved_claims r LEFT JOIN relations.changes change ON change.claim_id=r.id AND change.revision_after=r.revision
     WHERE (r.part_id=$1 OR r.target_id=$1) AND r.decision<>'rejected'
-  ) SELECT e.*,coalesce(b.name,e.reference_brand) AS brand,coalesce(n.number,e.reference_number) AS number,
+  ) SELECT e.*,
+    CASE WHEN $2 AND d.part_id IS NOT NULL THEN e.reference_brand ELSE coalesce(b.name,e.reference_brand) END AS brand,
+    CASE WHEN $2 AND d.part_id IS NOT NULL THEN e.reference_number ELSE coalesce(n.number,e.reference_number) END AS number,
+    ($2 AND d.part_id IS NOT NULL) AS other_deferred,
     labels.ru,labels.uk
     FROM edges e LEFT JOIN catalog.parts t ON t.id=e.other LEFT JOIN catalog.brands b ON b.id=t.brand_id
     LEFT JOIN catalog.part_numbers n ON n.id=t.primary_number_id
+    LEFT JOIN catalog.part_deferrals d ON d.part_id=e.other AND d.deferred_at IS NOT NULL
     LEFT JOIN LATERAL (
       SELECT max(x.name) FILTER (WHERE x.language='ru') AS ru,max(x.name) FILTER (WHERE x.language='uk') AS uk
       FROM content.published_copies x WHERE x.part_id=e.other
-    ) labels ON true ORDER BY e.kind,b.name,n.number,e.conditions,e.quantity,e.incoming`,[id])).rows;
+    ) labels ON true WHERE NOT $2 OR d.part_id IS NULL OR NOT e.incoming
+    ORDER BY e.kind,b.name,n.number,e.conditions,e.quantity,e.incoming`,[id,storefront])).rows;
 
   const stats=(rows:pg.QueryResultRow[])=>({
     pending:rows.filter(r=>r.pending && !r.stale).length,stale:rows.filter(r=>r.stale).length,
@@ -159,9 +164,9 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
       public_text ? {make,model,year_from,year_to,verdict,certainty,details:{},generation:'',modification:'',market:'',note:'',
         compatibility:{ru:public_text.ru,uk:public_text.uk}} :
         {make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty}),
-    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,ru,public_text})=>
+    relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,other_deferred,ru,public_text})=>
       ({kind,brand,number,incoming,conditions:public_text?.ru??conditions,quantity,...(public_text?{conditions_uk:public_text.uk}:{}),
-        ...(ru?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other}:{})})),
+        ...(ru&&!other_deferred?{name:ru}:{}),...(storefront || kind==='original'?{part_id:other_deferred?null:other}:{})})),
   };
   const review={
     classification:{pending:Number(info.pending)},specifications:{...stats(specs),conflicts:conflicts.length,parameters:conflicts,proposal:!!proposalItems.length},
@@ -170,8 +175,9 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
   const literalParameters=specs.filter(r=>r.identification&&r.global_aliases?.some((name:string)=>
     ['Производитель','Заводское название'].includes(name))).map(r=>r.name);
-  const {uk,translations}=await localize(c,id,card,related.map(r=>r.uk),related.map(r=>r.public_text?.uk),literalParameters);
+  const {uk,translations}=await localize(c,id,card,related.map(r=>r.other_deferred?'':r.uk),related.map(r=>r.public_text?.uk),literalParameters);
   return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,translations,
+    ...(storefront?{}:{deferred_at:info.deferred_at,deferred_reason:info.deferred_reason}),
     languages:languages.map(l=>{
       const ua=l.language==='uk',localized=ua?uk:card;
       const checks={text:!!l.copy,type:!!localized.type,category:!!localized.paths.length,specifications:!!localized.specifications.length};

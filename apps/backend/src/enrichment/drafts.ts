@@ -38,7 +38,9 @@ export async function recentVocabulary(db:pg.Pool|pg.PoolClient,partId:string,di
   const result=await db.query(`SELECT r.result->>'part_type' AS part_type,
       r.result->'category_paths' AS category_paths,r.result->'anchors' AS anchors
     FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id
-    WHERE p.part_id<>$1 ORDER BY (r.batch_id=$2::uuid) DESC NULLS LAST,r.started_at DESC,r.id DESC LIMIT 60`,[partId,batchId]);
+    WHERE p.part_id<>$1
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.part_id AND d.deferred_at IS NOT NULL)
+    ORDER BY (r.batch_id=$2::uuid) DESC NULLS LAST,r.started_at DESC,r.id DESC LIMIT 60`,[partId,batchId]);
   if(!result.rowCount) return {types:[],paths:[]};
   const resolve = await pathResolver(db,dict.nodes);
   const types=result.rows.map(r=>r.part_type).filter(safeLabel);

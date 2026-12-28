@@ -12,8 +12,21 @@ async function partContentBlock(part, actions, requestedLanguage) {
   const host = el('div', { class: 'part-content' });
   const status = el('p', { role:'status',class:'pm-feedback' });
   const byLanguage = key => data.texts.find(t => t.language === key);
+  function generatedReferences() {
+    const generated=data.generated;
+    return generated?.source_refs?.length ? generated.source_refs
+      : generated?.source_id ? [{id:generated.source_id,revision:generated.source_revision}] : [];
+  }
+  function generatedHeading(generated) {
+    if(!generated.active)return 'Автоматический вариант · сейчас скрыт';
+    return part.deferred_at?'Автоописание · карточка скрыта на витрине':'Описание на витрине · автоматически';
+  }
+  actions.refreshDeferral=()=>{
+    const summary=host.querySelector('.pm-generated-copy>summary');
+    if(summary&&data.generated)summary.textContent=generatedHeading(data.generated);
+  };
   actions.identityText=key=>data.generated?.active && data.generated[key]?
-    {...data.generated[key],generated:true,sources:[{id:data.generated.source_id,revision:data.generated.source_revision}]}:
+    {...data.generated[key],generated:true,sources:generatedReferences()}:
     byLanguage(key);
   const pending = data.texts.filter(t => partLanguages[t.language] && t.status !== 'reviewed')
     .sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
@@ -39,13 +52,15 @@ async function partContentBlock(part, actions, requestedLanguage) {
     const copy=generated?.[lang];
     if(!copy) return null;
     return el('details',{class:'pm-generated-copy',open:generated.active},
-      el('summary',{},generated.active?'Описание на витрине · автоматически':'Автоматический вариант · сейчас скрыт'),
+      el('summary',{},generatedHeading(generated)),
+      generated.mode==='research'?el('p',{class:'help'},'Сформировано по подтверждённым сведениям исследования этой запчасти.'):null,
       descriptionText(copy,lang),
       manage && generated.active?el('div',{class:'actions'},
         button('В ручной редактор',()=>{
           if(!clearToSwitch()) return;
-          const source=data.sources.find(s=>s.id===generated.source_id);
-          render({...copy,aliases:row?.aliases||[],urls:source?[source.url]:[]});
+          const refs=generatedReferences();
+          const sources=data.sources.filter(s=>refs.some(r=>r.id===s.id&&r.revision===s.revision));
+          render({...copy,aliases:row?.aliases||[],urls:sources.map(s=>s.url)});
           status.textContent='Автоматический вариант перенесён в редактор. Сохраните или отмените правки.';
           host.querySelector('[name=name]')?.focus();
         })):null);
@@ -99,6 +114,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
     const row = byLanguage(lang);
     const value = suggestion || row || {};
     const choices = new Map();
+    const autoRefs=data.generated?.active?generatedReferences():[];
     const rail = el('aside',{ class:'pm-sources' },el('h3',{},'Источники · ',data.sources.length),
       el('p',{ class:'muted' },'Ссылки из поиска добавляются сами. Отметьте только те, которые проверили и использовали.'));
     for (const s of data.sources) {
@@ -112,9 +128,11 @@ async function partContentBlock(part, actions, requestedLanguage) {
           if(manual) manual.open=true;
         } });
       choices.set(s.id,check);
+      const inAuto=autoRefs.some(r=>r.id===s.id&&r.revision===s.revision);
       const entry = el('article',{},el('div',{ class:'pm-source-head' },check,sourceLink(s)),
         el('div',{ class:'help' },new URL(s.url).hostname,' · ',s.stale ? 'Нужна сверка номера' :
-          s.decision === 'accepted' ? 'Проверен' : s.decision === 'rejected' ? 'Отклонён' : 'На проверке'),
+          s.decision === 'accepted' ? 'Проверен' : s.decision === 'rejected' ? 'Отклонён' : 'На проверке',
+          inAuto?' · Использован в автоописании':''),
         el('details',{},el('summary',{},s.original_name || 'Сведения'),el('div',{class:'content-copy'},s.findings),
           el('p',{class:'help'},s.run_id ? 'ИИ · ' : '',s.author,' · ',date(s.recorded_at),s.review_note ? ' · '+s.review_note : ''),
           manage ? el('div',{ class:'actions' },button(s.decision==='rejected'?'Исправить и вернуть':'Изменить',()=> {

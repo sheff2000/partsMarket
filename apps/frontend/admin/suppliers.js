@@ -562,7 +562,7 @@ async function supplierRowCatalogEditor(host, rowId, refresh) {
   create.append(el('div', { class: 'actions' }, createButton));
   content.append(el('h3', {}, 'Создание по данным строки'), create);
   const found = el('div'), search = el('form', { onSubmit: event => { event.preventDefault(); submit(search, async () => {
-    const values = formValues(search), params = new URLSearchParams({ page: '1', page_size: '50' });
+    const values = formValues(search), params = new URLSearchParams({ page: '1', page_size: '50', include_deferred:'1' });
     if (values.search_name) params.set('name', values.search_name);
     if (values.search_number) params.set('number', values.search_number);
     if (values.search_brand === 'same' && info.brand) params.set('brand_id', info.brand.id);

@@ -73,7 +73,7 @@ export async function readContent(c: pg.PoolClient, id: string, identity: Identi
 }
 
 export async function readGeneratedCopy(c:pg.PoolClient,id:string) {
-  return (await c.query(`SELECT g.revision,g.type_name,g.template_revision,g.ru,g.uk,g.source_id,g.source_revision,g.updated_at,
+  return (await c.query(`SELECT g.revision,g.type_name,g.template_revision,g.ru,g.uk,g.source_id,g.source_revision,g.updated_at,g.mode,g.source_refs,
     active.part_id IS NOT NULL AS active,g.active AS stored_active
     FROM content.generated_copies g LEFT JOIN content.active_generated_copies active USING(part_id)
     WHERE g.part_id=$1`,[id])).rows[0]??null;

@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, rmdir } from 'node:fs/promises';
 import { startBridge } from '../src/mcp/bridge.js';
-import { card as mcpCard } from '../src/mcp/read.js';
+import { card as mcpCard, list as mcpList } from '../src/mcp/read.js';
 import { typeSocket } from '../src/mcp/contract.js';
 import { contextFor, dictionary, recentPaths, draftValues, recordSources } from '../src/enrichment/drafts.js';
 import { vehicleVocabulary } from '../src/fitment/vocabulary.js';
@@ -2888,7 +2888,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await record(active,'relations','failed');
     await record(active,'text','running');
     const q={brand_id,counts:1,page_size:1};
-    const counts={all:6,empty:1,running:1,working:2,stale:0,failed:1};
+    const counts={all:6,empty:1,running:1,working:2,stale:0,failed:1,deferred:0};
     const workCounts={complete:1,review:1,partial:1,classification:0,specifications:0,media:1,fitment:0,relations:0,text:1};
     const second=await list({...q,page:2});
     assert.equal(second.parts.length,1);
@@ -4226,4 +4226,126 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     assert.ok(!(await batchHints(pool,{id:first.run,part_id:first.p.id,batch_id:batch},await vocabulary(pool,first.p.id)))
       .some(field=>deletedLabels.includes(field.name)));
   });
+  it('defers and restores a card without changing its data, excluding it from work queues and the storefront',async()=>{
+    const p=await part(undefined,'DEFER-001','Deferred private identity',['DEFER-ALT']);
+    const a=await part(p.brand_id,'DEFER-002'),b=await part(p.brand_id,'DEFER-003');
+    const root=await category('Deferred private category');
+    const type=ok(await owner.request(tax+'/types','POST',{name:'Deferred private type',category_ids:[root.id]})).type;
+    ok(await classify(p,'0',type.id,[root.id],root.id));
+    const source=await confirmed(p);
+    ok(await owner.request(contentPath(p)+'/texts/ru','PUT',{...translation(p,[source]),finish:true,name:'Deferred public copy'}));
+    ok(await owner.request(contentPath(a)+'/texts/ru','PUT',translation(a)));
+    ok(await owner.request(contentPath(b)+'/texts/ru','PUT',translation(b)));
+    ok(await owner.request(relationPath(a),'PUT',{...relationBody(a,p,'alternative'),
+      relation:{...relationBody(a,p,'alternative').relation,number:'DEFER-ALT'}}));
+    ok(await owner.request(relationPath(p),'PUT',relationBody(p,b,'alternative')));
+    ok(await owner.request('/api/fitment/parts/'+p.id,'PUT',{...basis(p),revision:'0',decision:'confirmed',
+      url:'https://example.org/'+randomUUID(),whole_year:true,claim:{...vehicleClaim,make:'Deferred auto',model:'Deferred model',
+        generation:'',modification:'',market:'',engine:'',note:'',production_from:'',production_to:''}}));
+    const base='/api/media/parts/'+p.id;
+    const file=await sharp({create:{width:220,height:150,channels:3,background:'blue'}}).png().toBuffer();
+    const {id:photo}=ok(await owner.request(base+'/upload?'+new URLSearchParams({...basis(p),caption:'Фото',kind:'photo'}),'POST',file));
+    ok(await owner.request(base,'PUT',{...basis(p),id:photo,revision:'1',kind:'photo',caption:'Фото',
+      decision:'exact',rights:'allowed',rights_note:'Allowed for test'}));
+    const publicRead=async(params:Json)=>{
+      const c=await pool.connect();
+      try { await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'); return await storefront(c,storeQuery.parse(params)); }
+      finally { await c.query('ROLLBACK'); c.release(); }
+    };
+    const initial=await publicRead({part:p.id});
+    assert.ok(initial?.card?.copy);
+    assert.equal((await publicRead({q:p.brand_name}))?.total,3);
+    assert.equal((await publicRead({cat:root.id}))?.total,1);
+    const car=(await publicRead({q:'DEFER-001'}))?.cars?.find(row=>row.make==='Deferred auto');
+    assert.ok(car);
+    assert.equal((await publicRead({car:car.id}))?.total,1);
+    assert.ok((await publicRead({part:b.id}))?.card?.relations.some(r=>r.part_id===p.id));
+    const drafts=ok(await owner.request(contentPath(p)));
+    const original=await detail(p.id);
+    const filter={brand_id:p.brand_id,counts:1};
+    const deferral='/api/catalog/parts/'+p.id+'/deferral';
+    const body={deferred:true,reason:'Нужна дополнительная идентификация',revision:'0'};
+    const reader=(await employee(['admin.access','catalog.read'])).browser;
+    status(await reader.request(deferral,'PUT',body),403);
+    status(await owner.request(deferral,'PUT',body,{csrf:false}),403);
+    status(await owner.request(deferral,'PUT',{...body,reason:'a'.repeat(501)}),400);
+    const held=ok(await owner.request(deferral,'PUT',body)).part;
+    assert.equal(held.revision,original.revision);
+    assert.equal(held.deferral_revision,'1');
+    assert.equal(held.deferred_reason,body.reason);
+    assert.equal(held.deferred_by,ownerId);
+    assert.equal(held.deferred_by_name,'Synthetic catalog owner');
+    assert.ok(held.deferred_at);
+    assert.equal((await detail(p.id)).deferred_at,held.deferred_at);
+    status(await owner.request(deferral,'PUT',body),409);
+    assert.equal(ok(await owner.request(deferral,'PUT',{...body,revision:'1'})).part.deferral_revision,'1');
+    assert.equal((await list(filter)).total,2);
+    assert.equal((await list(filter)).progress_counts.deferred,1);
+    assert.equal((await list(filter)).progress_counts.all,2);
+    assert.deepEqual((await list({...filter,progress:'deferred'})).parts.map((r:Json)=>r.id),[p.id]);
+    assert.equal((await list({brand_id:p.brand_id,include_deferred:1})).total,3);
+    assert.deepEqual(new Set((await list({...filter,progress:'working'})).parts.map((r:Json)=>r.id)),new Set([a.id,b.id]));
+    const neighbor=await list({brand_id:p.brand_id,progress:'working',around:a.id});
+    assert.equal((neighbor.previous??neighbor.next).id,b.id);
+
+    const adminPreview=await preview(p);
+    assert.equal(adminPreview.deferred_at,held.deferred_at);
+    assert.equal(adminPreview.deferred_reason,held.deferred_reason);
+    assert.equal(adminPreview.card.media.length,1);
+    assert.deepEqual(ok(await owner.request(contentPath(p))),drafts);
+    assert.equal(await publicRead({part:p.id}),undefined);
+    const searched=await publicRead({q:'DEFER-ALT'});
+    assert.equal(searched?.total,0);
+    assert.deepEqual(searched?.brands,[]);
+    assert.deepEqual(searched?.types,[]);
+    assert.deepEqual(searched?.categories,[]);
+    assert.equal((await publicRead({q:p.brand_name}))?.total,2);
+    assert.equal((await publicRead({cat:root.id}))?.total,0);
+    assert.equal((await publicRead({car:car.id}))?.total,0);
+    assert.ok(!(await publicRead({}))?.cars?.some(row=>row.id===car.id));
+    const out=(await publicRead({part:a.id}))?.card?.relations[0];
+    assert.equal(out?.number,'DEFER-ALT');
+    assert.equal(out?.part_id,null);
+    assert.ok(!(await publicRead({part:b.id}))?.card?.relations.length);
+
+    const c=await pool.connect();
+    try {
+      assert.equal(await publicImage(c,p.id,photo,false),undefined);
+      assert.equal(await publicImage(c,p.id,photo,true),undefined);
+      assert.equal((await mcpList(c,{brand:p.brand_name,block:'media'},true)).items.some(row=>row.id===p.id),false);
+      assert.equal((await mcpList(c,{brand:p.brand_name,number:'DEFER-001'},false)).items[0]?.deferred,true);
+      await c.query('BEGIN');
+      assert.ok((await mcpCard(c,p.id,false)).deferred_at);
+      await c.query('ROLLBACK');
+    } finally { c.release(); }
+
+    // The already selected article is not sent to the research service after deferral.
+    // The test provider uses only in-memory mock credentials and responses.
+    researchKey='sk-test-only';
+    await db.query("UPDATE enrichment.settings SET enabled=true,model='gpt-5.4-mini',daily_limit=1000000");
+    const settings=ok(await owner.request('/api/research/settings'));
+    const requestsBefore=researchRequests.length;
+    const queued=ok(await owner.request('/api/research/batch','POST',{block:'relations',
+      settings_revision:settings.revision,parts:[{id:p.id,...basis(p)}]}));
+    assert.equal(queued.count,0);
+    assert.match(queued.skipped[0].reason,/отложена/);
+    assert.equal(researchRequests.length,requestsBefore);
+
+    const restored=ok(await owner.request(deferral,'PUT',{deferred:false,revision:'1',reason:'Проверено'})).part;
+    assert.equal(restored.deferred_at,null);
+    assert.equal(restored.deferred_by,null);
+    assert.equal(restored.deferred_reason,null);
+    assert.equal(restored.deferral_revision,'2');
+    assert.equal(restored.revision,original.revision);
+    assert.deepEqual(await publicRead({part:p.id}),initial);
+    assert.equal((await publicRead({cat:root.id}))?.total,1);
+    assert.equal((await list(filter)).total,3);
+    assert.equal((await list({...filter,progress:'deferred'})).total,0);
+    assert.equal((await preview(p)).deferred_at,null);
+    const history=(await db.query("SELECT event_code,actor_user_id,details FROM staff.audit_events WHERE resource_id=$1 AND event_code IN ('catalog.part.deferred','catalog.part.restored') ORDER BY occurred_at",[p.id])).rows;
+    assert.deepEqual(history.map(row=>row.event_code),['catalog.part.deferred','catalog.part.restored']);
+    assert.equal(history[0].actor_user_id,ownerId);
+    assert.equal(history[1].details.reason,'Проверено');
+  });
+
 });

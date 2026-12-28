@@ -58,7 +58,8 @@ async function project(c:pg.PoolClient,key:Row,lang:string) {
 export async function image(c:pg.PoolClient,id:string,item:string,thumb:boolean) {
   return (await c.query(`SELECT ${thumb?'f.thumbnail':'f.image'} bytes FROM (
     SELECT file_digest FROM media.gallery_items WHERE part_id=$1 AND id=$2 AND NOT stale AND ${eligibleMedia}
-  ) i JOIN media.files f ON f.digest=i.file_digest`,[id,item])).rows[0]?.bytes;
+  ) i JOIN media.files f ON f.digest=i.file_digest
+    JOIN catalog.public_parts p ON p.id=$1`,[id,item])).rows[0]?.bytes;
 }
 
 // The list never loads full previews, supplier records, editorial notes or image bytes.
@@ -78,7 +79,7 @@ const selection=`WITH RECURSIVE names AS MATERIALIZED (
       AND tr.part_id IS NULL AND tr.context='Тип детали' AND tr.source=t.name
   ), matched AS MATERIALIZED (
     SELECT p.id,b.name brand,n.number,x.uk,x.ru,k.type,k.original,m.score
-    FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
+    FROM catalog.public_parts p JOIN catalog.brands b ON b.id=p.brand_id
     JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     LEFT JOIN names x ON x.part_id=p.id LEFT JOIN numbers m ON m.part_id=p.id
     LEFT JOIN taxonomy.part_type_assignments t ON t.part_id=p.id LEFT JOIN kinds k ON k.id=t.type_id
@@ -94,7 +95,7 @@ async function specifications(c:pg.PoolClient,args:SelectionArgs) {
   // Without a text search the facets need only the selected vehicle's part IDs.
   const [search,lang,partIds]=args;
   const source=search?selection:`WITH matched AS (
-    SELECT p.id,b.name AS brand,n.number FROM catalog.parts p
+    SELECT p.id,b.name AS brand,n.number FROM catalog.public_parts p
     JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     WHERE ($1::uuid[] IS NULL OR p.id=ANY($1))
   )`;
@@ -145,7 +146,7 @@ export async function catalog(c:pg.PoolClient,q:Query) {
   await c.query('SET LOCAL jit=off');
   if(q.part) {
     const key=(await c.query(`SELECT p.id,p.brand_id,b.name brand_name,n.number,
-      p.revision part_revision,b.revision brand_revision FROM catalog.parts p
+      p.revision part_revision,b.revision brand_revision FROM catalog.public_parts p
       JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
       WHERE p.id=$1`,[q.part])).rows[0];
     if(!key) return;

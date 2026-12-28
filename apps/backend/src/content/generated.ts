@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import type { Fail } from '../catalog/routes.js';
 import { fingerprint } from '../taxonomy/tree.js';
+import { researchCopies, type SourceRef, type FitmentRef, type SpecificationRef, type ResearchPair } from './research-copy.js';
 import { renderTypeTemplate, type GeneratedCopy, type TemplatePayload } from './template-copy.js';
 export type { LocalizedCopy, GeneratedCopy } from './template-copy.js';
 
-export const generatedCopyRule='generated-copy-v2';
+export const generatedCopyRule='generated-copy-v3';
 type Client=pg.PoolClient;
 type Outcome='ready'|'review'|'none';
 type Row={
@@ -17,10 +19,16 @@ type Row={
   manual_ru_safe:boolean;manual_uk_safe:boolean;
   template_revision:string|null;template_actor_id:string|null;template_payload:TemplatePayload|null;
   generated_revision:string|null;generated_active:boolean|null;generated_visible:boolean;
-  generated_template_revision:string|null;generated_pins_current:boolean;
+  generated_template_revision:string|null;generated_pins_current:boolean;generated_base_current:boolean;
+  generated_mode:'research'|'template'|null;generated_source_refs:SourceRef[]|null;generated_fitment_refs:FitmentRef[]|null;generated_specification_refs:SpecificationRef[]|null;
+  generated_ru_run:string|null;generated_uk_run:string|null;generated_ru:GeneratedCopy['ru']|null;generated_uk:GeneratedCopy['uk']|null;
+  generated_manual_ru_revision:string|null;generated_manual_uk_revision:string|null;
+
 };
 export type GeneratedAssessment=Omit<Row,'manual_ru_safe'|'manual_uk_safe'|'evidence_current'|'classification_conflict'|'running_text'|'dismissed_text'|'generated_pins_current'|'template_payload'> & {
   token:string;outcome:Outcome;reasons:string[];copy:GeneratedCopy|null;refresh:boolean;
+  mode:'research'|'template';source_refs:SourceRef[];fitment_refs:FitmentRef[];specification_refs:SpecificationRef[];
+  research_ru_run_id:string|null;research_uk_run_id:string|null;research_actor_id:string|null;
 };
 
 // An editorial row remains an automatic draft only when it can still be tied
@@ -76,7 +84,7 @@ SELECT p.part_id,p.part_revision,p.brand_id,p.brand,p.brand_revision,p.number,
     AND s.decision<>'rejected' AND s.brand_id=p.brand_id AND catalog.strict_key(s.brand_name)=catalog.strict_key(p.brand)
     AND catalog.strict_key(s.number)=p.strict_key,false) AS evidence_current,
   EXISTS(SELECT FROM taxonomy.pending pending JOIN enrichment.runs later ON later.id=pending.run_id
-    WHERE pending.part_id=p.part_id AND pending.run_id<>r.id AND
+    WHERE pending.part_id=p.part_id AND t.id IS NOT NULL AND pending.run_id IS DISTINCT FROM r.id AND
       NOT (
         catalog.strict_key(coalesce(later.result->>'part_type',''))=catalog.strict_key(t.name)
         OR EXISTS(SELECT FROM taxonomy.type_aliases alias WHERE alias.type_id=t.id
@@ -96,7 +104,14 @@ SELECT p.part_id,p.part_revision,p.brand_id,p.brand,p.brand_revision,p.number,
   CASE WHEN tpl.approved_type_name=t.name THEN tpl.approved_by END AS template_actor_id,
   CASE WHEN tpl.approved_type_name=t.name THEN tpl.approved END AS template_payload,
   gc.revision AS generated_revision,gc.active AS generated_active,gc.template_revision AS generated_template_revision,
-  active.part_id IS NOT NULL AS generated_visible,
+  active.part_id IS NOT NULL AS generated_visible,gc.mode AS generated_mode,gc.source_refs AS generated_source_refs,
+  gc.fitment_refs AS generated_fitment_refs,gc.specification_refs AS generated_specification_refs,gc.research_ru_run_id AS generated_ru_run,gc.research_uk_run_id AS generated_uk_run,
+  gc.ru AS generated_ru,gc.uk AS generated_uk,gc.manual_ru_revision AS generated_manual_ru_revision,
+  gc.manual_uk_revision AS generated_manual_uk_revision,
+  coalesce(gc.type_id=a.type_id AND gc.type_name=t.name AND gc.type_revision=t.revision
+    AND gc.assignment_revision=a.revision AND gc.classification_run_id=r.id
+    AND gc.part_revision=p.part_revision AND gc.brand_id=p.brand_id AND gc.brand_revision=p.brand_revision
+    AND gc.brand=p.brand AND gc.number=p.number AND gc.source_id=s.id AND gc.source_revision=s.revision,false) AS generated_base_current,
   coalesce(gc.type_id=a.type_id AND gc.type_name=t.name AND gc.type_revision=t.revision
     AND gc.assignment_revision=a.revision AND gc.classification_run_id=r.id
     AND gc.part_revision=p.part_revision AND gc.brand_id=p.brand_id AND gc.brand_revision=p.brand_revision
@@ -118,16 +133,50 @@ LEFT JOIN content.active_generated_copies active ON active.part_id=p.part_id ORD
 // A refresh is a new journalled generation using already checked identity,
 // classification and source pins. A manual edit or explicit cancellation can
 // never be reversed by approving new wording for a type.
-function assess(row:Row):GeneratedAssessment {
+function assess(row:Row,research?:{pair:ResearchPair|null;reasons:string[]}):GeneratedAssessment {
   const {manual_ru_safe,manual_uk_safe,evidence_current,classification_conflict,running_text,dismissed_text,
     generated_pins_current,template_payload,...facts}=row;
-  const item:GeneratedAssessment={...facts,token:'',outcome:'review',reasons:[],copy:null,refresh:false};
+  const item:GeneratedAssessment={...facts,token:'',outcome:'review',reasons:[],copy:null,refresh:false,
+    mode:'template',source_refs:[],fitment_refs:[],specification_refs:[],research_ru_run_id:null,research_uk_run_id:null,research_actor_id:null};
   const generated=row.generated_revision!==null;
   const hasNewTemplate=row.template_revision!==null &&
     (row.generated_template_revision===null || BigInt(row.template_revision)>BigInt(row.generated_template_revision));
   if(generated && !row.generated_active) {
     item.outcome='none';
     item.reasons.push('rolled_back');
+  } else if(research?.pair) {
+    const pair=research.pair;
+    item.mode='research';
+    item.copy=pair.copy;
+    item.source_refs=pair.sourceRefs;
+    item.fitment_refs=pair.fitmentRefs;
+    item.specification_refs=pair.specificationRefs;
+    item.source_id=pair.sourceRefs[0]!.id;
+    item.source_revision=pair.sourceRefs[0]!.revision;
+    item.research_ru_run_id=pair.ruRun;
+    item.research_uk_run_id=pair.ukRun;
+    item.research_actor_id=pair.actor;
+    if(classification_conflict) item.reasons.push('classification_conflict');
+    if(!manual_ru_safe||!manual_uk_safe||dismissed_text)item.reasons.push('protected');
+    if(running_text)item.reasons.push('running');
+    if(generated&&row.generated_mode==='research') {
+      if(!row.generated_visible||pair.ruRun!==row.generated_ru_run||pair.ukRun!==row.generated_uk_run)
+        item.reasons.push('generated_stale');
+      else if(isDeepStrictEqual([row.generated_ru,row.generated_uk,row.generated_source_refs,row.generated_fitment_refs,row.generated_specification_refs],
+        [pair.copy.ru,pair.copy.uk,pair.sourceRefs,pair.fitmentRefs,pair.specificationRefs])&&!item.reasons.length) {
+        item.outcome='none';
+        item.reasons.push('generated');
+      }
+    }
+    if(generated&&row.generated_mode==='template'&&(!row.generated_base_current||!row.template_revision||!evidence_current||
+      (row.generated_manual_ru_revision!==null&&row.generated_manual_ru_revision!==row.manual_ru_revision)||
+      (row.generated_manual_uk_revision!==null&&row.generated_manual_uk_revision!==row.manual_uk_revision)))
+      item.reasons.push('generated_stale');
+    if(!item.reasons.length) {item.outcome='ready';item.refresh=generated;}
+  } else if(generated && row.generated_mode==='research') {
+    item.mode='research';
+    item.outcome=row.generated_visible?'none':'review';
+    item.reasons.push(row.generated_visible?'generated':'generated_stale');
   } else if(generated && !hasNewTemplate) {
     item.outcome=row.generated_visible?'none':'review';
     item.reasons.push(row.generated_visible?'generated':row.template_revision===null?'template':'generated_stale');
@@ -140,6 +189,10 @@ function assess(row:Row):GeneratedAssessment {
     if(generated && !generated_pins_current) item.reasons.push('generated_stale');
     item.copy=row.template_revision && template_payload?renderTypeTemplate(template_payload):null;
     if(row.type_id && !item.copy) item.reasons.push('template');
+    if(research?.reasons.some(r=>['facts_conflict','text_uncertain','text_translation'].includes(r)))
+      item.reasons.push(...research.reasons.filter(r=>!item.reasons.includes(r)));
+    if(!item.copy&&research?.reasons)item.reasons.push(...research.reasons.filter(reason=>!item.reasons.includes(reason)));
+    if(item.source_id&&item.source_revision)item.source_refs=[{id:item.source_id,revision:item.source_revision}];
     if(!item.reasons.length) {
       item.outcome='ready';
       item.refresh=generated;
@@ -155,9 +208,10 @@ export async function planGeneratedCopies(c:Client,parts:string[],override?:Temp
   await c.query('SET LOCAL jit=off');
   const selection=[...new Set(parts)].sort();
   const rows=(await c.query<Row>(observations,[selection])).rows;
+  const research=await researchCopies(c,selection);
   const items=rows.map(row=>assess(override && row.type_id===override.type_id?{
     ...row,template_revision:override.revision,template_payload:override.payload,template_actor_id:override.actor_id,
-  }:row));
+  }:row,research.get(row.part_id)));
   const summary={parts:selection.length,ready:0,review:0,none:selection.length-items.length,refresh:0};
   for(const item of items) {
     summary[item.outcome]++;
@@ -185,7 +239,7 @@ async function lock(c:Client,parts:string[],fail:Fail) {
   if(selected.rowCount!==parts.length || selected.rows.some(row=>!brandIds.has(row.brand_id))) fail(409,'Детали изменились. Повторите расчёт.');
   await c.query(`SELECT id FROM taxonomy.part_types WHERE id IN (SELECT type_id FROM taxonomy.part_type_assignments
     WHERE part_id=ANY($1::uuid[])) ORDER BY id FOR SHARE`,[parts]);
-  await c.query(`SELECT id FROM enrichment.runs WHERE part_id=ANY($1::uuid[]) AND block IN ('classification','text','translation')
+  await c.query(`SELECT id FROM enrichment.runs WHERE part_id=ANY($1::uuid[]) AND block IN ('classification','text','translation','fitment')
     ORDER BY id FOR SHARE`,[parts]);
   await c.query(`SELECT id FROM evidence.part_sources WHERE part_id=ANY($1::uuid[]) ORDER BY id FOR SHARE`,[parts]);
 }
@@ -218,31 +272,39 @@ async function commit(c:Client,id:string,actor:string,method:string,request:obje
   const result={action_id:id,applied:ready.length,skipped:items.length-ready.length};
   await record(c,id,actor,method,request,result);
   for(const item of ready) {
-    if(!item.type_id||!item.type_name||!item.assignment_revision||!item.type_revision||!item.source_id||!item.source_revision||
-      !item.classification_run_id||!item.copy||!item.template_revision) throw new Error('Incomplete generated copy assessment');
+    if(!item.source_id||!item.source_revision||!item.copy||
+      (item.mode==='research'&&(!item.research_ru_run_id||!item.research_uk_run_id))||
+      (item.mode==='template'&&(!item.type_id||!item.type_name||!item.type_revision||!item.assignment_revision||
+        !item.classification_run_id||!item.template_revision))) throw new Error('Incomplete generated copy assessment');
+    const params=[item.part_id,item.type_id,item.type_name,item.type_revision,item.assignment_revision,
+      item.mode==='template'?item.classification_run_id:null,item.part_revision,item.brand_id,item.brand_revision,item.brand,item.number,
+      item.source_id,item.source_revision,item.manual_ru_revision,item.manual_uk_revision,item.copy.ru,item.copy.uk,id,actor,
+      item.mode==='template'?item.template_revision:null,item.mode,item.research_ru_run_id,item.research_uk_run_id,
+      JSON.stringify(item.source_refs),JSON.stringify(item.fitment_refs),JSON.stringify(item.specification_refs)];
     if(item.refresh) {
       const updated=await c.query(`WITH before_row AS MATERIALIZED (
-        SELECT * FROM content.generated_copies WHERE part_id=$1 AND active AND revision=$2
-          AND template_revision IS NOT DISTINCT FROM $3::bigint FOR UPDATE
+        SELECT * FROM content.generated_copies WHERE part_id=$1 AND active AND revision=$27 FOR UPDATE
       ), changed AS (
-        UPDATE content.generated_copies g SET template_revision=$4,ru=$5,uk=$6,revision=g.revision+1,
-          action_id=$7,updated_by=$8,updated_at=clock_timestamp() FROM before_row b
+        UPDATE content.generated_copies g SET type_id=$2,type_name=$3,type_revision=$4,assignment_revision=$5,
+          classification_run_id=$6,part_revision=$7,brand_id=$8,brand_revision=$9,brand=$10,number=$11,
+          source_id=$12,source_revision=$13,manual_ru_revision=$14,manual_uk_revision=$15,ru=$16,uk=$17,
+          action_id=$18,updated_by=$19,template_revision=$20,mode=$21,research_ru_run_id=$22,research_uk_run_id=$23,
+          source_refs=$24,fitment_refs=$25,specification_refs=$26,revision=g.revision+1,updated_at=clock_timestamp() FROM before_row b
         WHERE g.part_id=b.part_id RETURNING g.*
       ) INSERT INTO content.copy_changes(action_id,part_id,revision_after,before_state,after_state)
-        SELECT $7,g.part_id,g.revision,(SELECT ${snapshot} FROM before_row g),${snapshot} FROM changed g`,
-      [item.part_id,item.generated_revision,item.generated_template_revision,item.template_revision,item.copy.ru,item.copy.uk,id,actor]);
+        SELECT $18,g.part_id,g.revision,(SELECT ${snapshot} FROM before_row g),${snapshot} FROM changed g`,
+      [...params,item.generated_revision]);
       if(updated.rowCount!==1) throw new Error('Generated copy refresh failed');
       continue;
     }
     const inserted=await c.query(`WITH saved AS (
       INSERT INTO content.generated_copies(part_id,revision,active,type_id,type_name,type_revision,assignment_revision,
         classification_run_id,part_revision,brand_id,brand_revision,brand,number,source_id,source_revision,
-        manual_ru_revision,manual_uk_revision,ru,uk,action_id,updated_by,template_revision)
-      VALUES($1,1,true,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *
+        manual_ru_revision,manual_uk_revision,ru,uk,action_id,updated_by,template_revision,mode,research_ru_run_id,research_uk_run_id,
+        source_refs,fitment_refs,specification_refs)
+      VALUES($1,1,true,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING *
     ) INSERT INTO content.copy_changes(action_id,part_id,revision_after,before_state,after_state)
-      SELECT $18,part_id,revision,NULL,${snapshot} FROM saved g`,[item.part_id,item.type_id,item.type_name,item.type_revision,
-      item.assignment_revision,item.classification_run_id,item.part_revision,item.brand_id,item.brand_revision,item.brand,item.number,
-      item.source_id,item.source_revision,item.manual_ru_revision,item.manual_uk_revision,item.copy.ru,item.copy.uk,id,actor,item.template_revision]);
+      SELECT $18,part_id,revision,NULL,${snapshot} FROM saved g`,params);
     if(inserted.rowCount!==1) throw new Error('Generated copy insertion failed');
   }
   return result;
@@ -261,15 +323,16 @@ export async function applyGeneratedCopies(c:Client,input:Apply,actor:string,fai
 }
 
 const abort:Fail=()=>{throw new Error('Generation scope changed');};
-export async function applyGeneratedJob(c:Client,partId:string,generation:string):Promise<number|null> {
+export async function applyGeneratedJob(c:Client,partId:string,generation:string,researchPending=false):Promise<number|null> {
   await lock(c,[partId],abort);
   const job=(await c.query<{generation:string}>(`SELECT generation FROM content.generation_jobs
-    WHERE part_id=$1 AND finished_at IS NULL FOR UPDATE`,[partId])).rows[0];
+    WHERE part_id=$1 AND (finished_at IS NULL OR ($2 AND research_pending)) FOR UPDATE`,[partId,researchPending])).rows[0];
   if(!job || job.generation!==generation) return null;
+  if(researchPending)await c.query('UPDATE content.generation_jobs SET attempts=0,finished_at=NULL WHERE part_id=$1 AND research_pending',[partId]);
   const plan=await planGeneratedCopies(c,[partId]);
   const item=plan.items[0];
   if(!item || item.outcome!=='ready') return 0;
-  const actor=item.template_actor_id??item.classification_actor_id;
+  const actor=item.research_actor_id??item.template_actor_id??item.classification_actor_id;
   if(!actor) return 0;
   return (await commit(c,randomUUID(),actor,'auto',{part_id:partId,generation,token:plan.token},[item])).applied;
 }

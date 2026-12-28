@@ -20,6 +20,14 @@ const choices:Record<string,Record<string,string>>={
 const yesNo:Record<string,string>={'Да':'Так','Нет':'Ні'};
 const units:Record<string,string>={'В':'В','Вт':'Вт'};
 
+export function editorialSpecification(name:string,kind:string,value:string,unit:string) {
+  if(!Object.hasOwn(names,name))return null;
+  if(kind==='number'&&/^-?\d{1,15}(?:[.,]\d{1,8})?$/.test(value)&&/^(?:мм|см|м|г|кг|л|мл|В|Вт|мм²|см²|м²|см³|м³)$/.test(unit))
+    return {ru:name+' — '+value+' '+unit,uk:names[name]+' — '+value+' '+(units[unit]??unit)};
+  const translated=choices[name]?.[value];
+  return translated&&unit===''?{ru:name+' — '+value,uk:names[name]+' — '+translated}:null;
+}
+
 export async function ensureStandardSpecificationTranslations(c:pg.PoolClient,partId:string,actorId:string,parameterIds?:string[]) {
   const {rows}=await c.query<{name:string;kind:string;unit:string;value:string|null;identification:boolean}>(`SELECT f.name,f.kind,f.unit,v.value,f.identification
     FROM specs.checked_values v JOIN specs.active_parameters f ON f.id=v.parameter_id

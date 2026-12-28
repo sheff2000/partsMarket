@@ -14,7 +14,7 @@ const activePair=`JOIN LATERAL (
 export async function vehicleDirectory(c:pg.PoolClient) {
   return (await c.query(`SELECT d.id,d.make_id,d.make,d.model_id,d.model,d.model_year AS year
     FROM vehicles.directory d WHERE EXISTS (
-      SELECT FROM fitment.part_links l ${activePair} WHERE l.vehicle_id=d.id
+      SELECT FROM fitment.part_links l JOIN catalog.public_parts p ON p.id=l.part_id ${activePair} WHERE l.vehicle_id=d.id
     ) ORDER BY d.make,d.model,d.model_year DESC`)).rows;
 }
 
@@ -26,6 +26,7 @@ export async function vehicleMatches(c:pg.PoolClient,scope:Scope) {
   const {rows}=await c.query<{part_id:string;certainty:string}>(`SELECT l.part_id,
       ${scope.car?'min(active.certainty)':"'check'::text"} AS certainty
     FROM vehicles.directory d JOIN fitment.part_links l ON l.vehicle_id=d.id
+    JOIN catalog.public_parts p ON p.id=l.part_id
     ${activePair} WHERE d.${column}=$1 GROUP BY l.part_id`,[id]);
   return new Map(rows.map(r=>[r.part_id,r.certainty]));
 }

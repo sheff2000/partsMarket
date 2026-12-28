@@ -128,7 +128,8 @@ async function groupContext(c:Client,input:GroupSelection,fail:Fail) {
   await c.query('SELECT pg_advisory_xact_lock_shared(742001,12)');
   await lock(c,input.parts,fail);
   const pending=await c.query(`SELECT p.part_id FROM taxonomy.pending p JOIN enrichment.runs r ON r.id=p.run_id
-    WHERE p.part_id=ANY($1::uuid[]) AND catalog.strict_key(r.result->>'part_type')=catalog.strict_key($2)`,
+    WHERE p.part_id=ANY($1::uuid[]) AND catalog.strict_key(r.result->>'part_type')=catalog.strict_key($2)
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.part_id AND d.deferred_at IS NOT NULL)`,
     [input.parts,input.rule.proposed_type]);
   if(pending.rowCount!==input.parts.length) fail(409,'Группа предложений изменилась. Обновите список.');
   const before=await planClassification(c,input.parts);

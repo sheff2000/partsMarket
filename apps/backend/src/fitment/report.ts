@@ -5,10 +5,12 @@ import { assessFitment, classifyNote, fitmentRule, noteKey, spellingCheck, type 
 // They can warn of a collision but cannot become aliases or prove a fit.
 const names=`SELECT '' AS scope,key FROM vehicles.make_names
   UNION SELECT 'id:'||make_id::text,key FROM vehicles.model_names
-  UNION SELECT '',raw_make_key FROM fitment.claims WHERE decision='pending' AND model_year IS NOT NULL
+  UNION SELECT '',f.raw_make_key FROM fitment.claims f WHERE f.decision='pending' AND f.model_year IS NOT NULL
+    AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=f.part_id AND d.deferred_at IS NOT NULL)
   UNION SELECT coalesce('id:'||n.make_id::text,'name:'||f.raw_make_key),f.raw_model_key
     FROM fitment.claims f LEFT JOIN vehicles.make_names n ON n.key=f.raw_make_key
-    WHERE f.decision='pending' AND f.model_year IS NOT NULL`;
+    WHERE f.decision='pending' AND f.model_year IS NOT NULL
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=f.part_id AND d.deferred_at IS NOT NULL)`;
 
 // A URL may be shared with an older block. Use the page observation from
 // this fitment run, never the description or article of a different run.

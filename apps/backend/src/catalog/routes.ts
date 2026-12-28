@@ -13,6 +13,7 @@ export type Audit = (c: pg.PoolClient, actor: Actor, event: string, resource: st
   outcome?: string, details?: Record<string, string>) => Promise<void>;
 const uuid = z.uuid();
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => BigInt(v) <= 9223372036854775807n);
+const deferralRevision = z.union([z.literal('0'), revision]);
 const text = (max: number) => z.string().max(max).refine(v => v.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').length > 0);
 const paging = { page: z.coerce.number().int().min(1).max(1_000_000).default(1), page_size: z.coerce.number().int().min(1).max(100).default(50) };
 const partFields = { brand_id: uuid, name: text(500), number: text(200), variants: z.array(text(200)).max(99) };
@@ -49,13 +50,16 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
   }
   async function detail(c: pg.PoolClient, id: string) {
     const row = (await c.query(`SELECT p.*,b.name AS brand_name,b.revision AS brand_revision,
-      u.display_name AS creator_name,
+      u.display_name AS creator_name,d.deferred_at,d.deferred_by,d.reason AS deferred_reason,
+      manager.display_name AS deferred_by_name,coalesce(d.revision,0::bigint) AS deferral_revision,
       COALESCE((SELECT json_agg(json_build_object('id',n.id,'number',n.number,
         'strict_key',n.strict_key,'search_key',n.search_key,'is_primary',n.id=p.primary_number_id)
         ORDER BY (n.id=p.primary_number_id) DESC,n.strict_key,n.id)
         FROM catalog.part_numbers n WHERE n.part_id=p.id),'[]') AS numbers
       FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
-      JOIN staff.users u ON u.id=p.created_by WHERE p.id=$1`, [id])).rows[0];
+      JOIN staff.users u ON u.id=p.created_by
+      LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id
+      LEFT JOIN staff.users manager ON manager.id=d.deferred_by WHERE p.id=$1`, [id])).rows[0];
     if (!row) fail(404, 'Деталь не найдена.');
     return { part: row };
   }
@@ -101,7 +105,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       vehicle_certainty:z.enum(['exact','check']).optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),
       counts: z.literal('1').optional(),
-      progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty','complete']).optional(),
+      progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty','complete','deferred']).optional(),
+      include_deferred: z.literal('1').optional(),
       work: z.enum(workFilters).optional(),
       around: uuid.optional(),
       anchor_at: z.union([z.literal('none'), z.iso.datetime()]).optional(),
@@ -110,6 +115,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') })
       .refine(q=>!q.work || q.progress==='working')
       .refine(q=>!q.around || q.progress==='working')
+      .refine(q=>!q.include_deferred || (!q.progress && !q.counts))
       .refine(q=>!q.anchor_at || !!q.around).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
@@ -187,6 +193,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
         WHERE part_id=p.id AND decision='confirmed' AND (stale OR conflict)) THEN 'fitment' END
     ], NULL)`;
     const stage = `CASE
+      WHEN d.deferred_at IS NOT NULL THEN 'deferred'
       WHEN progress.state IN ('running','failed','empty') THEN progress.state
       WHEN cardinality(${rechecks})>0 THEN 'stale'
       WHEN progress.state<>'ready' THEN 'working'
@@ -215,17 +222,19 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const awaitingWork='(needs_review OR has_draft OR cardinality(work_blocks)>0)';
     const workFilter=q.work==='review'?awaitingWork:q.work==='partial'?`NOT ${awaitingWork}`:
       q.work?`${bind(q.work)}=ANY(work_blocks)`:'true';
-    const filter=`(${stageFilter}) AND (${workFilter})`;
-    const order = mine ? 'saved_at DESC,' : q.progress ? 'last_at DESC NULLS LAST,' : '';
+    const deferralFilter=q.progress==='deferred'?'deferred':q.include_deferred?'true':'NOT deferred';
+    const filter=`(${stageFilter}) AND (${workFilter}) AND (${deferralFilter})`;
+    const order = q.progress==='deferred'?'deferred_at DESC,':mine ? 'saved_at DESC,' : q.progress ? 'last_at DESC NULLS LAST,' : '';
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const withProgress = q.counts || q.progress;
     const withWork=!!(q.counts||q.work);
     const workCount=(condition:string)=>`count(*) FILTER (WHERE stage='working' AND (${condition}))::int`;
     // Both the list and its card navigation use the same filters and ordering.
     const matched = `WITH matched AS MATERIALIZED (
-      SELECT p.id ${withProgress ? `, ${stage} AS stage, progress.last_at, progress.state,
+      SELECT p.id,d.deferred_at,d.deferred_at IS NOT NULL AS deferred ${withProgress ? `, ${stage} AS stage, progress.last_at, progress.state,
         progress.has_draft,progress.needs_review,progress.texts_ready` : ''} ${withWork?`, CASE WHEN progress.state NOT IN ('empty','running','failed','ready') THEN ${workBlocks} ELSE ARRAY[]::text[] END AS work_blocks`:''} ${mine ? ',personal.saved_at' : ''}
       FROM catalog.parts p ${withProgress ? 'JOIN enrichment.progress progress ON progress.part_id=p.id' : ''}
+      LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id
       ${withWork?'JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id':''}
       ${personalJoin} ${where}
     )`;
@@ -271,7 +280,8 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     }
     // Supplier lookups skip the full progress scan.
     const page = (await c.query(`${matched} SELECT count(*) FILTER (WHERE ${filter})::int AS total,
-      ${q.counts ? `json_build_object('all',count(*),
+      ${q.counts ? `json_build_object('all',count(*) FILTER (WHERE NOT deferred),
+        'deferred',count(*) FILTER (WHERE deferred),
         'empty',count(*) FILTER (WHERE stage='empty'), 'running',count(*) FILTER (WHERE stage='running'),
         'working',count(*) FILTER (WHERE stage='working'), 'stale',count(*) FILTER (WHERE stage='stale'),
         'failed',count(*) FILTER (WHERE stage='failed')) AS progress_counts,
@@ -283,6 +293,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM matched`, params)).rows[0];
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
+      d.deferred_at,d.deferred_by,d.reason AS deferred_reason,coalesce(d.revision,0::bigint) AS deferral_revision,
       progress.state,progress.has_draft,progress.last_at,
       to_char(progress.last_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS navigation_at,
       progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
@@ -307,6 +318,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM unnest($1::uuid[]) WITH ORDINALITY AS page(id,position)
       JOIN catalog.parts p ON p.id=page.id JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id JOIN enrichment.progress progress ON progress.part_id=p.id
+      LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id
       ORDER BY page.position`, [page.ids])).rows;
     if(parts.length && vehicleMatch) {
       const matched=await c.query(`SELECT a.part_id,bool_and(a.certainty='exact') AS exact_match
@@ -326,13 +338,34 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
         t.language,t.block,t.updated_at FROM (
           SELECT * FROM (
             SELECT DISTINCT ON (part_id) part_id,language,block,updated_at,name FROM (${drafts}) draft
-            WHERE updated_by=$1 ORDER BY part_id,updated_at DESC,block,language
+            WHERE updated_by=$1 AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=draft.part_id AND d.deferred_at IS NOT NULL)
+            ORDER BY part_id,updated_at DESC,block,language
           ) latest ORDER BY updated_at DESC,part_id LIMIT 3
         ) t JOIN catalog.parts p ON p.id=t.part_id JOIN catalog.brands b ON b.id=p.brand_id
         JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY t.updated_at DESC,p.id,t.language`, [actor.id])).rows : [];
     return { parts, total:page.total, progress_counts:page.progress_counts, work_counts:page.work_counts, page:q.page, page_size:q.page_size, recent_drafts:recent };
   });
   route('get', '/api/catalog/parts/:id', 'catalog.read', (c, req) => detail(c, uuid.parse(req.params.id)));
+  write('put', '/parts/:id/deferral', async (c, req, _res, actor) => {
+    const id=uuid.parse(req.params.id),body=z.strictObject({
+      deferred:z.boolean(),reason:z.string().trim().max(500).refine(value=>!value.includes('\0')).optional(),revision:deferralRevision,
+    }).parse(req.body);
+    // Serialize the first deferral (which has no row yet), later changes and
+    // other part writers without modifying the article revision itself.
+    if (!(await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR UPDATE',[id])).rowCount)
+      fail(404,'Деталь не найдена.');
+    const before=(await c.query('SELECT * FROM catalog.part_deferrals WHERE part_id=$1 FOR UPDATE',[id])).rows[0];
+    checkRevision(before?.revision??'0',body.revision);
+    const reason=body.deferred?(body.reason || before?.reason || 'Не удалось достоверно подтвердить сведения'):null;
+    if (Boolean(before?.deferred_at)===body.deferred && (before?.reason??null)===reason) return detail(c,id);
+    const after=(await c.query(`INSERT INTO catalog.part_deferrals(part_id,deferred_at,deferred_by,reason)
+      VALUES($1,CASE WHEN $2 THEN clock_timestamp() END,CASE WHEN $2 THEN $3::uuid END,$4)
+      ON CONFLICT(part_id) DO UPDATE SET deferred_at=EXCLUDED.deferred_at,deferred_by=EXCLUDED.deferred_by,
+        reason=EXCLUDED.reason,revision=catalog.part_deferrals.revision+1 RETURNING *`,[id,body.deferred,actor.id,reason])).rows[0];
+    return record(c,actor,body.deferred?'catalog.part.deferred':'catalog.part.restored',id,{
+      before:JSON.stringify(before??null),after:JSON.stringify(after),reason:body.reason||reason||'Возвращена в работу',
+    });
+  });
   write('post', '/parts', async (c, req, _res, actor) => {
     const d = z.strictObject({ ...partFields, variants: partFields.variants.default([]) }).parse(req.body);
     await lockBrands(c, [d.brand_id]);

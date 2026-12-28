@@ -412,6 +412,21 @@ progress{width:100%;height:14px;accent-color:var(--theme-accent-stroke);margin-b
 .pm-history{margin-top:10px;font-size:14px}
 .pm-history .research-run{margin-top:12px}
 .pm-editor-nav{container:editor / inline-size;margin:16px 0 12px}
+.pm-card-editor>.catalog-meta{align-items:center}
+.pm-deferral{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-left:auto}
+.pm-deferral[hidden]{display:none}
+.pm-deferral.is-deferred{flex-basis:100%;justify-content:space-between;background:var(--theme-warning-bg);border:1px solid var(--theme-warning-border);border-radius:8px;padding:12px 15px;color:var(--theme-text);margin:0}
+.pm-deferral-status{min-width:0;flex:1;overflow-wrap:anywhere}
+.pm-deferral-status strong{color:var(--theme-warning-text)}
+.pm-deferral-status p{margin:4px 0}
+.pm-deferral-action{font-size:14px}
+.pm-deferral-action:not(.primary){color:var(--theme-warning-text)}
+.pm-deferral-dialog{font-size:15px}
+.pm-deferral-dialog textarea{min-height:85px}
+.pm-deferred-badge{background:var(--theme-warning-bg);color:var(--theme-warning-text)}
+.pm-deferred-row .help{display:block;white-space:normal;overflow-wrap:anywhere}
+.pm-stages a:not(.chosen) [data-stage=deferred].has-items{color:var(--theme-warning-text);background:var(--theme-warning-bg)}
+@media(max-width:500px){.pm-deferral-action{min-height:44px}.pm-deferral.is-deferred .pm-deferral-action,.pm-deferral-dialog .actions button{flex:1}}
 .pm-part-queue{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 0 12px;margin-bottom:12px;border-block:1px solid var(--theme-border)}
 .pm-part-queue>strong{font-size:13px;color:var(--theme-secondary);font-weight:650}
 .pm-part-queue-controls{display:flex;flex:1;justify-content:flex-end;gap:8px;min-width:0}

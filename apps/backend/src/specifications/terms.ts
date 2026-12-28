@@ -80,7 +80,7 @@ export async function planTerm(c:pg.PoolClient,d:z.infer<typeof change>,fail:Fai
     JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
     LEFT JOIN LATERAL (SELECT id,result,status,dismissed_at,seen_at,brand_id,brand,number FROM enrichment.runs
       WHERE part_id=a.part_id AND block='specifications' ORDER BY started_at DESC,id DESC LIMIT 1) r ON true
-    WHERE a.type_id=$1 ORDER BY a.part_id`,[d.type_id]);
+    WHERE a.type_id=$1 AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=a.part_id AND d.deferred_at IS NOT NULL) ORDER BY a.part_id`,[d.type_id]);
   const units=new Map<string,number>(),matched=[];
   for(const r of rows) {
     if(!r.active || r.status!=='completed' || !Array.isArray(r.attributes)) continue;

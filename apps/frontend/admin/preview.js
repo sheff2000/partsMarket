@@ -180,7 +180,8 @@ function partPreview(id,editor,actions) {
       },lang===l.language?'chosen':''))));
     const content=el('div',{},el('div',{class:'pv-heading'},'Предпросмотр для покупателя'),
       buyerCard(edition.card||data.card,edition),metadata(edition,saved));
-    host.replaceChildren(controls,el('div',{class:'pv-layout'},content,assessment(edition)));
+    host.replaceChildren(controls,...(data.deferred_at?[el('p',{class:'notice'},'Карточка отложена на проверку и скрыта на публичной витрине. ',
+      data.deferred_reason||'')]:[]),el('div',{class:'pv-layout'},content,assessment(edition)));
     if(edition.seo.stale && !edition.generated) controls.after(el('p',{class:'notice'},'Проверьте сохранённые настройки SEO под карточкой.'));
     const tr=data.translations;
     const done=tr.items.filter(t=>t.value).length;

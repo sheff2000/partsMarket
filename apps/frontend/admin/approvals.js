@@ -11,6 +11,7 @@ const specReasons = {
   different_run:'Из другого запуска', different_value:'Другое значение', different_sources:'Изменились источники',
   historical_mapping:'Предложение ранее сопоставлено с другой характеристикой',
   automation_failed:'Локальный расчёт не завершён',
+  deferred:'Запчасть отложена на проверку',
   rejected_source:'Источник отклонён', dismissed:'Предложение отклонено', seen:'Просмотрено',
   manual:'Ручная правка', cleared:'Очищено вручную', reviewed:'Уже подтверждено', protected:'Решение сохранено',
   already_staged:'Уже в партии', not_eligible:'Нет подходящего предложения', excluded:'Исключено из партии',

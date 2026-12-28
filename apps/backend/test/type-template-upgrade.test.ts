@@ -58,11 +58,27 @@ it('migrates previously published descriptions to the accepted template dictiona
       VALUES($1,$2,$3,$4,1,1,$5,$11,$6,$12,'Synthetic','001',$7,1,$8,$9,$10)`,
       [part,action,type,typeName,run,brand,source,previous.ru,previous.uk,actor,identity.part_revision,identity.brand_revision]);
     await db.query('COMMIT');
+    // An old worker may have finished an untouched research pair before a
+    // type template was available. Migration marks it for a local reassessment.
+    const oldPart=randomUUID(),oldNumber=randomUUID();
+    await db.query('BEGIN');
+    await db.query('INSERT INTO catalog.parts(id,brand_id,name,primary_number_id,created_by) VALUES($1,$2,$3,$4,$5)',
+      [oldPart,brand,'Saved draft',oldNumber,actor]);
+    await db.query("INSERT INTO catalog.part_numbers(id,part_id,brand_id,number) VALUES($1,$2,$3,'002')",[oldNumber,oldPart,brand]);
+    for(const language of ['ru','uk']) {
+      await db.query(`INSERT INTO content.part_texts(part_id,language,name,short_description,updated_by,translated_from)
+        VALUES($1,$2,'Деталь','Текст',$3,$4)`,[oldPart,language,actor,language==='uk'?1:null]);
+    }
+    await db.query(`INSERT INTO content.generation_jobs(part_id,finished_at,applied) VALUES($1,clock_timestamp(),0)`,[oldPart]);
+    await db.query('COMMIT');
     const published=async()=> (await db.query('SELECT * FROM content.published_copies WHERE part_id=$1 ORDER BY language',[part])).rows;
     const before=await published();
     assert.equal(before.length,2);
-    assert.deepEqual(await applyMigrations(db),['0049_type_templates.sql','0050_supplier_import_changes.sql','0051_taxonomy_snapshots.sql','0052_rubric_draft.sql','0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql','0059_specification_directory.sql','0060_specification_deletion.sql','0061_specification_automation.sql','0062_specification_proposal_ignores.sql','0063_relations_scope.sql']);
+    assert.deepEqual(await applyMigrations(db),['0049_type_templates.sql','0050_supplier_import_changes.sql','0051_taxonomy_snapshots.sql','0052_rubric_draft.sql','0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql','0059_specification_directory.sql','0060_specification_deletion.sql','0061_specification_automation.sql','0062_specification_proposal_ignores.sql','0063_relations_scope.sql','0064_part_deferrals.sql','0065_research_copies.sql']);
     assert.deepEqual(await published(),before);
+    const oldJob=(await db.query('SELECT finished_at IS NOT NULL AS finished,research_pending FROM content.generation_jobs WHERE part_id=$1',[oldPart])).rows[0];
+    assert.deepEqual(oldJob,{finished:true,research_pending:true});
+
     assert.deepEqual(await applyMigrations(db),[]);
     const seeded=(await db.query('SELECT revision,approved_revision,approved FROM content.type_templates WHERE type_id=$1',[type])).rows[0];
     assert.equal(seeded.revision,'1');

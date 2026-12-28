@@ -62,6 +62,12 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     REVOKE ALL ON ALL TABLES IN SCHEMA catalog FROM partsmarket_app;
     GRANT SELECT, INSERT, UPDATE ON catalog.brands, catalog.parts TO partsmarket_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON catalog.part_numbers TO partsmarket_app;
+    DO $$ BEGIN
+      IF to_regclass('catalog.part_deferrals') IS NOT NULL THEN
+        GRANT SELECT, INSERT, UPDATE ON catalog.part_deferrals TO partsmarket_app;
+        GRANT SELECT ON catalog.public_parts TO partsmarket_app;
+      END IF;
+    END $$;
     REVOKE ALL ON SCHEMA taxonomy FROM partsmarket_app;
     GRANT USAGE ON SCHEMA taxonomy TO partsmarket_app;
     REVOKE ALL ON ALL TABLES IN SCHEMA taxonomy FROM partsmarket_app;

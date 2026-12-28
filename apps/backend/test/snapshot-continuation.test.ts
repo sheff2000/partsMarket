@@ -345,7 +345,7 @@ it('preserves the replacement semantics of partial snapshot revisions captured b
     const replaced=await legacy([radiator],'2026-11-01T10:00:00Z');
     const effective=await legacy([fan],'2026-11-01T10:01:00Z');
     const old=(await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows;
-    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql','0059_specification_directory.sql','0060_specification_deletion.sql','0061_specification_automation.sql','0062_specification_proposal_ignores.sql','0063_relations_scope.sql']);
+    assert.deepEqual(await applyMigrations(db),['0053_snapshot_continuation.sql','0054_rubric_updates.sql','0055_rubric_update_edits.sql','0056_snapshot_deletion.sql','0057_classification_refinement.sql','0058_category_publication.sql','0059_specification_directory.sql','0060_specification_deletion.sql','0061_specification_automation.sql','0062_specification_proposal_ignores.sql','0063_relations_scope.sql','0064_part_deferrals.sql','0065_research_copies.sql']);
     assert.deepEqual((await db.query('SELECT id,nodes,started_at,finished_at FROM taxonomy.snapshot_sections ORDER BY started_at')).rows,old);
     assert.deepEqual((await db.query('SELECT extend_partial FROM taxonomy.snapshot_sections')).rows,
       [{extend_partial:false},{extend_partial:false}]);

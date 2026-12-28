@@ -34,6 +34,7 @@ export async function list(db:pg.PoolClient, query:Input<'search_parts'> & Input
     relations:['g.relation_count=0','g.relation_review','g.relation_stale'],
   }[query.block??'specifications'];
   const rows=await db.query(`SELECT p.id,b.name AS brand,n.number,p.name,t.name AS part_type,
+    d.deferred_at IS NOT NULL AS deferred,
     g.spec_count,g.spec_review,g.spec_draft,g.spec_stale,
     (${empty}) AS empty,coalesce((${review}),false) AS review,coalesce((${stale}),false) AS stale
     FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id
@@ -41,10 +42,12 @@ export async function list(db:pg.PoolClient, query:Input<'search_parts'> & Input
     LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id
     JOIN enrichment.progress g ON g.part_id=p.id
+    LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id
     WHERE ($1::uuid IS NULL OR p.id>$1) AND ($2::text IS NULL OR catalog.strict_key(b.name)=catalog.strict_key($2))
       AND ($3::text IS NULL OR EXISTS(SELECT FROM catalog.part_numbers x WHERE x.part_id=p.id AND x.strict_key=catalog.strict_key($3)))
       AND ($4::text IS NULL OR strpos(lower(p.name),lower($4))>0)
       AND ($5::uuid IS NULL OR t.id=$5)
+      AND (NOT $6 OR d.deferred_at IS NULL)
       AND (NOT $6 OR CASE $7::text WHEN 'empty' THEN (${empty})
         WHEN 'review' THEN (${review}) WHEN 'stale' THEN (${stale})
         ELSE (${empty}) OR (${review}) OR (${stale}) END)
@@ -155,12 +158,13 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
 export async function card(db:pg.PoolClient, part_id:string, writable:boolean) {
   const identity=await lockEvidence(fail,db,part_id);
   const {sources,values,runs,texts,media,visibility,fitment,relations,taxonomy,generated,snapshot}=await context(db,part_id,identity);
-  const detail=(await db.query(`SELECT p.name,
+  const detail=(await db.query(`SELECT p.name,d.deferred_at,d.reason AS deferred_reason,
     ARRAY(SELECT number FROM catalog.part_numbers WHERE part_id=p.id AND id<>p.primary_number_id ORDER BY number) AS variants,
     g.state,g.text_states,g.tax_review,g.spec_count,g.spec_review,g.spec_draft,g.spec_stale,
     g.media_count,g.media_review,g.media_stale,g.fitment_count,g.fitment_review,g.fitment_stale,
     g.relation_count,g.relation_review,g.relation_stale
-    FROM catalog.parts p JOIN enrichment.progress g ON g.part_id=p.id WHERE p.id=$1`,[part_id])).rows[0];
+    FROM catalog.parts p JOIN enrichment.progress g ON g.part_id=p.id
+    LEFT JOIN catalog.part_deferrals d ON d.part_id=p.id WHERE p.id=$1`,[part_id])).rows[0];
   const current=sources.filter(s=>!s.stale && s.decision!=='rejected')
     .sort((a,b)=>Number(b.decision==='accepted')-Number(a.decision==='accepted'));
   return {part_id,brand:identity.brand_name,number:identity.number,part_revision:identity.part_revision,

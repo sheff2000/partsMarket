@@ -39,8 +39,9 @@ function present(item:RelationAssessment):Item|null {
 }
 
 async function collect(c:pg.PoolClient,kind?:string,reason?:string) {
-  const partIds=(await c.query<{part_id:string}>(`SELECT DISTINCT part_id FROM relations.resolved_claims
+  const partIds=(await c.query<{part_id:string}>(`SELECT DISTINCT part_id FROM relations.resolved_claims r
     WHERE ($1::text IS NULL OR kind=$1) AND (decision='pending' OR decision='confirmed' AND (stale OR opposed))
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
     ORDER BY part_id`,[kind??null])).rows.map(row=>row.part_id);
   const groups=new Map<string,Group>();
   // Keep actual source text on the corresponding row. Conditions and scopes
@@ -76,10 +77,14 @@ async function collect(c:pg.PoolClient,kind?:string,reason?:string) {
 
 async function jobs(c:pg.PoolClient) {
   const counts=(await c.query(`SELECT
-    (SELECT count(*)::int FROM relations.jobs WHERE finished_at IS NULL) AS pending_runs,
-    (SELECT count(*)::int FROM relations.jobs WHERE finished_at IS NOT NULL AND applied IS NULL) AS failed_runs,
-    (SELECT count(*)::int FROM relations.match_jobs WHERE finished_at IS NULL) AS pending_matches,
-    (SELECT count(*)::int FROM relations.match_jobs WHERE finished_at IS NOT NULL AND applied IS NULL) AS failed_matches`)).rows[0];
+    (SELECT count(*)::int FROM relations.jobs j JOIN enrichment.runs r ON r.id=j.run_id
+      WHERE j.finished_at IS NULL AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)) AS pending_runs,
+    (SELECT count(*)::int FROM relations.jobs j JOIN enrichment.runs r ON r.id=j.run_id
+      WHERE j.finished_at IS NOT NULL AND j.applied IS NULL AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)) AS failed_runs,
+    (SELECT count(*)::int FROM relations.match_jobs j WHERE finished_at IS NULL
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)) AS pending_matches,
+    (SELECT count(*)::int FROM relations.match_jobs j WHERE finished_at IS NOT NULL AND applied IS NULL
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)) AS failed_matches`)).rows[0];
   const failures=counts.failed_runs||counts.failed_matches?(await c.query(`SELECT j.kind,j.id,j.part_id,b.name AS brand,n.number,
     'Локальная обработка не завершилась после повторных попыток.' AS error
     FROM (
@@ -88,7 +93,9 @@ async function jobs(c:pg.PoolClient) {
       UNION ALL SELECT 'match',j.part_id,j.part_id,j.finished_at FROM relations.match_jobs j
       WHERE j.finished_at IS NOT NULL AND j.applied IS NULL
     ) j JOIN catalog.parts p ON p.id=j.part_id JOIN catalog.brands b ON b.id=p.brand_id
-    JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY j.finished_at DESC,j.id LIMIT 50`)).rows:[];
+    JOIN catalog.part_numbers n ON n.id=p.primary_number_id
+    WHERE NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)
+    ORDER BY j.finished_at DESC,j.id LIMIT 50`)).rows:[];
   return {...counts,pending:counts.pending_runs+counts.pending_matches,failed:counts.failed_runs+counts.failed_matches,failures};
 }
 
@@ -112,7 +119,8 @@ async function retry(c:pg.PoolClient,parts?:string[]) {
   // The queue never fetches new data, only processes saved observations.
   await c.query('SELECT pg_advisory_xact_lock(742001,19)');
   const runs=await c.query(`INSERT INTO relations.jobs(run_id)
-    SELECT run_id FROM relations.latest_pending_runs WHERE ($1::uuid[] IS NULL OR part_id=ANY($1))
+    SELECT run_id FROM relations.latest_pending_runs r WHERE ($1::uuid[] IS NULL OR r.part_id=ANY($1))
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
     ORDER BY run_id ON CONFLICT(run_id) DO UPDATE SET attempts=0,retry_at=clock_timestamp(),
       finished_at=NULL,applied=NULL WHERE relations.jobs.finished_at IS NOT NULL`,[parts??null]);
   const matches=await c.query(`WITH candidates AS (
@@ -122,7 +130,9 @@ async function retry(c:pg.PoolClient,parts?:string[]) {
       LEFT JOIN relations.changes h ON h.claim_id=f.id AND h.revision_after=f.revision
       LEFT JOIN relations.actions a ON a.id=h.action_id
       WHERE ${matchingReferenceFilter} AND ($1::uuid[] IS NULL OR f.part_id=ANY($1) OR f.matched_id=ANY($1))
-  ) INSERT INTO relations.match_jobs(part_id) SELECT part_id FROM candidates ORDER BY part_id
+  ) INSERT INTO relations.match_jobs(part_id) SELECT part_id FROM candidates f
+    WHERE NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=f.part_id AND d.deferred_at IS NOT NULL)
+    ORDER BY part_id
     ON CONFLICT(part_id) DO UPDATE SET generation=relations.match_jobs.generation+1,
       attempts=0,retry_at=clock_timestamp(),finished_at=NULL,applied=NULL
       WHERE relations.match_jobs.finished_at IS NOT NULL`,[parts??null,matchKinds]);

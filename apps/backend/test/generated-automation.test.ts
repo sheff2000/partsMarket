@@ -10,7 +10,8 @@ import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
 import { applyClassification, planClassification } from '../src/taxonomy/automation.js';
 import { applyGeneratedCopies, generatedHistory, planGeneratedCopies, undoGeneratedCopies } from '../src/content/generated.js';
 import { processGeneratedJob } from '../src/content/generated-worker.js';
-import { draftText } from '../src/enrichment/drafts.js';
+import { saveLeads } from '../src/fitment/claims.js';
+import { draftText, draftValues } from '../src/enrichment/drafts.js';
 import { catalog, query } from '../src/storefront/catalog.js';
 import { renderTypeTemplate, type TemplatePayload } from '../src/content/template-copy.js';
 import { readTypeTemplate, saveTypeTemplateDraft, previewTypeTemplate, approveTypeTemplate, withdrawTypeTemplate } from '../src/content/type-templates.js';
@@ -93,12 +94,12 @@ it('generates only verified descriptions in both languages, protects editorial s
       return language==='ru'?{name:'Черновое крыло',aliases:['Крыло для проверки'],short_description:'Черновой текст.',description:'Не утверждён.'}
         :{name:'Чернетка крила',aliases:['Крило для перевірки'],short_description:'Чернетковий текст.',description:'Не затверджено.'};
     }
-    async function textPair(part:Part,origin:'api'|'codex_mcp') {
+    async function textPair(part:Part,origin:'api'|'codex_mcp',copyFor=oldCopy,findings?:string,uncertainty='') {
       for(const language of ['ru','uk'] as const) {
-        const copy=oldCopy(language),translating=language==='uk'&&origin==='api';
-        const page={url:part.url,source_name:'Synthetic catalog',original_name:'Front fender',findings:'Front fender for '+part.number,
+        const copy=copyFor(language),translating=language==='uk'&&origin==='api';
+        const page={url:part.url,source_name:'Synthetic catalog',original_name:'Front fender',findings:findings??'Front fender for '+part.number,
           number:part.number,brand:brandName,origin:'catalog'};
-        const result=translating?copy:{...copy,sources:[page]};
+        const result=translating?copy:{...copy,sources:[page],uncertainty};
         const author=origin==='api'?actor:codex;
         await transaction(async c=>{
           const runId=(await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,
@@ -314,6 +315,78 @@ it('generates only verified descriptions in both languages, protects editorial s
     const newCopy=renderTypeTemplate(newTemplate);
     await visible(olderNew,newCopy);
     await visible(newerNew,newCopy);
+
+    // Exact bilingual per-article text needs no approved template. Preserve
+    // its drafts and augment only current article-specific structured facts.
+    const researchType='Рулевая рейка';
+    const researchTypeId=(await db.query('INSERT INTO taxonomy.part_types(name,created_by) VALUES($1,$2) RETURNING id',[researchType,actor])).rows[0].id;
+    await db.query('INSERT INTO taxonomy.type_categories(type_id,category_id) VALUES($1,$2)',[researchTypeId,category]);
+    const detailed=(language:'ru'|'uk')=>language==='ru'?
+      {name:'Рулевая рейка',aliases:['Рейка управления'],short_description:'Рулевая рейка исполнения C-EPS.',
+        description:'Устанавливается для Kia Soul. Перед заказом сверьте исполнение по VIN.'}:
+      {name:'Рульова рейка',aliases:['Рейка керування'],short_description:'Рульова рейка виконання C-EPS.',
+        description:'Встановлюється для Kia Soul. Перед замовленням звірте виконання за VIN.'};
+    const withPeriod=await makePart(researchType),apiCopy=await makePart(researchType),
+      unsupported=await makePart(researchType),conflicting=await makePart(researchType),polarity=await makePart(researchType);
+    const exact='Рулевая рейка, C-EPS, Kia Soul LHD 2014-01–2018-12. Длина 1061 мм.';
+    await textPair(withPeriod,'codex_mcp',detailed,exact);
+    await textPair(apiCopy,'api',detailed,exact);
+    await textPair(unsupported,'codex_mcp',language=>({...detailed(language),description:'999 мм.'}),exact);
+    await textPair(conflicting,'codex_mcp',detailed,exact,'Не установлено — противоречие в назначении.');
+    await textPair(polarity,'codex_mcp',language=>({...detailed(language),description:language==='ru'?'Левая.':'Права.'}),exact);
+    const findings='Kia Soul LHD 2014-01–2018-12, C-EPS LHD';
+    const markPage=(part:Part,content:string)=>({url:part.url,source_name:'Synthetic catalog',original_name:'Steering rack',findings:content,
+      brand:brandName,number:part.number,origin:'catalog'});
+    const reference={make:'Kia',model:'Soul',generation:'',modification:'',year_from:'',year_to:'',
+      market:'',verdict:'fits' as const,note:'',production_from:'2014-01',production_to:'2018-12',engine:'',
+      body:'',trim:'',transmission:'',drive:'',equipment:'C-EPS LHD',year_basis:'production' as const,
+      basis:findings,checks:['oe' as const],source_url:withPeriod.url};
+    await transaction(async c=>{
+      const observation=await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,
+        origin,import_key,status,finished_at,result) VALUES($1,$2,$3,$4,'fitment','ru','Codex (MCP)',$5,0,'codex_mcp',$6,
+        'completed',clock_timestamp(),$7) RETURNING id`,[withPeriod.id,brand,brandName,withPeriod.number,codex,
+        randomUUID().replaceAll('-','')+randomUUID().replaceAll('-',''),{vehicles:[reference],sources:[markPage(withPeriod,findings)]}]);
+      assert.equal((await saveLeads(c,{id:observation.rows[0].id,part_id:withPeriod.id,brand_id:brand,
+        brand:brandName,number:withPeriod.number,started_by:codex},[reference])).drafted,1);
+    });
+    const attrs=[{parameter:'Длина',value:'1061',unit:'мм',basis:'Длина 1061 мм',source_urls:[withPeriod.url]}];
+    await transaction(async c=>{
+      const observation=await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,
+        origin,import_key,status,finished_at,result) VALUES($1,$2,$3,$4,'specifications','ru','Codex (MCP)',$5,0,'codex_mcp',$6,
+        'completed',clock_timestamp(),$7) RETURNING id`,[withPeriod.id,brand,brandName,withPeriod.number,codex,
+        randomUUID().replaceAll('-','')+randomUUID().replaceAll('-',''),{attributes:attrs,sources:[markPage(withPeriod,exact)]}]);
+      assert.deepEqual(await draftValues(c,{id:observation.rows[0].id,part_id:withPeriod.id,brand_id:brand,
+        brand:brandName,number:withPeriod.number,started_by:codex},attrs),['Длина']);
+      await c.query(`UPDATE specs.part_values SET reviewed_at=clock_timestamp(),reviewed_by=$2,revision=revision+1 WHERE part_id=$1`,[withPeriod.id,actor]);
+    });
+    const researchPlan=await transaction(c=>planGeneratedCopies(c,[withPeriod.id,apiCopy.id,unsupported.id,conflicting.id,polarity.id]));
+    assert.equal(researchPlan.summary.ready,2,JSON.stringify(researchPlan.items.map(i=>[i.part_id,i.reasons])));
+    assert.ok(researchPlan.items.find(i=>i.part_id===unsupported.id)?.reasons.includes('text_evidence'));
+    assert.ok(researchPlan.items.find(i=>i.part_id===conflicting.id)?.reasons.includes('text_uncertain'));
+    assert.ok(researchPlan.items.find(i=>i.part_id===polarity.id)?.reasons.includes('text_translation'));
+    const rich=researchPlan.items.find(i=>i.part_id===withPeriod.id)!;
+    assert.equal(rich.mode,'research');
+    assert.equal(rich.fitment_refs.length,1);
+    assert.equal(rich.specification_refs.length,1);
+    assert.match(rich.copy!.ru.description,/Длина — 1061 мм/);
+    assert.match(rich.copy!.uk.description,/Довжина — 1061 мм/);
+    assert.match(rich.copy!.ru.description,/период выпуска 2014-01–2018-12/);
+    assert.match(rich.copy!.uk.description,/період випуску 2014-01–2018-12/);
+    await db.query(`UPDATE content.generation_jobs SET finished_at=clock_timestamp(),applied=0,research_pending=true WHERE part_id=$1`,[withPeriod.id]);
+    await drainCopies();
+    await visible(withPeriod,rich.copy!);
+    await visible(apiCopy,{ru:detailed('ru'),uk:detailed('uk')});
+    assert.equal((await db.query('SELECT mode FROM content.generated_copies WHERE part_id=$1',[withPeriod.id])).rows[0].mode,'research');
+    assert.equal((await db.query('SELECT research_pending FROM content.generation_jobs WHERE part_id=$1',[withPeriod.id])).rows[0].research_pending,false);
+    assert.equal((await db.query('SELECT revision FROM content.generated_copies WHERE part_id=$1',[withPeriod.id])).rows[0].revision,'1');
+    assert.equal((await transaction(c=>planGeneratedCopies(c,[withPeriod.id]))).summary.none,1);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM fitment.part_links WHERE part_id=$1',[withPeriod.id])).rows[0].count,0);
+    await db.query('UPDATE fitment.claims SET revision=revision+1 WHERE part_id=$1',[withPeriod.id]);
+    assert.equal((await storefront(withPeriod,'ru')).copy,null);
+    assert.equal((await transaction(c=>planGeneratedCopies(c,[withPeriod.id]))).summary.ready,0);
+    await db.query("UPDATE content.part_texts SET revision=revision+1 WHERE part_id=$1 AND language='uk'",[apiCopy.id]);
+    assert.equal((await storefront(apiCopy,'ru')).copy,null);
+    assert.equal((await storefront(apiCopy,'uk')).copy,null);
 
     const drift=await makePart();
     const before=await transaction(c=>planGeneratedCopies(c,[drift.id]));

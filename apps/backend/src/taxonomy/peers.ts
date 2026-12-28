@@ -11,5 +11,7 @@ export const relatedParts = `WITH selected AS (
       SELECT b.part_id,true AS by_type FROM selected JOIN taxonomy.part_type_assignments b USING(type_id)
       UNION ALL
       SELECT b.part_id,false FROM categories JOIN taxonomy.part_categories b USING(category_id)
-    ) matches WHERE part_id<>$1 GROUP BY part_id
+    ) matches WHERE part_id<>$1
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=matches.part_id AND d.deferred_at IS NOT NULL)
+    GROUP BY part_id
   )`;

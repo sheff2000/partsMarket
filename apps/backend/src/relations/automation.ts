@@ -199,7 +199,8 @@ export function relationDecisionAvailability(item:Item) {
 }
 
 async function selectedParts(c:Client,ids:string[],fail:Fail) {
-  const rows=(await c.query<{id:string;part_id:string}>('SELECT id,part_id FROM relations.claims WHERE id=ANY($1::uuid[])',[ids])).rows;
+  const rows=(await c.query<{id:string;part_id:string}>(`SELECT id,part_id FROM relations.claims f WHERE id=ANY($1::uuid[])
+    AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=f.part_id AND d.deferred_at IS NOT NULL)`,[ids])).rows;
   if(rows.length!==ids.length) fail(409,'Состав выбранных связей изменился. Повторите расчёт.');
   return [...new Set(rows.map(row=>row.part_id))].sort();
 }

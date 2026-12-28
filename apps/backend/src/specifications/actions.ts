@@ -195,6 +195,9 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail,automatic
   const ids=await partIds(c,d);
   await lockSpecificationParts(c,ids,fail);
   if(d.kind==='rematch') return planRematch(c,d,fail);
+  const deferred=new Set((await c.query<{part_id:string}>(`SELECT part_id FROM catalog.part_deferrals
+    WHERE part_id=ANY($1::uuid[]) AND deferred_at IS NOT NULL`,[ids])).rows.map(row=>row.part_id));
+  const skipDeferred=!automatic&&(d.kind==='stage'||d.kind==='publish');
   await c.query(`SELECT id FROM specs.parameters WHERE merged_into IS NULL AND deleted_at IS NULL AND id IN (
     SELECT parameter_id FROM specs.part_values WHERE part_id=ANY($1)) ORDER BY id FOR SHARE`,[ids]);
   const decisions=new Map<string,Decision>();
@@ -228,6 +231,10 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail,automatic
         WHERE p.id=ANY($1) ORDER BY p.id`,[ids]);
       const byPart=new Map(assessments.map(a=>[a.part_id,a]));
       for(const part of labels.rows) {
+        if(skipDeferred&&deferred.has(part.part_id)) {
+          extra.push({...part,status:'deferred'});
+          continue;
+        }
         const assessment=byPart.get(part.part_id);
         if(!assessment?.items.length) extra.push({...part,status:assessment?.status??'no_research'});
         else for(const item of assessment.items) if(!item.current)
@@ -244,12 +251,13 @@ export async function planAction(c:pg.PoolClient,d:Selection,fail:Fail,automatic
     const key=row.part_id+row.parameter_id;
     if(d.kind==='stage' && d.review_fields && !reviewed.has(key)) continue;
     const decision=decisions.get(key);
-    const skip=skipReason(d,row,decision,automatic)??(excluded.has(key)?'excluded':null);
+    const held=deferred.has(row.part_id);
+    const skip=skipDeferred&&held?'deferred':skipReason(d,row,decision,automatic)??(excluded.has(key)?'excluded':null);
     const explicit=d.kind==='stage' && !!d.review_fields || d.kind==='publish' && row.stage_review;
     const clear=d.kind==='rollback' && d.target.scope!=='stage';
     const target=d.kind==='restore'?row.target:row.current;
-    const before=visible(row);
-    const after=skip || d.kind==='stage'?before:d.kind==='publish';
+    const before=!held&&visible(row);
+    const after=skip || d.kind==='stage'?before:d.kind==='publish'&&!held;
     const {proposal,...info}=row;
     items.push({...info,skip,clear,public_before:before,public_after:after,
       evidence_level:explicit && !skip?'exact':decision?.would_enter_storefront?decision.outcome:row.evidence_level,
@@ -365,7 +373,7 @@ export function registerActions(route:Route,fail:Fail) {
         ORDER BY a.created_at DESC,a.id DESC LIMIT 21 OFFSET $1
     )
     SELECT s.*,counts.* FROM stages s CROSS JOIN LATERAL (
-      SELECT count(*) FILTER (WHERE i.revision_after=v.revision)::int AS pending,
+      SELECT count(*) FILTER (WHERE i.revision_after=v.revision AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=i.part_id AND d.deferred_at IS NOT NULL))::int AS pending,
         count(*) FILTER (WHERE published.request->'selection'->>'stage_id'=s.id::text)::int AS released
       FROM specs.action_items i JOIN specs.part_values v USING(part_id,parameter_id)
       JOIN specs.active_parameters f ON f.id=v.parameter_id
@@ -375,11 +383,13 @@ export function registerActions(route:Route,fail:Fail) {
     ) counts ORDER BY s.created_at DESC,s.id DESC`,[(page-1)*20,method??null]);
     const automation=(await c.query("SELECT to_regclass('specs.jobs') IS NOT NULL AS ready")).rows[0].ready?
       (await c.query(`SELECT count(*) FILTER(WHERE finished_at IS NULL)::int AS pending,
-        count(*) FILTER(WHERE finished_at IS NOT NULL AND applied IS NULL)::int AS failed FROM specs.jobs`)).rows[0]:null;
+        count(*) FILTER(WHERE finished_at IS NOT NULL AND applied IS NULL)::int AS failed FROM specs.jobs j
+        WHERE NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)`)).rows[0]:null;
     const failures=automation?.failed?(await c.query(`SELECT j.part_id,b.name AS brand,n.number,
       'Расчёт не завершён после повторных попыток.' AS error FROM specs.jobs j
       JOIN catalog.parts p ON p.id=j.part_id JOIN catalog.brands b ON b.id=p.brand_id
       JOIN catalog.part_numbers n ON n.id=p.primary_number_id WHERE j.finished_at IS NOT NULL AND j.applied IS NULL
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)
       ORDER BY j.finished_at DESC,j.part_id LIMIT 20`)).rows:[];
     return {available:true,stages:rows.slice(0,20),more:rows.length>20,automation:automation?{...automation,failures}:null};
   });

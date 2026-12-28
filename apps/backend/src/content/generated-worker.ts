@@ -18,27 +18,29 @@ export async function processGeneratedJob(pool:pg.Pool):Promise<boolean> {
         await c.query('COMMIT');
         return false;
       }
-      const job=(await c.query<{part_id:string;generation:string}>(`SELECT part_id,generation FROM content.generation_jobs
-        WHERE finished_at IS NULL AND attempts<$1 AND retry_at<=now()
-        ORDER BY retry_at,created_at,part_id LIMIT 1`,[maxAttempts])).rows[0];
+      const job=(await c.query<{part_id:string;generation:string;research_pending:boolean}>(`SELECT part_id,generation,research_pending FROM content.generation_jobs j
+        WHERE (research_pending OR (finished_at IS NULL AND attempts<$1 AND retry_at<=now()))
+          AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)
+        ORDER BY research_pending DESC,retry_at,created_at,part_id LIMIT 1`,[maxAttempts])).rows[0];
       if(!job) {
         await c.query('COMMIT');
         return false;
       }
       await c.query('SAVEPOINT apply_generated_copy');
       try {
-        const applied=await applyGeneratedJob(c,job.part_id,job.generation);
+        const applied=await applyGeneratedJob(c,job.part_id,job.generation,job.research_pending);
         if(applied!==null) {
           await c.query('SET CONSTRAINTS ALL IMMEDIATE');
           const updated=await c.query(`UPDATE content.generation_jobs SET attempts=attempts+1,applied=$2,
-            finished_at=clock_timestamp() WHERE part_id=$1 AND generation=$3`,[job.part_id,applied,job.generation]);
+            finished_at=clock_timestamp(),research_pending=false WHERE part_id=$1 AND generation=$3`,[job.part_id,applied,job.generation]);
           if(updated.rowCount!==1) throw new Error('Generation job changed');
         }
       } catch {
         await c.query('ROLLBACK TO SAVEPOINT apply_generated_copy');
-        await c.query(`UPDATE content.generation_jobs SET attempts=attempts+1,applied=NULL,
+        await c.query(`UPDATE content.generation_jobs SET attempts=CASE WHEN research_pending THEN 1 ELSE attempts+1 END,applied=NULL,
+          research_pending=false,
           retry_at=clock_timestamp()+CASE WHEN attempts=0 THEN interval '10 seconds' ELSE interval '1 minute' END,
-          finished_at=CASE WHEN attempts+1 >= $2 THEN clock_timestamp() END
+          finished_at=CASE WHEN NOT research_pending AND attempts+1 >= $2 THEN clock_timestamp() END
           WHERE part_id=$1 AND generation=$3`,[job.part_id,maxAttempts,job.generation]);
         console.error('Не удалось сформировать описание запчасти. Изменения отменены.');
       }

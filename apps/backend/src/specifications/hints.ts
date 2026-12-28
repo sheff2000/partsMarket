@@ -30,6 +30,7 @@ export async function batchHints(db:pg.Pool,run:Context,parameters:Parameter[]) 
       AND r.id=(SELECT id FROM enrichment.runs WHERE part_id=m.id AND block='specifications'
         ORDER BY started_at DESC,id DESC LIMIT 1)
       AND r.part_id<>$2 AND r.dismissed_at IS NULL AND r.seen_at IS NULL
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
       AND r.brand_id=p.brand_id AND catalog.strict_key(r.brand)=catalog.strict_key(b.name)
       AND catalog.strict_key(r.number)=n.strict_key
       AND (m.type_id=me.type_id OR (m.type_id IS NULL AND me.type_id IS NULL

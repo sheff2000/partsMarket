@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Fail, Route } from '../catalog/routes.js';
-import { applySpecificationAction, planAction } from './actions.js';
+import { applySpecificationAction, lockSpecificationParts, planAction } from './actions.js';
 import { ensureStandardSpecificationTranslations } from './standard-translations.js';
 
 const id=z.uuid().transform(value=>value.toLowerCase());
@@ -22,7 +22,8 @@ export function registerManualGroup(route:Route,fail:Fail) {
     z.strictObject({}).parse(req.body);
     const reset=await c.query(`UPDATE specs.jobs SET generation=generation+1,attempts=0,
       retry_at=clock_timestamp(),finished_at=NULL,applied=NULL,last_run_id=NULL,needs_review=NULL
-      WHERE finished_at IS NOT NULL AND applied IS NULL`);
+      WHERE finished_at IS NOT NULL AND applied IS NULL
+        AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=specs.jobs.part_id AND d.deferred_at IS NOT NULL)`);
     const queued=reset.rowCount??0;
     if(queued) await c.query(`INSERT INTO staff.audit_events(actor_user_id,actor_session_id,event_code,outcome,resource_type,details)
       VALUES($1,$2,'specs.jobs.retried','success','specs.jobs',$3)`,[actor.id,actor.sessionId,{queued}]);
@@ -50,6 +51,9 @@ export function registerManualGroup(route:Route,fail:Fail) {
         return {published:true,counts:counts(Number(prior.changed)),stage_id:stageId,publication_id:publicationId};
       }
     }
+    await lockSpecificationParts(c,parts,fail);
+    if((await c.query('SELECT FROM catalog.part_deferrals WHERE part_id=ANY($1::uuid[]) AND deferred_at IS NOT NULL',[parts])).rowCount)
+      fail(409,'В выбранной группе есть отложенные запчасти. Обновите список.');
     const plan=await planAction(c,selection,fail);
     if(!d.confirmation) return {plan:{token:plan.token,counts:counts(plan.summary.changed),items:plan.items}};
     if(plan.token!==d.confirmation) fail(409,'Состав или доказательства изменились. Проверьте новый расчёт.');

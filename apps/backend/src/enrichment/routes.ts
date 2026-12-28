@@ -158,6 +158,14 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     if (!authorize(actor.permissions)) fail(403);
     const single = bulk ? null : launch.parse(req.body);
     const d = single ? { ...single, parts: [{ ...single, id: z.uuid().parse(req.params.id) }] } : batch.parse(req.body);
+    // Respect a deferral saved after the bulk selection was opened. Use
+    // the ordinary catalog lock order before reserving a request.
+    if (bulk) {
+      const selected=d.parts.map(part=>part.id);
+      await c.query(`SELECT id FROM catalog.brands WHERE id IN (
+        SELECT brand_id FROM catalog.parts WHERE id=ANY($1::uuid[])) ORDER BY id FOR SHARE`,[selected]);
+      await c.query('SELECT id FROM catalog.parts WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[selected]);
+    }
     const {config,model}=await order(c,d);
     const batchId = bulk ? randomUUID() : null;
     const ids: string[] = [];
@@ -171,13 +179,17 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {
-      const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number
+      const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number,
+        EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.id AND d.deferred_at IS NOT NULL) AS deferred
         FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
         WHERE p.id=$1`, [part.id])).rows[0];
       for (const target of blocks) {
         if (!row || row.revision !== part.part_revision || row.brand_revision !== part.brand_revision) {
           if (!bulk) fail(row ? 409 : 404,'Данные детали изменились.');
           skipped.push({ id:part.id,block:target, reason:'Данные изменились' }); continue;
+        }
+        if (bulk && row.deferred) {
+          skipped.push({ id:part.id,block:target,reason:'Запчасть отложена менеджером' }); continue;
         }
         if(target==='locate' && !await diagram(c,part.id,single!.diagram_id!,single!.input_revision!))
           fail(409,'Нужна актуальная сохранённая схема с номером позиции. Сверьте её и повторите запрос.');

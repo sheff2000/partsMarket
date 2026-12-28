@@ -52,7 +52,8 @@ async function collect(c:pg.PoolClient,typeId?:string) {
     LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id
     LEFT JOIN taxonomy.part_types t ON t.id=a.type_id
     LEFT JOIN specs.jobs j ON j.part_id=p.id
-    WHERE ($1::uuid IS NULL OR a.type_id=$1) AND EXISTS
+    WHERE ($1::uuid IS NULL OR a.type_id=$1)
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.id AND d.deferred_at IS NOT NULL) AND EXISTS
       (SELECT FROM enrichment.runs r WHERE r.part_id=p.id AND r.block='specifications' AND r.status='completed')
     ORDER BY p.id`,[typeId??null])).rows;
   const defs=new Map((await definitions(c)).map(parameter=>[parameter.id,parameter]));

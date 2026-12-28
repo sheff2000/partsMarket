@@ -21,7 +21,8 @@ export async function acceptGroupRule(c:pg.PoolClient,d:GroupRule,actor:string,f
   await c.query('SELECT pg_advisory_xact_lock(742001,8)');
   const count=(await c.query(`SELECT count(*)::int AS n FROM taxonomy.pending p
     JOIN enrichment.runs r ON r.id=p.run_id
-    WHERE catalog.strict_key(r.result->>'part_type')=catalog.strict_key($1)`,[d.proposed_type])).rows[0].n;
+    WHERE catalog.strict_key(r.result->>'part_type')=catalog.strict_key($1)
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.part_id AND d.deferred_at IS NOT NULL)`,[d.proposed_type])).rows[0].n;
   if(!count) fail(409,'Группа предложений изменилась. Обновите список.');
   const existing=(await c.query(`SELECT t.id,t.name FROM taxonomy.part_types t
     WHERE catalog.strict_key(t.name)=catalog.strict_key($1)
@@ -73,7 +74,8 @@ export async function acceptGroupRule(c:pg.PoolClient,d:GroupRule,actor:string,f
   const result={type_id:type.id,category_id:categories[0]!,parts:count,...(multiple&&{category_ids:categories})};
   if(preview) return result;
   const proposalPaths=(await c.query(`SELECT r.result->'category_paths' AS paths,r.result->'snapshot_context' AS snapshot_context FROM taxonomy.pending p
-      JOIN enrichment.runs r ON r.id=p.run_id WHERE catalog.strict_key(r.result->>'part_type')=catalog.strict_key($1) LIMIT 50`,
+      JOIN enrichment.runs r ON r.id=p.run_id WHERE catalog.strict_key(r.result->>'part_type')=catalog.strict_key($1)
+      AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.part_id AND d.deferred_at IS NOT NULL) LIMIT 50`,
     [d.proposed_type])).rows;
   const query=[d.proposed_type,...proposalPaths.flatMap(row=>row.paths??[]).flat()].join(' ');
   const references=await referencePaths(c,query,12);
