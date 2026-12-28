@@ -1197,6 +1197,9 @@ progress{width:100%;height:14px;accent-color:var(--theme-accent-stroke);margin-b
 
 /* Фильтры, изменения импорта и отметки строк прайса */
 .supplier-row-filters{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin-bottom:12px}
+.supplier-stop-words{max-width:720px;min-width:0}
+.supplier-stop-words .help{margin:0}
+.supplier-stop-words .help:empty{display:none}
 .supplier-change-summary{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-variant-numeric:tabular-nums}
 .supplier-change-summary button{font-size:13px;padding:6px 9px}
 .supplier-change-summary button[aria-pressed=true]{border-color:var(--theme-accent-stroke);font-weight:650;box-shadow:inset 0 -2px var(--theme-accent-stroke)}

@@ -410,6 +410,63 @@ describe('persistent supplier/catalog links and filtered background jobs', { con
     assert.ok(result.items.filter((i: Json) => ['not_found', 'unknown_brand'].includes(i.outcome)).every((i: Json) => i.reason));
   });
 
+  it('excludes each case-insensitive literal stop word or phrase from lists and both bulk modes', async () => {
+    const b = await brand(), s = await source(), otherSource = await source();
+    const existingPart = await part(b, 'KEEP-LINK');
+    await part(b, 'STOP-LINK');
+    const existing = await row(s, b, 'KEEP-LINK', { name: 'Насос масляный топливный' });
+    const fresh = await row(s, b, 'KEEP-CREATE', { name: 'Кронштейн 100xQOEM/A' });
+    const blockedLink = await row(s, b, 'STOP-LINK', { name: 'Правая ОПОРА двигателя' });
+    const blockedPhrase = await row(s, b, 'STOP-CREATE', { name: 'Насос ТОПЛИВНЫЙ в сборе' });
+    const blockedLiteral = await row(s, b, 'STOP-LITERAL', { name: 'Кронштейн 100%_OEM\\A' });
+    await row(s, b, 'OTHER-CATEGORY', { name: 'Опора', category: 'Other' });
+    await row(otherSource, b, 'OTHER-SOURCE', { name: 'ОПОРА' });
+
+    const base = { brand: b.name, category: 'Synthetic', price_min: '10', price_max: '10' };
+    const filters = { ...base, stop_words: ' \r\n опора \r\nнасос топливный\n%_OEM\\A\nопора \n' };
+    const normalized = 'опора\nнасос топливный\n%_OEM\\A';
+    const list = (query: Json) => owner.request(`/api/supplier-sources/${s.id}/rows?${new URLSearchParams(query)}`);
+    const filtered = ok(await list(filters));
+    assert.equal(filtered.total, 2);
+    assert.equal(filtered.stop_words_excluded, 3);
+    assert.deepEqual(new Set(filtered.rows.map((r: Json) => r.id)), new Set([existing.id, fresh.id]));
+    const byName = ok(await list({ ...filters, name: 'насос' }));
+    assert.equal(byName.total, 1);
+    assert.equal(byName.stop_words_excluded, 1);
+    assert.equal(byName.rows[0].id, existing.id);
+    const noStops = ok(await list({ ...base, stop_words: '\n  \r\n' }));
+    assert.equal(noStops.total, 5);
+    assert.equal(noStops.stop_words_excluded, 0);
+    status(await list({ ...base, stop_words: 'a'.repeat(1001) }), 400);
+
+    const linkJob = await job(s, 'link', filters);
+    assert.equal(linkJob.total, 2);
+    assert.equal(linkJob.job.filters.stop_words, normalized);
+    await drain();
+    const linked = await report(linkJob.job.id);
+    assert.equal(linked.counts.linked, 1);
+    assert.equal(linked.counts.not_found, 1);
+    assert.equal((await inspect(existing.id)).link.part_id, existingPart.id);
+    assert.equal((await inspect(blockedLink.id)).link, null);
+
+    const endpoint = `/api/supplier-sources/${s.id}/catalog-jobs`;
+    status(await owner.request(endpoint, 'POST', { mode: 'create', filters, row_ids: [fresh.id, blockedPhrase.id] }), 409);
+    status(await owner.request(endpoint, 'POST', { mode: 'create', filters: { stop_words: 'a'.repeat(1001) } }), 400);
+    const createJob = await job(s, 'create', filters);
+    assert.equal(createJob.total, 2);
+    await drain();
+    const created = await report(createJob.job.id);
+    assert.equal(created.counts.created, 1);
+    assert.equal(created.counts.already_linked, 1);
+    assert.deepEqual(new Set(created.items.map((item: Json) => item.draft_row_id)), new Set([existing.id, fresh.id]));
+    for (const blocked of [blockedLink, blockedPhrase, blockedLiteral]) assert.equal((await inspect(blocked.id)).link, null);
+    assert.equal((await db.query('SELECT id FROM catalog.parts WHERE brand_id=$1', [b.id])).rowCount, 3);
+    const selected = ok(await owner.request(endpoint, 'POST', { mode: 'create', filters, row_ids: [fresh.id] }));
+    assert.equal(selected.total, 1);
+    await drain();
+    assert.equal((await report(selected.job.id)).counts.already_linked, 1);
+  });
+
   it('flags conflicting new code chains before processing and keeps every affected row unlinked', async () => {
     const b = await brand(), s = await source();
     await row(s, b, 'CHAIN-X', { article_with_separators: 'CHAIN-Y' });

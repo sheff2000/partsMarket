@@ -342,9 +342,11 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
   const q = rowFilterSchema.safeExtend({page:z.string().optional()}).parse(req.query);
   const canReadCatalog=actor.permissions.includes('catalog.read');
   if(q.link_state!=='all'&&!canReadCatalog)fail(403);
-  const page=pageNumber(q.page), {values:params,where}=rowConditions(s.id,q);
+  const page=pageNumber(q.page), {values:params,where,baseWhere,stopWordsWhere}=rowConditions(s.id,q);
   const state=(await c.query('SELECT * FROM supply.source_state WHERE id=$1',[s.id])).rows[0];
-  const total=Number((await c.query(`SELECT count(*) FROM supply.draft_rows d WHERE ${where}`,params)).rows[0].count);
+  const matching=stopWordsWhere?`count(*) FILTER(WHERE ${stopWordsWhere})`:'count(*)';
+  const counts=(await c.query(`SELECT count(*) AS before_stop_words,${matching} AS total FROM supply.draft_rows d WHERE ${baseWhere}`,params)).rows[0];
+  const total=Number(counts.total),stopWordsExcluded=Number(counts.before_stop_words)-total;
   const rows=(await c.query(`SELECT d.* FROM supply.draft_rows d WHERE ${where} ORDER BY d.id LIMIT 50 OFFSET $${params.length+1}`,[...params,(page-1)*50])).rows;
   if(canReadCatalog&&rows.length){
    const links=(await c.query(`WITH selected AS (
@@ -369,7 +371,7 @@ export function registerSuppliers(route:Route,fail:Fail,audit:Audit){
    changeSummary[group.import_change] = group.count;
    changeSummary.zero += group.zero;
   }
-  return {rows,total,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,
+  return {rows,total,stop_words_excluded:stopWordsExcluded,page,page_size:50,source_id:s.id,supplier_id:s.supplier_id,warehouse_id:s.warehouse_id,warehouse_code:state?.warehouse_code??null,eligible:state?.blocked_by===null,
    last_import_id:s.last_import_id,last_success_at:s.last_success_at,change_summary:changeSummary,
    brands:(await c.query('SELECT DISTINCT brand FROM supply.draft_rows WHERE source_id=$1 AND brand IS NOT NULL ORDER BY brand LIMIT 1000',[s.id])).rows.map(r=>r.brand),categories:(await c.query('SELECT DISTINCT category FROM supply.draft_rows WHERE source_id=$1 AND category IS NOT NULL ORDER BY category LIMIT 1000',[s.id])).rows.map(r=>r.category)};
  });

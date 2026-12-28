@@ -1019,6 +1019,10 @@ describe('supplier imports through authenticated HTTP and restricted runtime Pos
     assert.equal((await rows(s, 'brand=ACME')).total, 25_001);
     assert.equal((await rows(s, 'category=Supplier%20category')).total, 33_335);
     assert.equal((await rows(s, 'article=0000000')).total, 10);
+    const excluded = await rows(s, new URLSearchParams({ brand: 'ACME', stop_words: 'SYNTHETIC PART' }).toString());
+    assert.equal(excluded.total, 0);
+    assert.equal(excluded.stop_words_excluded, 25_001);
+    assert.equal(excluded.rows.length, 0);
     const last = await rows(s, 'page=1001');
     assert.equal(last.rows.length, 3);
   });

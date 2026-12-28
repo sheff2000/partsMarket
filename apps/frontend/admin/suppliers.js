@@ -610,7 +610,7 @@ async function supplierCatalogJobsPanel(source, refreshRows, stateChanged) {
     const card = el('div', { class: `supplier-job-status ${active ? 'is-active' : job.status === 'completed' && !failed ? 'is-complete' : 'is-stopped'}`, 'data-status': job.status },
       el('h3', { role: 'status', 'aria-live': 'polite' }, active ? el('span', { class: 'supplier-job-spinner', 'aria-hidden': 'true' }) : null, title),
       el('p', {}, `${job.mode === 'create' ? 'Связать или создать' : 'Связать найденные'} · Запуск: ${date(job.created_at)}`),
-      el('p', { class: 'help' }, job.filters?.selected_count != null ? `Область запуска: отмеченные строки (${job.filters.selected_count}). ` + (scope.length ? `Фильтры: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : '') : scope.length ? `Фильтры запуска: ${scope.map(([key, value]) => `${labels[key] || key}: ${value}`).join(' · ')}` : 'Область запуска: весь прайс.'),
+      el('p', { class: 'help' }, job.filters?.selected_count != null ? `Область запуска: отмеченные строки (${job.filters.selected_count}). ` + (scope.length ? `Фильтры: ${scope.map(([key, value]) => `${labels[key] || key}: ${supplierFilterValue(key, value)}`).join(' · ')}` : '') : scope.length ? `Фильтры запуска: ${scope.map(([key, value]) => `${labels[key] || key}: ${supplierFilterValue(key, value)}`).join(' · ')}` : 'Область запуска: весь прайс.'),
       el('p', { class: 'supplier-job-progress', role: 'status', 'aria-live': 'polite' }, `Обработано ${processed} из ${total} строк (${total ? Math.floor(processed * 100 / total) : active ? 0 : 100}%). ${active ? `Осталось: ${pending}.` : `Не обработано: ${pending}.`}`),
       el('progress', { value: processed, max: total || 1, 'aria-label': 'Прогресс обработки' }),
       el('div', { class: 'supplier-job-counters' }, counter('Создано деталей', counts.created || 0),
@@ -698,21 +698,43 @@ const supplierImportChanges = [
   ['increased', 'Остаток вырос'], ['decreased', 'Остаток уменьшился'], ['unchanged', 'Остаток без изменений'],
   ['unknown', 'Нет сравнимых остатков'], ['untracked', 'Нет истории сравнения'], ['zero', 'Нулевой остаток в файле'],
 ];
-const supplierFilterLabels = { brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', link_state: 'связь', price_min: 'цена от', price_max: 'цена до', stock_gt: 'остаток больше', change: 'изменение' };
+const supplierFilterLabels = { brand: 'бренд', category: 'категория', article: 'артикул', name: 'название', stop_words: 'стоп-слова', link_state: 'связь', price_min: 'цена от', price_max: 'цена до', stock_gt: 'остаток больше', change: 'изменение' };
+function supplierStopWords(value) {
+  return [...new Set((value || '').split(/\r\n?|\n/u).map(word => word.trim()).filter(Boolean))].join('\n');
+}
+function supplierFilterValue(key, value) {
+  if (key === 'stop_words') return value.split('\n').join(', ');
+  if (key === 'change') return supplierImportChanges.find(([id]) => id === value)?.[1] || value;
+  return value;
+}
 async function supplierRowsPanel(source) {
   const canRead = has('catalog.read'), canWrite = supplierCanLink(), params = supplierLocation().params;
   const host = el('div', { class: 'supplier-rows-workspace' }), results = el('div'), controls = el('div'), editor = el('div'), bulk = el('div'), summary = el('div');
   const selectedIds = new Set(), selectionLimit = 500, sourceBlocked = source.effective_status === 'disabled' || source.status === 'disabled';
   const filterError = el('div', { id: 'supplier-row-filter-error', class: 'notice error', role: 'alert', tabIndex: -1 });
   const selectionStatus = el('span', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }), selectionError = el('p', { class: 'help', role: 'status' });
-  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, loading = false, rowsLoading = false, rowsFailed = false, jobActive = false;
+  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, stopWordsExcluded = 0, loading = false, rowsLoading = false, rowsFailed = false, jobActive = false;
   let pageChecks = [], pageCheck = null;
-  function defaults() { return { brand: '', category: '', article: '', name: '', price_min: '', price_max: '', stock_gt: '', change: 'all', ...(canRead ? { link_state: 'all' } : {}) }; }
+  function defaults() { return { brand: '', category: '', article: '', name: '', stop_words: '', price_min: '', price_max: '', stock_gt: '', change: 'all', ...(canRead ? { link_state: 'all' } : {}) }; }
   let filters = Object.fromEntries(Object.entries(defaults()).map(([key, fallback]) => [key, params.get(key) || fallback]));
+  filters.stop_words = supplierStopWords(filters.stop_words);
+  const stopWordsField = inputField('Стоп-слова в названии', 'stop_words', filters.stop_words, { tag: 'textarea', rows: 3, placeholder: 'опора\nремкомплект\nнасос топливный', 'aria-describedby': 'supplier-stop-words-help supplier-stop-words-status' });
+  stopWordsField.classList.add('supplier-stop-words');
+  const stopWordsInput = stopWordsField.querySelector('textarea');
+  const stopWordsStatus = el('p', { id: 'supplier-stop-words-status', class: 'help', role: 'status', 'aria-live': 'polite' });
+  stopWordsField.append(el('p', { id: 'supplier-stop-words-help', class: 'help' }, 'Одно слово или фраза в строке. Совпадение в любой части названия исключает позицию из списка и массовой обработки. Регистр не учитывается. До 1000 символов.'), stopWordsStatus);
+  const pendingStopWords = () => supplierStopWords(stopWordsInput.value) !== filters.stop_words;
+  stopWordsInput.addEventListener('input', syncBulkButtons);
   function syncBulkButtons() {
     bulk.querySelectorAll('button[data-scope]').forEach(button => {
-      button.disabled = sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || (button.dataset.scope === 'selected' || button.dataset.scope === 'clear' ? !selectedIds.size : !total);
+      button.disabled = sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || (button.dataset.scope !== 'clear' && pendingStopWords()) || (button.dataset.scope === 'selected' || button.dataset.scope === 'clear' ? !selectedIds.size : !total);
     });
+    const tooLong = supplierStopWords(stopWordsInput.value).length > 1000;
+    stopWordsInput.setAttribute('aria-invalid', String(tooLong));
+    const stopStatus = tooLong ? 'Список превышает 1000 символов. Сократите его перед применением.' :
+      pendingStopWords() ? 'Примените изменённые стоп-слова перед массовой обработкой.' :
+      filters.stop_words && !rowsLoading && !rowsFailed ? `Исключено по стоп-словам: ${stopWordsExcluded.toLocaleString('ru-RU')}.` : '';
+    if (stopWordsStatus.textContent !== stopStatus) stopWordsStatus.textContent = stopStatus;
     selectionStatus.textContent = `Отмечено: ${selectedIds.size} из ${selectionLimit} допустимых за один запуск.`;
     for (const check of pageChecks) { check.checked = selectedIds.has(check.value); check.disabled = sourceBlocked || loading || rowsLoading || rowsFailed || jobActive; }
     if (pageCheck) {
@@ -724,6 +746,7 @@ async function supplierRowsPanel(source) {
   }
   function validateFilters(next) {
     const errors = [];
+    if (supplierStopWords(next.stop_words).length > 1000) errors.push(['stop_words', 'Список стоп-слов должен содержать не более 1000 символов.']);
     for (const key of ['price_min', 'price_max', 'stock_gt']) {
       const value = next[key] || '', input = controls.querySelector(`[name="${key}"]`);
       const valid = !input?.validity?.badInput && (value === '' || (key === 'stock_gt' ? /^\d{1,14}(?:\.\d{1,6})?$/.test(value) : /^\d{1,14}$/.test(value)));
@@ -740,16 +763,18 @@ async function supplierRowsPanel(source) {
     return true;
   }
   async function applyFilters(next) {
+    next.stop_words = supplierStopWords(next.stop_words);
     if (!validateFilters(next)) return;
-    if (JSON.stringify(next) !== JSON.stringify(filters)) { selectedIds.clear(); selectionError.textContent = ''; }
-    filters = next; await load(1, true);
+    if (Object.keys(defaults()).some(key => next[key] !== filters[key])) { selectedIds.clear(); selectionError.textContent = ''; }
+    filters = next; stopWordsInput.value = filters.stop_words; await load(1, true);
   }
   const form = el('form', { noValidate: true, onSubmit: event => { event.preventDefault(); submit(form, async () => applyFilters(formValues(form))); } }, controls, filterError,
     el('div', { class: 'actions' }, el('button', { type: 'submit' }, 'Применить фильтры'), supplierButton('Сбросить фильтры', () => applyFilters(defaults()))));
   const jobArea = canRead ? await supplierCatalogJobsPanel(source, () => load(pageNumber), active => { jobActive = active; syncBulkButtons(); }) : null;
   async function startJob(mode, selectedOnly) {
-    if (sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || (selectedOnly ? !selectedIds.size : !total)) return;
+    if (sourceBlocked || loading || rowsLoading || rowsFailed || jobActive || pendingStopWords() || (selectedOnly ? !selectedIds.size : !total)) return;
     const ids = [...selectedIds], scope = { ...filters };
+    if (!scope.stop_words) delete scope.stop_words;
     loading = true; syncBulkButtons(); jobArea.starting();
     try {
       const result = await api(`/api/supplier-sources/${source.id}/catalog-jobs`, { method: 'POST', body: { mode, filters: scope, ...(selectedOnly ? { row_ids: ids } : {}) } });
@@ -768,7 +793,7 @@ async function supplierRowsPanel(source) {
       selectionStatus, el('p', { class: 'help' }, 'Отметки сохраняются между страницами и сбрасываются при изменении применённых фильтров.'), selectionError, actions(true)),
       el('details', { class: 'supplier-all-scope' }, el('summary', {}, `Все ${total} строк по фильтрам`),
         el('p', { class: 'help' }, 'Обработка включает строки на других страницах, независимо от отметок.'),
-        el('p', { class: 'help' }, scope.length ? `Применено: ${scope.map(([key, value]) => `${supplierFilterLabels[key] || key}: ${key === 'change' ? supplierImportChanges.find(([id]) => id === value)?.[1] || value : value}`).join(' · ')}` : 'Фильтры не заданы: весь прайс.'), actions(false)),
+        el('p', { class: 'help' }, scope.length ? `Применено: ${scope.map(([key, value]) => `${supplierFilterLabels[key] || key}: ${supplierFilterValue(key, value)}`).join(' · ')}` : 'Фильтры не заданы: весь прайс.'), actions(false)),
       el('p', { class: 'help' }, 'Действующие связи сохраняются. Неизвестные бренды и неоднозначные совпадения попадут в отчёт.'));
     syncBulkButtons();
   }
@@ -783,12 +808,13 @@ async function supplierRowsPanel(source) {
       inputField('Остаток строго больше', 'stock_gt', filters.stock_gt, { type: 'number', min: 0, step: 'any', inputMode: 'decimal' }),
       supplierSelect('Последний сохранённый импорт', 'change', supplierImportChanges, filters.change),
       canRead ? supplierSelect('Связь с каталогом', 'link_state', [['all', 'Все строки'], ['linked', 'Связанные'], ['unlinked', 'Без связи']], filters.link_state) : null),
+      stopWordsField,
       el('p', { class: 'help' }, 'Цена — в валюте строки, без пересчёта. Неизвестные цены и остатки не проходят соответствующий числовой фильтр.'));
     drawBulk();
     const counts = data.change_summary;
     summary.replaceChildren(el('div', { class: 'toolbar' }, el('strong', {}, 'Последний сохранённый импорт'), el('span', { class: 'muted' }, date(data.last_success_at))),
       counts ? el('div', { class: 'supplier-change-summary' }, ...supplierImportChanges.filter(([key]) => key !== 'all').map(([key, label]) =>
-        supplierButton(`${label}: ${Number(counts[key] || 0)}`, () => applyFilters({ ...filters, change: key }), { 'aria-pressed': filters.change === key ? 'true' : 'false' })))
+        supplierButton(`${label}: ${Number(counts[key] || 0)}`, () => applyFilters({ ...filters, stop_words: stopWordsInput.value, change: key }), { 'aria-pressed': filters.change === key ? 'true' : 'false' })))
         : el('p', { class: 'muted' }, 'Сравнение с предыдущим импортом пока недоступно.'),
       counts ? el('p', { class: 'help' }, 'Счётчики — по всему прайсу. «Нулевой остаток» — явный 0 в последнем файле; эта группа может пересекаться с другими изменениями. Если включено обнуление, отсутствующие и отклонённые позиции получают 0; иначе сохраняют прежний остаток.') : null);
   }
@@ -813,10 +839,12 @@ async function supplierRowsPanel(source) {
   async function load(page = 1, saveLocation = false) {
     const request = ++requestNumber; rowsLoading = true; rowsFailed = false; syncBulkButtons();
     try {
-      const data = await api(`/api/supplier-sources/${source.id}/rows?${new URLSearchParams({ ...filters, page: String(page) })}`);
+      const query = new URLSearchParams({ ...filters, page: String(page) });
+      if (!filters.stop_words) query.delete('stop_words');
+      const data = await api(`/api/supplier-sources/${source.id}/rows?${query}`);
       if (request !== requestNumber) return;
-      pageNumber = Number(data.page || page); total = Number(data.total || 0); drawControls(data);
-      if (saveLocation) { const query = new URLSearchParams(filters); query.set('page', String(pageNumber)); history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`); }
+      pageNumber = Number(data.page || page); total = Number(data.total || 0); stopWordsExcluded = Number(data.stop_words_excluded || 0); drawControls(data);
+      if (saveLocation) { query.set('page', String(pageNumber)); history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`); }
       pageChecks = []; pageCheck = canWrite ? el('input', { type: 'checkbox', 'aria-label': 'Отметить или снять все строки этой страницы', onChange: event => {
         selectionError.textContent = '';
         const additions = pageChecks.filter(check => !selectedIds.has(check.value));

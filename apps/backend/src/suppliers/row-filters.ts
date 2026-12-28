@@ -13,10 +13,14 @@ const stockBound = z.union([
 export const importChanges = ['untracked','new','missing','rejected','increased','decreased','unchanged','unknown'] as const;
 export const presentChanges = ['new','increased','decreased','unchanged','unknown'] as const;
 
+const stopWords = z.string().max(1000).default('').transform(value =>
+  [...new Set(value.split(/\r\n?|\n/u).map(word => word.trim()).filter(Boolean))].join('\n'));
+
 /** One filter definition for displayed rows and persisted bulk selections. */
 export const rowFilterSchema = z.strictObject({
   brand: z.string().max(4096).default(''), category: z.string().max(4096).default(''),
   article: z.string().max(4096).default(''), name: z.string().max(200).default(''),
+  stop_words: stopWords,
   active: z.enum(['all', 'true', 'false']).default('all'), eligible: z.enum(['true', 'false']).default('false'),
   link_state: z.enum(['all', 'linked', 'unlinked']).default('all'),
   price_min: integerBound, price_max: integerBound, stock_gt: stockBound,
@@ -58,5 +62,12 @@ export function rowConditions(sourceId: string, filters: RowFilters) {
   } else if (filters.change !== 'all') {
     values.push(filters.change); conditions.push(`d.import_change=$${values.length}`);
   }
-  return { values, where: conditions.join(' AND ') };
+  const baseWhere = conditions.join(' AND ');
+  const stopConditions = [];
+  for (const phrase of filters.stop_words.split('\n').filter(Boolean)) {
+    values.push(`%${escaped(phrase)}%`);
+    stopConditions.push(`COALESCE(d.data->>'name','') COLLATE "und-x-icu" NOT ILIKE $${values.length} ESCAPE '\\'`);
+  }
+  const stopWordsWhere = stopConditions.join(' AND ');
+  return { values, baseWhere, stopWordsWhere, where: [...conditions, ...stopConditions].join(' AND ') };
 }
