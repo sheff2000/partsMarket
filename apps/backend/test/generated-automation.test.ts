@@ -388,6 +388,52 @@ it('generates only verified descriptions in both languages, protects editorial s
     assert.equal((await storefront(apiCopy,'ru')).copy,null);
     assert.equal((await storefront(apiCopy,'uk')).copy,null);
 
+    // One storefront request must fit its normal SQL deadline even when
+    // dozens of bilingual research descriptions need their current proof checked.
+    const volume=80, perfAction=randomUUID();
+    const perfRU={...detailed('ru'),name:'Контрольная рулевая рейка'};
+    const perfUK={...detailed('uk'),name:'Контрольна рульова рейка'};
+    await db.query('BEGIN');
+    try {
+      await db.query(`CREATE TEMP TABLE copy_performance_parts ON COMMIT DROP AS
+        SELECT gen_random_uuid() part_id,gen_random_uuid() number_id,gen_random_uuid() source_id,
+          gen_random_uuid() ru_run_id,gen_random_uuid() uk_run_id,'PERF-'||i AS number
+        FROM generate_series(1,$1::int) i`,[volume]);
+      await db.query(`INSERT INTO catalog.parts(id,brand_id,name,primary_number_id,created_by)
+        SELECT part_id,$1,'Synthetic performance part',number_id,$2 FROM copy_performance_parts`,[brand,actor]);
+      await db.query(`INSERT INTO catalog.part_numbers(id,part_id,brand_id,number)
+        SELECT number_id,part_id,$1,number FROM copy_performance_parts`,[brand]);
+      await db.query(`INSERT INTO enrichment.runs(id,part_id,brand_id,brand,number,block,language,model,started_by,status,finished_at,result)
+        SELECT l.run_id,p.part_id,$1,$2,p.number,'text',l.language,'test',$3,'completed',clock_timestamp(),l.copy
+        FROM copy_performance_parts p CROSS JOIN LATERAL
+          (VALUES(p.ru_run_id,'ru',$4::jsonb),(p.uk_run_id,'uk',$5::jsonb)) l(run_id,language,copy)`,[brand,brandName,actor,perfRU,perfUK]);
+      await db.query(`INSERT INTO evidence.part_sources(id,part_id,brand_id,brand_name,number,url,source_name,findings,recorded_by,run_id)
+        SELECT source_id,part_id,$1,$2,number,'https://example.org/performance/'||number,'Synthetic catalog',$3,$4,ru_run_id
+        FROM copy_performance_parts`,[brand,brandName,exact,actor]);
+      await db.query(`INSERT INTO content.part_texts(part_id,language,name,aliases,short_description,description,translated_from,updated_by)
+        SELECT p.part_id,l.language,l.copy->>'name',ARRAY(SELECT jsonb_array_elements_text(l.copy->'aliases')),
+          l.copy->>'short_description',l.copy->>'description',l.source_revision,$1
+        FROM copy_performance_parts p CROSS JOIN
+          (VALUES('ru',$2::jsonb,NULL::bigint),('uk',$3::jsonb,1::bigint)) l(language,copy,source_revision)`,[actor,perfRU,perfUK]);
+      await db.query(`INSERT INTO content.text_sources(part_id,language,source_id,source_revision)
+        SELECT p.part_id,l.language,p.source_id,1 FROM copy_performance_parts p CROSS JOIN (VALUES('ru'),('uk')) l(language)`);
+      await db.query(`INSERT INTO content.copy_actions(id,method,actor_id,rule,request,result)
+        VALUES($1,'batch',$2,'generated-copy-v3','{}','{}')`,[perfAction,actor]);
+      await db.query(`INSERT INTO content.generated_copies(part_id,action_id,part_revision,brand_id,brand_revision,brand,number,
+        source_id,source_revision,manual_ru_revision,manual_uk_revision,ru,uk,updated_by,mode,research_ru_run_id,research_uk_run_id,source_refs)
+        SELECT p.id,$1,p.revision,p.brand_id,b.revision,b.name,f.number,f.source_id,1,1,1,$2,$3,$4,'research',
+          f.ru_run_id,f.uk_run_id,jsonb_build_array(jsonb_build_object('id',f.source_id,'revision','1'))
+        FROM copy_performance_parts f JOIN catalog.parts p ON p.id=f.part_id JOIN catalog.brands b ON b.id=p.brand_id`,[perfAction,perfRU,perfUK,actor]);
+      await db.query('COMMIT');
+    } catch(error) {await db.query('ROLLBACK');throw error;}
+    await transaction(async c=>{
+      await c.query("SET LOCAL statement_timeout='3s'");
+      const result=await catalog(c,query.parse({q:perfUK.name,lang:'uk'}));
+      assert.ok(result&&'items' in result);
+      assert.equal(result.total,volume);
+      assert.ok(result.items.every(item=>item.name===perfUK.name));
+    });
+
     const drift=await makePart();
     const before=await transaction(c=>planGeneratedCopies(c,[drift.id]));
     assert.equal(before.summary.ready,1);
