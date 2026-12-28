@@ -72,25 +72,30 @@ async function researchOrder({title,detail,batchSize,translation=false,localizat
     problem);
   dialog.append(form);
   return new Promise(resolve => {
-    let choice = null;
-    const cancel = () => dialog.close();
+    let settled=false;
+    function finish(choice=null) {
+      if(settled)return;
+      settled=true;
+      window.removeEventListener('hashchange',cancel);
+      if(dialog.open)dialog.close();
+      dialog.remove();
+      resolve(location.hash===hash?choice:null);
+    }
+    const cancel=()=>finish();
     const actions = el('div',{class:'actions'},
       el('button',{type:'button',onClick:cancel},'Отмена'),
-      translation ? el('button',{type:'button',onClick:()=>{choice={saveOnly:true};dialog.close();}},
+      translation ? el('button',{type:'button',onClick:()=>finish({saveOnly:true})},
         approval ? 'Утвердить без перевода' : 'Сохранить без перевода') : null,launch);
     form.append(actions);
     form.onsubmit = event => {
       event.preventDefault();
       if (launch.disabled) return;
-      choice = { model:form.elements.namedItem('model').value,settings_revision:config.revision };
+      const choice = { model:form.elements.namedItem('model').value,settings_revision:config.revision };
       if (blocks) choice.blocks=selected(form,'blocks');
-      dialog.close();
+      finish(choice);
     };
-    dialog.onclose = () => {
-      window.removeEventListener('hashchange',cancel);
-      dialog.remove();
-      resolve(location.hash === hash ? choice : null);
-    };
+    dialog.oncancel=event=>{event.preventDefault();cancel();};
+    dialog.onclose=cancel;
     window.addEventListener('hashchange',cancel);
     document.body.append(dialog);
     dialog.showModal();
@@ -174,6 +179,91 @@ function specificationTable(result) {
       ]))));
 }
 
+function partArticle(part) {
+  return part.primary_number??part.numbers.find(n=>n.is_primary).number;
+}
+
+function startPartResearch(part,block,choice,extra={}) {
+  return api('/api/research/parts/'+part.id,{method:'POST',body:{block,...choice,part_revision:part.revision,
+    brand_revision:part.brand_revision,...extra}});
+}
+
+function partResearchLaunch(part,actions,block,running,retry=false) {
+  const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы',fitment:'Найти автомобили',relations:'Найти связи'}[block];
+  const button=el('button',{type:'button',onClick:()=>catalogSubmit(button,async()=>{
+    const choice=await researchOrder({title,detail:part.brand_name+' · '+partArticle(part)});
+    if(choice) await actions.start(block,choice);
+  })},retry?'Повторить поиск':title);
+  if(retry)button.setAttribute('aria-label','Повторить поиск · '+researchLabels[block]);
+  button.disabled=running.some(r=>r.block===block);
+  return button;
+}
+
+function updateMediaResearch(part,actions,media,running,failures) {
+  const searching=running.some(r=>r.block==='media');
+  if(has('catalog.manage')) {
+    const current=media.launch.querySelector('button');
+    if(!current||current.dataset.running!==String(searching)) {
+      const focused=document.activeElement===current;
+      const button=partResearchLaunch(part,actions,'media',running);
+      button.dataset.running=String(searching);
+      media.launch.replaceChildren(button);
+      if(focused&&!button.disabled)button.focus({preventScroll:true});
+    }
+  }
+  media.progress.textContent=searching?'Идёт поиск изображений…':failures.find(f=>f.block==='media')?.error||'';
+}
+
+// Lightweight status polling for the same media editor embedded in a list.
+// Collapsed rows keep their form state and resume polling when reopened.
+let mediaWorkScopeSupported=true;
+async function readMediaWorkStatus(partId) {
+  const path='/api/research/parts/'+partId;
+  if(mediaWorkScopeSupported) {
+    try{return await api(path+'?scope=media');}
+    catch(error){if(error.status!==400)throw error;mediaWorkScopeSupported=false;}
+  }
+  // Keep the editor usable until an already running admin server is restarted.
+  const {runs,failures}=await api(path);
+  const media=r=>['media','locate'].includes(r.block);
+  return {runs:runs.filter(r=>media(r)&&r.status==='running'&&!r.expired),failures:failures.filter(media)};
+}
+function mediaWorkResearch(part,actions,media,active,onState) {
+  const watched=new Set();
+  let timer,request;
+  actions.start=async(block,choice,extra={})=>{
+    const result=await startPartResearch(part,block,choice,extra);
+    if(request)await request;
+    watched.add(result.id);
+    await update();
+  };
+  async function update() {
+    clearTimeout(timer);
+    if(!active())return;
+    if(request)return request;
+    request=(async()=>{
+      try {
+        const {runs,failures}=await readMediaWorkStatus(part.id);
+        if(!active())return;
+        const live=new Set(runs.map(r=>r.id));
+        const finished=[...watched].some(id=>!live.has(id));
+        watched.clear();for(const id of live)watched.add(id);
+        updateMediaResearch(part,actions,media,runs,failures);
+        onState(runs,failures);
+        if(finished)await actions.refreshMedia();
+        if(runs.length&&active())timer=setTimeout(update,3000);
+      }catch(error){
+        if(!active())return;
+        media.progress.replaceChildren(errorText(error),' ',el('button',{type:'button',onClick:update},'Повторить'));
+      }finally{request=null;}
+    })();
+    return request;
+  }
+  actions.refreshHistory=update;
+  updateMediaResearch(part,actions,media,[],[]);
+  return {update,pause:()=>clearTimeout(timer)};
+}
+
 async function researchPanel(part,actions,media,content,taxonomy) {
   const path='/api/research/parts/'+part.id;
   const specs=specificationBlock(part,actions), fitment=fitmentBlock(part,actions);
@@ -252,8 +342,7 @@ async function researchPanel(part,actions,media,content,taxonomy) {
   }
   actions.refreshHistory=load;
   actions.start=async (block,selection,extra={})=>{
-    const response=await api(path,{method:'POST',body:{block,...selection,part_revision:part.revision,
-      brand_revision:part.brand_revision,...extra}});
+    const response=await startPartResearch(part,block,selection,extra);
     watching.add(response.id);
     page=1;
     await load();
@@ -282,16 +371,7 @@ async function researchPanel(part,actions,media,content,taxonomy) {
         await Promise.all([actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment(),actions.refreshRelations()]);
       }
     }
-    function launch(block,retry=false) {
-      const title={text:'Найти описание',classification:'Подобрать категории',specifications:'Найти характеристики',media:'Найти фото и схемы',fitment:'Найти автомобили',relations:'Найти связи'}[block];
-      const b=button(retry?'Повторить поиск':title,()=>catalogSubmit(b,async()=>{
-        const choice=await researchOrder({title,detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number});
-        if (choice) await actions.start(block,choice);
-      }));
-      if(retry) b.setAttribute('aria-label','Повторить поиск · '+labels[block]);
-      b.disabled=running.some(r=>r.block===block);
-      return b;
-    }
+    const launch=(block,retry=false)=>partResearchLaunch(part,actions,block,running,retry);
     function recovery(block) {
       if(!manage) return null;
       if(block==='localization') return catalogLink('К переводам карточки',catalogPath('parts',part.id,new URLSearchParams({block:'preview',lang:'uk'})));
@@ -312,9 +392,7 @@ async function researchPanel(part,actions,media,content,taxonomy) {
     specs.researchState.textContent=showSpecs ? (spec.seen_at ? ' · Просмотрено' : ' · Предложений ИИ — '+spec.result.attributes.length) : '';
     if (manage) relations.launch.replaceChildren(launch('relations'));
     if (manage) fitment.launch.replaceChildren(launch('fitment'));
-    if (manage) media.launch.replaceChildren(launch('media'));
-    media.progress.textContent=running.some(r=>r.block==='media')?'Идёт поиск изображений…':
-      data.failures.find(f=>f.block==='media')?.error||'';
+    updateMediaResearch(part,actions,media,running,data.failures);
     if (manage) specs.launch.replaceChildren(launch('specifications'));
     specs.proposals.replaceChildren();
     actions.specReview=showSpecs && !spec.seen_at;

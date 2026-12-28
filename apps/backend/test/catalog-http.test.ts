@@ -1613,6 +1613,20 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const repeat=ok(await owner.request(path));
     assert.equal(repeat.items.length,2);
     assert.deepEqual(repeat.items.map((i:Json)=>i.decision).sort(),['exact','rejected']);
+    assert.deepEqual(ok(await owner.request(history+'?scope=media')),{runs:[],failures:[]});
+    const pending=(await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,dispatched_at)
+      SELECT $1,$2,$3,$4,b.block,'ru','test',$5,13,clock_timestamp() FROM (VALUES('media'),('classification')) b(block) RETURNING id,block`,
+      [p.id,p.brand_id,p.brand_name,p.numbers.find((n:Json)=>n.is_primary).number,ownerId])).rows;
+    const mediaRun=pending.find(r=>r.block==='media');
+    try {
+      const live=ok(await owner.request(history+'?scope=media'));
+      assert.deepEqual(live,{runs:[{id:mediaRun.id,block:'media',status:'running'}],failures:[]});
+      await db.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Synthetic failure'
+        WHERE id=ANY($1::uuid[])`,[pending.map(r=>r.id)]);
+      const failed=ok(await owner.request(history+'?scope=media'));
+      assert.deepEqual(failed.runs,[]);
+      assert.deepEqual(failed.failures.map((f:Json)=>[f.block,f.error]),[['media','Synthetic failure']]);
+    } finally {await db.query('DELETE FROM enrichment.runs WHERE id=ANY($1::uuid[])',[pending.map(r=>r.id)]);}
     await save(other,{number:'CHANGED'});
     assert.deepEqual((await current()).neighbors,[]);
   });

@@ -138,7 +138,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     await api(path+'/review',{method:'POST',body:{...ref(row),source_revision:row.current_revision,
       kind:row.kind,caption:row.caption,permitted:row.rights==='allowed',...values,decision}});
     await refresh(anchor);
-    if(row.position_id) await actions.refreshFitment();
+    if(row.position_id) await actions.refreshFitment?.();
   }
   function removeButton(row) {
     const remove=button('Удалить',async()=>{
@@ -179,7 +179,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     const controls=el('div',{class:'pm-locate'});
     const launch=button(pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
       const choice=await researchOrder({title:'Найти деталь на схеме',vision:true,
-        detail:part.brand_name+' · '+part.numbers.find(n=>n.is_primary).number+' · Позиция '+row.callout,
+        detail:part.brand_name+' · '+partArticle(part)+' · Позиция '+row.callout,
         approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.'});
       if(choice) {
         await actions.start('locate',choice,{diagram_id:row.id,input_revision:row.revision});
@@ -204,7 +204,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     const key=saved?row.id+'-'+row.revision:[row.source_id,row.current_revision,candidate.digest].join('-');
     const draft=drafts.get(key);
     const caption=draft?.caption??(saved || (!row.file_digest && kind===row.kind)?row.caption:
-      [part.brand_name,part.numbers.find(n=>n.is_primary).number].join(' '));
+      [part.brand_name,partArticle(part)].join(' '));
     const image=mediaPicture(saved?file(row):path+'/candidates/'+candidate.token,caption);
     const dims=candidate||row;
     const tag=!saved?'Со страницы':row.stale?'Сверьте заново':({exact:'Точный артикул',reference:'Ориентир',pending:'На проверке'})[row.decision];
@@ -354,7 +354,8 @@ function mediaFiles(part,kinds,refresh,status,actions) {
   function pump(){
     while(running<2 && queue.length){
       const {row,host,rows}=queue.shift();
-      if(!host.isConnected || !host.getClientRects().length)continue;
+      if(!host.isConnected)continue;
+      if(!host.getClientRects().length){observer.observe(host);continue;}
       running++;fetchPage(row,host,rows).finally(()=>{running--;pump();});
     }
   }

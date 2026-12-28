@@ -106,7 +106,17 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
   const path = base + '/parts/:id';
   route('get', path, 'catalog.read', async (c,req) => {
     const id = z.uuid().parse(req.params.id);
-    const { page } = z.strictObject({ page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
+    const { page, scope } = z.strictObject({ page: z.coerce.number().int().min(1).max(1000000).default(1),
+      scope:z.literal('media').optional() }).parse(req.query);
+    if(scope==='media') {
+      // A media work row needs only live job identifiers and the existing
+      // failure report. Do not load results, translations or other history.
+      const runs=(await c.query(`SELECT id,block,status FROM enrichment.runs
+        WHERE part_id=$1 AND block IN ('media','locate') AND status='running'
+          AND (dispatched_at IS NULL OR dispatched_at>now()-interval '5 minutes')`,[id])).rows;
+      const failures=((await latestFailures(c,[id])).get(id)??[]).filter(f=>['media','locate'].includes(f.block));
+      return {runs,failures};
+    }
     const history = `SELECT r.*,u.display_name AS author,
       (r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
        OR catalog.strict_key(r.number)<>n.strict_key OR (r.block='locate' AND NOT EXISTS (
