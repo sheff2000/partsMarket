@@ -7,7 +7,8 @@ import { createClient } from '../src/db/client.js';
 import { runtimeDatabaseConfig } from '../src/db/runtime.js';
 import { bootstrapOwner } from '../src/cli/bootstrap.js';
 import { provisionRuntimeRole } from '../src/cli/provision-runtime.js';
-import { applyRelations, planRelations, relationHistory, undoRelations } from '../src/relations/automation.js';
+import { applyRelations, planRelations, relationHistory, undoRelations,
+  applyRelationDecision, planRelationDecision, planRelationRollback } from '../src/relations/automation.js';
 import { processRelationJob } from '../src/relations/worker.js';
 import { catalog, query } from '../src/storefront/catalog.js';
 
@@ -54,7 +55,7 @@ it('publishes supported relations, attaches exact references, prevents cycles an
       }
       return {id,number};
     };
-    async function observation(part:Part,target:string,options:{conditions?:string;legacy?:boolean}={}) {
+    async function observation(part:Part,target:string,options:{conditions?:string;legacy?:boolean;uncertain?:boolean}={}) {
       const url='https://example.org/item/'+part.number+'/'+target;
       const findings=`Manufacturer catalogue: ${part.number} replaces ${target}.`;
       const page={url,brand:brandName,number:part.number,origin:'manufacturer',source_name:'Synthetic catalog',
@@ -66,7 +67,7 @@ it('publishes supported relations, attaches exact references, prevents cycles an
         original_name,findings,recorded_by,run_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id,revision`,
         [part.id,brand,brandName,part.number,url,page.source_name,page.original_name,findings,actor,run])).rows[0];
       const reason='Производитель заменяет артикул '+target+' текущим артикулом.';
-      const guidance=options.legacy?{}:{certainty:'confirmed',basis_kind:'manufacturer_replacement'};
+      const guidance=options.legacy?{}:{certainty:options.uncertain?'uncertain':'confirmed',basis_kind:'manufacturer_replacement'};
       const claim=(await db.query(`INSERT INTO relations.claims(part_id,source_id,source_revision,run_id,proposal_key,kind,
         brand,number,name,conditions,reason,updated_by,guidance)
         VALUES($1,$2,$3,$4,$5,'replaces',$6,$7,'Synthetic part',$8,$9,$10,$11) RETURNING id`,
@@ -172,6 +173,74 @@ it('publishes supported relations, attaches exact references, prevents cycles an
     assert.deepEqual(await state(untouched.claim),{decision:'pending',target_id:null,revision:'3'});
     await drain();
     assert.equal((await state(untouched.claim)).decision,'pending');
+
+    // One explicit bilingual decision may cover matching restrictions across
+    // exact own-source claims. Uncertain findings always remain separate.
+    const conditional2=await makePart(),uncertainPart=await makePart();
+    const limited2=await observation(conditional2,nextNumber(),{conditions:'Только для двигателя 1.6'});
+    const uncertain=await observation(uncertainPart,nextNumber(),{conditions:'Только для двигателя 1.6',uncertain:true});
+    const managerSelection={ids:[limited.claim,limited2.claim,uncertain.claim],action:'confirm' as const,
+      copy:{ru:'Только для двигателя 1.6.',uk:'Лише для двигуна 1.6.'},reason:'Сверка условий по страницам'};
+    await assert.rejects(transaction(c=>planRelationDecision(c,{...managerSelection,
+      copy:{ru:'Только для двигателя.',uk:'Лише для двигуна.'}},fail)),{status:400});
+    const managerPlan=await transaction(c=>planRelationDecision(c,managerSelection,fail));
+    assert.deepEqual(managerPlan.counts,{selected:3,ready:2,skipped:1,linked:0,references:2});
+    assert.equal(managerPlan.items.find(item=>item.id===uncertain.claim)?.eligible,false);
+    const managerApply={...managerSelection,command_id:randomUUID(),token:managerPlan.token};
+    const grouped=await transaction(c=>applyRelationDecision(c,managerApply,actor,fail));
+    assert.deepEqual(grouped,{action_id:managerApply.command_id,applied:2,linked:0,references:2,skipped:1});
+    assert.deepEqual(await transaction(c=>applyRelationDecision(c,managerApply,actor,fail)),grouped);
+    assert.equal((await state(uncertain.claim)).decision,'pending');
+    const publishedCopy=(await db.query('SELECT public_text FROM relations.changes WHERE action_id=$1 ORDER BY claim_id',
+      [grouped.action_id])).rows;
+    assert.deepEqual(publishedCopy.map(row=>row.public_text),[managerSelection.copy,managerSelection.copy]);
+    assert.equal((await history(conditional.id))[0].method,'review');
+    assert.match((await storefront(conditional.id,'uk')).relations[0]?.conditions??'',/1\.6/);
+
+    // A rejected proposal retains its source wording and can be restored by
+    // explicit rollback, but automation will not overwrite that decision.
+    const rejection={ids:[uncertain.claim],action:'reject' as const,reason:'Недостаточное основание'};
+    const rejectPlan=await transaction(c=>planRelationDecision(c,rejection,fail));
+    assert.equal(rejectPlan.counts.ready,1);
+    const rejected=await transaction(c=>applyRelationDecision(c,{...rejection,command_id:randomUUID(),token:rejectPlan.token},actor,fail));
+    assert.deepEqual(await state(uncertain.claim),{decision:'rejected',target_id:null,revision:'2'});
+    assert.equal((await history(uncertainPart.id))[0].method,'reject');
+    const rejectUndo=await transaction(c=>planRelationRollback(c,rejected.action_id,fail));
+    assert.deepEqual(rejectUndo.plan.counts,{total:1,restorable:1,skipped:0});
+    await transaction(c=>undoRelations(c,{command_id:randomUUID(),action_id:rejected.action_id,
+      token:rejectUndo.plan.token,reason:'Повторная сверка'},actor,fail));
+    assert.deepEqual(await state(uncertain.claim),{decision:'pending',target_id:null,revision:'3'});
+
+    const noReasonPart=await makePart(),noReason=await observation(noReasonPart,nextNumber(),{uncertain:true});
+    await db.query("UPDATE relations.claims SET reason='' WHERE id=$1",[noReason.claim]);
+    const emptyReason={ids:[noReason.claim],action:'reject' as const,reason:'Основание отсутствует'};
+    const emptyPlan=await transaction(c=>planRelationDecision(c,emptyReason,fail));
+    const emptyResult=await transaction(c=>applyRelationDecision(c,{...emptyReason,command_id:randomUUID(),
+      token:emptyPlan.token},actor,fail));
+    assert.equal((await db.query('SELECT reason FROM relations.claims WHERE id=$1',[noReason.claim])).rows[0].reason,emptyReason.reason);
+    await transaction(c=>undoRelations(c,{command_id:randomUUID(),action_id:emptyResult.action_id,
+      reason:'Отмена отклонения'},actor,fail));
+    assert.equal((await db.query('SELECT reason FROM relations.claims WHERE id=$1',[noReason.claim])).rows[0].reason,'');
+
+    await db.query("UPDATE relations.claims SET conditions='Ручное уточнение',revision=revision+1 WHERE id=$1",[limited.claim]);
+    const groupUndo=await transaction(c=>planRelationRollback(c,grouped.action_id,fail));
+    assert.deepEqual(groupUndo.plan.counts,{total:2,restorable:1,skipped:1});
+    await transaction(c=>undoRelations(c,{command_id:randomUUID(),action_id:grouped.action_id,
+      token:groupUndo.plan.token,reason:'Отмена группы'},actor,fail));
+    assert.equal((await state(limited.claim)).decision,'confirmed');
+    assert.equal((await state(limited2.claim)).decision,'pending');
+
+    const newerPart=await makePart();
+    const previous=await observation(newerPart,nextNumber());
+    const latest=await observation(newerPart,nextNumber(),{uncertain:true});
+    await drain();
+    assert.equal((await state(previous.claim)).decision,'pending');
+    assert.equal((await state(latest.claim)).decision,'pending');
+    assert.equal((await state(limited2.claim)).decision,'pending');
+    await db.query('UPDATE relations.claims SET proposal_key=NULL WHERE id=$1',[latest.claim]);
+    const protectedPlan=await transaction(c=>planRelationDecision(c,{ids:[latest.claim],action:'reject',
+      reason:'Сверка ручного предложения'},fail));
+    assert.equal(protectedPlan.counts.ready,0);
   } finally {
     if(pool) await pool.end();
     await db.end();

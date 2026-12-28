@@ -140,7 +140,9 @@ export async function context(db:pg.PoolClient, part_id:string, identity:Awaited
     (SELECT to_jsonb(original)->'guidance' FROM fitment.claims original WHERE original.id=f.id) AS guidance
     FROM fitment.review_claims f WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const relations=(await db.query(`SELECT id,source_id,revision,kind,brand,number,name,conditions,quantity,
-    decision,target_id,stale FROM relations.checked_claims WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
+    decision,target_id,stale,
+    (SELECT to_jsonb(original)->'guidance' FROM relations.claims original WHERE original.id=f.id) AS guidance
+    FROM relations.checked_claims f WHERE part_id=$1 ORDER BY id`,[part_id])).rows;
   const taxonomy=(await db.query(`SELECT t.id AS type_id,t.name AS part_type,
     ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=$1 ORDER BY is_primary DESC,category_id) AS categories
     FROM catalog.parts p LEFT JOIN taxonomy.part_type_assignments a ON a.part_id=p.id

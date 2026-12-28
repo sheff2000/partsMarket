@@ -245,6 +245,19 @@ it('preserves v4 relation research and requires direct page identity and role ev
   await assert.rejects(relationsResearch(12,[{...row,basis_kind:'similar_number'}],[source]),SearchError);
 });
 
+it('requires a separate documented scope on API prompt 16 and preserves the actual conditions',async()=>{
+  const scope={model:'Example Model',year:'2021',configuration:'EX 5AT',market:'Europe',catalog_code:'010AB01'};
+  const row={...related,...relationGuidance,scope,conditions:'Сверить диаметр'};
+  const result=await relationsResearch(16,[row],[source]);
+  assert.deepEqual(result.result.relations,[row]);
+  assert.ok(result.schema.properties.relations.items.required.includes('scope'));
+  assert.match(result.instructions,/Контекст схемы не доказывает исключение других исполнений/);
+  await assert.rejects(relationsResearch(16,[{...row,scope:undefined}],[source]),SearchError);
+  await assert.rejects(relationsResearch(16,[{...row,scope:{model:'Example Model'}}],[source]),SearchError);
+  const older=await relationsResearch(12,[{...related,...relationGuidance}],[source]);
+  assert.ok(!older.schema.properties.relations.items.required.includes('scope'));
+});
+
 it('downgrades unsupported relation roles and keeps evidence for review when direct identity is absent',async()=>{
   const row={...related,...relationGuidance};
   const wrong={...row,kind:'required_with',basis_kind:'same_scheme'};
@@ -283,6 +296,14 @@ it('accepts old and guided MCP relations and leaves previous decisions and propo
   assert.deepEqual(calls.map(c=>c.params[15]),[undefined,relationGuidance,
     {certainty:'uncertain',basis_kind:'unknown'},{certainty:'uncertain',basis_kind:'oe_cross'},
     {certainty:'uncertain',basis_kind:'same_scheme'}]);
+  const scope={model:'Example Model',year:'2021',configuration:'EX 5AT',market:'Europe',catalog_code:'010AB01'};
+  const scoped=[scope,{...scope,year:'2022'}].map(scope=>parse({...relationGuidance,scope}));
+  assert.equal(scoped[0]!.scope?.catalog_code,'010AB01');
+  assert.throws(()=>parse({...relationGuidance,scope:{model:'Example Model'}}));
+  await saveRelations(client,run,scoped);
+  assert.notEqual(calls.at(-2)!.params[3],calls.at(-1)!.params[3]);
+  assert.notEqual(calls[0]!.params[3],calls.at(-2)!.params[3]);
+  assert.deepEqual(calls.at(-2)!.params[15],{...relationGuidance,scope});
   for(const [row,prior,guidanceConflict] of [
     [rows[1]!,relationGuidance,false], [rows[1]!,{},true],
     [rows[1]!,{certainty:'uncertain',basis_kind:'oe_cross'},true], [rows[0]!,relationGuidance,false],

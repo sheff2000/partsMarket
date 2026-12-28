@@ -166,7 +166,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const fitmentVersion=blocks.includes('fitment') && (await c.query(`SELECT FROM pg_attribute
       WHERE attrelid='fitment.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 10 : 8;
     const relationVersion=blocks.includes('relations') && (await c.query(`SELECT FROM pg_attribute
-      WHERE attrelid='relations.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ? 12 : 4;
+      WHERE attrelid='relations.claims'::regclass AND attname='guidance' AND NOT attisdropped`)).rowCount ?
+      (await c.query("SELECT to_regclass('relations.latest_pending_runs') IS NOT NULL AS ready")).rows[0].ready?16:12 : 4;
     const skipped: { id:string; block:string; reason:string }[] = [];
     const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {

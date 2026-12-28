@@ -16,6 +16,30 @@ const incomingLabels={
   repair_related:'Для сопутствующего ремонта',
 };
 
+const relationOriginLabels={manufacturer:'Производитель',catalog:'Каталог запчастей',dealer:'Дилер',retailer:'Магазин',marketplace:'Маркетплейс',
+  forum:'Форум',other:'Другой источник'};
+
+function relationHelp(title,...content) {
+  return el('details',{class:'relation-help'},el('summary',{},title),el('div',{class:'relation-help-text'},
+    content.map(item=>typeof item==='string'?el('p',{},item):item)));
+}
+
+function relationScopeText(scope) {
+  if(!scope)return '';
+  if(typeof scope==='string')return scope;
+  const labels={model:'Модель',year:'Год',configuration:'Исполнение',market:'Рынок',catalog_code:'Код каталога'};
+  return Object.entries(labels).filter(([key])=>scope[key]).map(([key,label])=>label+' — '+scope[key]).join(' · ');
+}
+
+function relationSource(item) {
+  const url=item.source_url||item.url;
+  if(!url)return el('small',{class:'muted'},'Источник не указан');
+  let parsed;try{parsed=new URL(url);}catch{return el('small',{class:'muted'},'Ссылка недоступна');}
+  if(!['https:','http:'].includes(parsed.protocol))return el('small',{class:'muted'},'Ссылка недоступна');
+  return el('div',{},sourceLink({url:parsed.href,source_name:item.search_name||item.source_name||parsed.hostname}),
+    item.source_origin?el('small',{class:'muted'},' · '+(relationOriginLabels[item.source_origin]||'Источник')):null);
+}
+
 function relationBlock(part,actions) {
   const path='/api/relations/parts/'+part.id,manage=has('catalog.manage');
   const count=el('span'),launch=el('span'),list=el('div'),editor=el('div',{class:'pm-spec-editor'});
@@ -27,10 +51,15 @@ function relationBlock(part,actions) {
       manage?button('Проверить связи',()=>{
         if(editor.childElementCount) {status.textContent='Сначала сохраните или отмените открытую правку.';return;}
         relationDecision(panel,[part],async message=>{
-          status.textContent=message;
+          feedback(message);
           await refresh();
         });
-      }):null),status,editor,list);
+      }):null),relationHelp('Что делают эти действия?',
+      '«Проверить связи» рассчитает по сохранённым источникам, что можно подтвердить, а что требует ручной сверки. Готовые связи после подтверждения будут доступны на витрине.',
+      '«+ Связь» добавляет одну запись вручную. Для номера без карточки можно подтвердить справочный артикул. При появлении точной карточки система свяжет его автоматически.',
+      'Назначение ролей не переносит применимость к автомобилям, комплектность и ограничения с одной детали на другую.'),
+    status,editor,list);
+  const feedback=relationWorkbenchToast(panel);
   const current=part.brand_name+' '+part.numbers.find(n=>n.is_primary).number;
   const link=(id,text)=>id && id!==part.id ? catalogLink(text,catalogPath('parts',id,new URLSearchParams({block:'relations'}))) : el('strong',{},text);
   const replacement=kind=>kind==='replaced_by'||kind==='replaces';
@@ -44,17 +73,21 @@ function relationBlock(part,actions) {
     const name=incoming?r.owner_name:(reference||r.target_id&&r.target_id!==r.match_id)?r.name:r.match_name||r.name;
     const state=r.decision==='rejected'?'Отклонено':r.stale?'Сверить заново':r.decision==='pending'?'Нужно проверить':
       reference?'Подтверждённый номер':'Подтверждено';
-    const warning=r.decision==='pending' || r.stale;
-    return el('article',{class:'pm-material'},
+    const warning=r.decision==='pending' || r.stale,reasons=r.assessment_reasons||r.reasons||[];
+    const scope=relationScopeText(r.scope);
+    const conditions=r.actual_conditions??r.unresolved_conditions??r.conditions;
+    return el('article',{class:'pm-material','data-relation-claim':r.id},
       el('div',{},el('div',{class:'help'},(incoming?incomingLabels:relationLabels)[r.kind]),
         link(target,label),name?' · '+name:'',
-        r.conditions?el('div',{},r.conditions):null,
+        scope?el('div',{class:'help'},'Область источника · ',scope):null,
+        conditions?el('div',{},'Условия · ',conditions):null,
         r.quantity?el('div',{},'Количество · ',r.quantity):null,
         r.reason?el('div',{class:'help'},r.reason):null,
-        sourceLink({url:r.url,source_name:r.search_name||r.source_name})),
+        relationSource(r)),
       el('div',{},el('span',{class:'pm-state '+(warning?'review':'done')},state),
-        !target && r.decision==='pending'?el('div',{class:'help'},'Нет точного совпадения в каталоге'):null,
+        !target && r.decision==='pending'?el('div',{class:'help'},'Карточки с точным номером пока нет. Можно подтвердить справочный номер.'):null,
         available?el('div',{class:'help'},'Найдена карточка с точным номером. Можно оформить связь.'):null,
+        warning&&reasons.length?el('div',{class:'help'},relationReasonText(reasons),el('div',{},relationNextAction(reasons))):null,
         el('div',{class:'help'},r.run_id && r.revision==='1'?'Поиск ИИ':r.author,' · ',date(r.updated_at))),
       incoming?link(r.part_id,'К исходной записи'):manage?el('div',{class:'pm-rel-actions'},
         button(r.decision==='rejected'?'Вернуть в работу':warning?'Проверить':available?'Связать с карточкой':'Изменить',()=>edit(r),'pm-spec-link'),
@@ -109,25 +142,35 @@ function relationBlock(part,actions) {
   actions.refreshRelations=refresh;
   function edit(row={}) {
     if(editor.childElementCount) {status.textContent='Сначала сохраните или отмените открытую правку.';return;}
-    status.textContent='';
+    status.textContent='';const returnFocus=document.activeElement;
     const field=(label,key,maxLength,props={})=>inputField(label,key,row[key]??'',{id:'rel-'+key,maxLength,...props});
     const hint=el('p',{class:'help'}),result=el('div',{class:'pm-rel-match',role:'status'});
     const approve=el('button',{type:'submit',class:'primary',value:'confirmed',disabled:true},'Подтвердить связь');
     const create=el('button',{type:'submit',value:'create_target',hidden:true,disabled:true},'Создать карточку и связать');
-    const cancel=button('Закрыть без сохранения',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';});
+    const cancel=button('Закрыть без сохранения',()=>{clearTimeout(timer);editor.replaceChildren();status.textContent='';
+      if(returnFocus?.isConnected){returnFocus.focus({preventScroll:true});returnFocus.scrollIntoView({block:'nearest'});}});
     const role=catalogSelect('Роль другой детали','kind',Object.entries(relationLabels),row.kind||'original');
     role.querySelector('select').id=role.querySelector('label').htmlFor='rel-kind';
     const form=el('form',{},el('strong',{},'Текущая деталь · ',current),role,hint,
-      row.id?el('p',{},sourceLink(row),row.findings && !row.stale?' · '+row.findings:''):field('Страница с подтверждением','url',2048,{type:'url',required:true}),
+      relationHelp('Как выбрать роль?', 'Оригинал (OE) указан для текущей детали как её оригинальный номер. Аналог — возможная замена текущей детали. У замен изготовителя есть направление от старого номера к новому.',
+        'Парная деталь относится к противоположной стороне или паре. Позиции одного узла могут требоваться для ремонта, но комплектность определяется отдельно.'),
+      row.id?el('div',{},relationSource(row),row.findings && !row.stale?el('p',{class:'help'},row.findings):null):field('Страница с подтверждением','url',2048,{type:'url',required:true}),
       row.stale?el('p',{class:'notice'},'Изменился источник или один из артикулов. Сверьте оба номера заново.'):null,
       el('div',{class:'fields'},field('Бренд другой детали','brand',200,{required:true}),field('Другой артикул','number',200,{required:true})),
       result,el('div',{class:'fields'},field('Название другой детали','name',500),field('Количество, если известно','quantity',5,{type:'number',min:1,max:10000})),
+      relationScopeText(row.scope)?el('div',{class:'notice'},'Указанная источником конфигурация · ',relationScopeText(row.scope),
+        row.actual_conditions?el('div',{},'Выделенные ограничения · '+row.actual_conditions):null):null,
       field('Ограничения и условия','conditions',1200,{tag:'textarea',rows:2}),
+      relationHelp('Что записывать в условия?', 'Условия сообщают покупателю, когда связь применима: например, только конкретное исполнение, сторона или диапазон. Область каталога показывает, к какой схеме или конфигурации относится источник. Она сама по себе не исключает остальные варианты.'),
       field('Основание связи или причина отклонения','reason',1000,{tag:'textarea',rows:2}),
+      relationHelp('Что указывать в основании?', 'Коротко укажите, какие сведения страницы подтверждают конкретный артикул и роль. При отклонении запишите, почему предложение неверно. Основание хранится для менеджера.'),
       row.id?el('div',{class:'help'},row.decision==='rejected'?'Проверьте сведения и сохраните черновик или подтвердите связь.':
         (row.target_id?'При отклонении связь между деталями снимется. ':'')+'Отклонённую запись можно вернуть из раздела «Отклонено».'):null,
       el('div',{class:'actions'},approve,create,el('button',{type:'submit',value:'pending'},'Сохранить черновик'),
         row.id && row.decision!=='rejected'?el('button',{type:'submit',value:'rejected'},'Отклонить'):null,cancel));
+    form.append(relationHelp('Что произойдёт после сохранения?',
+      '«Подтвердить связь» публикует отношение между двумя точными карточками. «Подтвердить номер» публикует справочный бренд и артикул без создания новой карточки.',
+      '«Сохранить черновик» оставляет запись на проверке. «Отклонить» скрывает её с витрины и сохраняет решение в истории. Если карточки действительно нет, «Создать карточку и связать» создаёт отдельную каталожную деталь.'));
     const f=form.elements;
     let timer,seq=0,match,checked;
     const address=()=>new URLSearchParams({brand:f.brand.value.trim(),number:f.number.value.trim()}).toString();
@@ -212,15 +255,19 @@ function relationBlock(part,actions) {
         try {
           data=await api(path,{method:'PUT',body});
           version++;clearTimeout(timer);editor.replaceChildren();render();
-          status.textContent=referenceOnly?'Номер подтверждён.':confirmed?'Связь подтверждена.':
+          const resultMessage=referenceOnly?'Номер подтверждён.':confirmed?'Связь подтверждена.':
             decision==='pending'?'Черновик сохранён.':'Запись перенесена в «Отклонено». Её можно вернуть через «Вернуть в работу».';
+          feedback(resultMessage);
           if(confirmed && relation.kind==='original') {
             const saved=data.claims.find(r=>r.part_id===part.id && r.kind==='original' && r.url===body.url &&
               r.decision==='confirmed' && r.brand===relation.brand.trim() && r.number===relation.number.trim());
             if(saved) status.replaceChildren('Оригинал ',link(saved.target_id,saved.brand+' '+saved.number),
               referenceOnly?' подтверждён как справочный номер.':createTarget?' создан и связан с этой деталью.':' связан с этой деталью.');
           }
-          status.scrollIntoView({block:'nearest'});
+          const savedRow=row.id?list.querySelector('[data-relation-claim="'+row.id+'"]'):null;
+          const rowAction=savedRow?.querySelector('button');
+          const nextFocus=rowAction?.getClientRects().length?rowAction:returnFocus?.isConnected?returnFocus:panel.querySelector('.actions button');
+          if(nextFocus){nextFocus.focus({preventScroll:true});nextFocus.scrollIntoView({block:'nearest'});}
           if(!row.id) await Promise.all([actions.reloadContent('relations'),actions.refreshSpecifications(),actions.refreshMedia(),actions.refreshFitment()]);
         } finally {form.inert=false;}
       });

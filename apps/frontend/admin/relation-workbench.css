@@ -1,0 +1,67 @@
+.relation-help{margin:8px 0;font-size:13px;overflow-wrap:anywhere}
+.relation-help>summary{color:#145e95;cursor:pointer;padding:4px 0;font-weight:500}
+.relation-help-text{border-left:2px solid #dce2e7;padding-left:10px;color:#506472}
+.relation-help-text>p{margin:6px 0}
+.pm-relations .relation-help{margin-bottom:12px}
+.relation-workbench,.relation-workbench-dialog{overflow-wrap:anywhere}
+.relation-workbench :focus-visible,.relation-workbench-dialog :focus-visible,.relation-help :focus-visible,.relation-help>summary:focus-visible{outline:2px solid #145e95;outline-offset:2px}
+.relation-workbench [hidden],.relation-workbench-dialog [hidden]{display:none}
+.relation-workbench-filters{display:grid;grid-template-columns:minmax(180px,1.25fr) repeat(3,minmax(130px,1fr));gap:12px;align-items:end}
+.relation-workbench-filters>.field{margin:0;min-width:0}
+.relation-workbench-metrics{margin:14px 0}
+.relation-workbench-metrics .toolbar{flex-wrap:wrap}
+.relation-workbench-results{margin:14px 0 4px;gap:12px}
+.relation-workbench-list{min-width:0}
+.relation-workbench-group{padding:15px 0;border-top:1px solid #dce2e7}
+.relation-workbench-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(145px,auto) minmax(0,auto);gap:12px;align-items:start}
+.relation-workbench-head>div:first-child>strong{font-size:16px}
+.relation-workbench small,.relation-workbench-dialog small{display:block;margin-top:4px;font-size:13px}
+.relation-workbench-head .actions{justify-content:flex-end}
+.relation-workbench-head .badge,.relation-workbench-examples .badge{white-space:normal}
+.relation-workbench-group p{margin:6px 0}
+.relation-workbench-reasons{color:#506472;font-size:13px}
+.relation-workbench-examples{margin-top:10px}
+.relation-workbench-examples>summary,.relation-workbench-failures>summary{color:#145e95;cursor:pointer;padding:5px 0}
+.relation-workbench-examples table,.relation-workbench-dialog table{table-layout:fixed;overflow-wrap:anywhere;width:100%}
+.relation-workbench-examples table th:nth-child(1),.relation-workbench-dialog table th:nth-child(1){width:21%}
+.relation-workbench-examples table th:nth-child(2),.relation-workbench-dialog table th:nth-child(2){width:21%}
+.relation-workbench-examples table th:nth-child(3),.relation-workbench-dialog table th:nth-child(3){width:34%}
+.relation-workbench-evidence .relation-help{margin:5px 0}
+.relation-workbench-evidence>div{margin-top:6px}
+.relation-public-copy{padding:8px 10px;margin:8px 0;background:#edf5f3;border-radius:6px}
+.relation-public-copy p{margin:6px 0;white-space:pre-line}
+.relation-public-copy small{white-space:pre-line}
+.relation-workbench-pager{justify-content:flex-end;margin-top:12px}
+.relation-workbench-toast{position:fixed;z-index:100;right:24px;bottom:16px;max-width:min(460px,calc(100vw - 32px));box-shadow:0 3px 12px #102b3324;margin:0}
+.relation-workbench-toast .actions{margin-top:8px}
+.relation-workbench-failures li{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #dce2e7}
+.relation-workbench-dialog>.spec-report{min-height:0}
+.relation-workbench-dialog>.spec-confirm{flex:none;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+.relation-workbench-select{margin:12px 0;justify-content:flex-start;gap:12px;flex-wrap:wrap}
+.relation-workbench-select>.check{align-items:center;cursor:pointer;min-height:32px}
+.relation-workbench-select>.check input{margin:0;width:18px;height:18px;flex:none}
+.relation-workbench-dialog .spec-report>.relation-workbench-plan{margin:12px 0}
+.relation-workbench-dialog .spec-report .table-scroll+.field,.relation-workbench-dialog .spec-report .table-scroll+div{margin-top:14px}
+.relation-workbench>.field{max-width:300px}
+@media(max-width:1120px){.relation-workbench-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+  .relation-workbench-filters{gap:10px}
+  .relation-workbench-filters>.field:first-child{grid-column:1/-1}
+  .relation-workbench-head{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .relation-workbench-head>.actions{grid-column:1/-1;justify-content:flex-start}
+  .relation-workbench button,.relation-workbench-dialog button,.relation-workbench-select>.check{min-height:44px}
+  .relation-help>summary,.relation-workbench-examples>summary{min-height:44px;padding-block:10px}
+  .relation-workbench-examples table,.relation-workbench-examples tbody,.relation-workbench-dialog table,.relation-workbench-dialog tbody{display:block}
+  .relation-workbench-examples thead,.relation-workbench-dialog thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .relation-workbench-examples tr,.relation-workbench-dialog tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:11px 0;border-top:1px solid #dce2e7}
+  .relation-workbench-examples td,.relation-workbench-dialog td{padding:0;border:0}
+  .relation-workbench-examples td:nth-child(3),.relation-workbench-examples td:nth-child(4),.relation-workbench-dialog td:nth-child(3),.relation-workbench-dialog td:nth-child(4){grid-column:1/-1}
+  .relation-workbench-examples td::before,.relation-workbench-dialog td::before{display:block;font-size:12px;color:#506472;font-weight:650;margin-bottom:3px}
+  .relation-workbench-examples td:first-child::before,.relation-workbench-dialog td:first-child::before{content:'Исходная деталь'}
+  .relation-workbench-examples td:nth-child(2)::before,.relation-workbench-dialog td:nth-child(2)::before{content:'Связанная деталь'}
+  .relation-workbench-examples td:nth-child(3)::before,.relation-workbench-dialog td:nth-child(3)::before{content:'Источник и ограничения'}
+  .relation-workbench-examples td:nth-child(4)::before,.relation-workbench-dialog td:nth-child(4)::before{content:'Состояние'}
+  .relation-workbench-toast{right:12px;bottom:12px}
+  .relation-workbench-dialog>.spec-confirm{justify-content:flex-start;gap:8px}
+}
+@media(max-width:400px){.relation-workbench-filters{grid-template-columns:minmax(0,1fr)}}

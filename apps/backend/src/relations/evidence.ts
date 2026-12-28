@@ -1,3 +1,7 @@
+import { explicitConditionCopy, retainsConditionTokens, scopeCopy, supportsScope,
+  type RelationScope, type ScopeEvidence } from './scope.js';
+export type { RelationScope } from './scope.js';
+
 export const supportedKinds=['original','replaced_by','replaces','alternative','pair','same_assembly'] as const;
 export type SupportedKind=typeof supportedKinds[number];
 export const supported=(kind:string):kind is SupportedKind=>supportedKinds.includes(kind as SupportedKind);
@@ -110,6 +114,24 @@ const checks=new Map<string,Copy>([
   ['проверить совместимость по vin',{
     ru:'Проверьте совместимость по VIN.',
     uk:'Перевірте сумісність за VIN.'}],
+  ['сверить диаметр',{
+    ru:'Сверьте диаметр.',uk:'Звірте діаметр.'}],
+  ['сверить диаметр штанги',{
+    ru:'Сверьте диаметр штанги.',uk:'Звірте діаметр штанги.'}],
+  ['проверить резьбу и узел',{
+    ru:'Проверьте резьбу и узел.',uk:'Перевірте різьбу та вузол.'}],
+  ['сравнить отделку и комплектность',{
+    ru:'Сравните отделку и комплектность.',uk:'Порівняйте оздоблення та комплектність.'}],
+  ['сверить дату выпуска',{
+    ru:'Сверьте дату выпуска.',uk:'Звірте дату випуску.'}],
+  ['сверить место сборки',{
+    ru:'Сверьте место сборки.',uk:'Звірте місце складання.'}],
+  ['подтвердить исполнение решётки',{
+    ru:'Уточните исполнение решётки.',uk:'Уточніть виконання решітки.'}],
+  ['подтвердить замену по vin',{
+    ru:'Подтвердите замену по VIN.',uk:'Підтвердьте заміну за VIN.'}],
+  ['сверить vin и исполнение коробки передач',{
+    ru:'Сверьте VIN и исполнение коробки передач.',uk:'Звірте VIN і виконання коробки передач.'}],
 ]);
 const internalPrefixes=new Set(['сопоставление по каталогу','кросс по каталогу']);
 
@@ -122,9 +144,11 @@ function translatedChecks(conditions:string):Copy|null {
   return {ru:copies.map(copy=>copy!.ru).join(' '),uk:copies.map(copy=>copy!.uk).join(' ')};
 }
 
-export function relationCopy(kind:string,conditions:string):Copy|null {
+function conditionsCopy(kind:string,conditions:string,evidence?:ScopeEvidence):Copy|null {
   if(!supported(kind)) return null;
   if(!conditions.trim()) return buyer[kind];
+  const explicit=explicitConditionCopy(conditions,evidence);
+  if(explicit) return {ru:explicit.ru+' '+buyer[kind].ru,uk:explicit.uk+' '+buyer[kind].uk};
   if(/[\d<>{}\[\]@]|https?:|www\./iu.test(conditions)) return null;
   const translated=translatedChecks(conditions);
   if(translated) return translated;
@@ -136,4 +160,31 @@ export function relationCopy(kind:string,conditions:string):Copy|null {
   if(!['pair','same_assembly'].includes(kind) && /сторон|схем|позици|узл|установк|расположен/iu.test(text)) return null;
   if(!['replaces','replaced_by'].includes(kind) && /направлен|замен/iu.test(text)) return null;
   return buyer[kind];
+}
+
+// Scope is displayed as the source's catalogue context. It does not claim
+// that the relation is valid only in this configuration or in every other one.
+export function relationCopy(kind:string,conditions:string,scope?:RelationScope|null,evidence?:ScopeEvidence):Copy|null {
+  if(!supported(kind)) return null;
+  const verification=conditionsCopy(kind,conditions,evidence);
+  if(!verification) return null;
+  if(!scope) return verification;
+  if(!evidence || !supportsScope(scope,evidence)) return null;
+  const caption=scopeCopy(scope);
+  if(!caption) return null;
+  const context:Record<SupportedKind,Copy>={
+    same_assembly:{ru:'Схема узла',uk:'Схема вузла'},
+    pair:{ru:'Парная деталь в каталожном исполнении',uk:'Парна деталь у каталожному виконанні'},
+    replaces:{ru:'Контекст замены по каталогу',uk:'Контекст заміни за каталогом'},
+    replaced_by:{ru:'Контекст замены по каталогу',uk:'Контекст заміни за каталогом'},
+    original:{ru:'Сопоставление оригинального номера в каталоге',uk:'Зіставлення оригінального номера в каталозі'},
+    alternative:{ru:'Контекст альтернативы по каталогу',uk:'Контекст альтернативи за каталогом'},
+  };
+  const prefix=context[kind];
+  const vin=kind==='pair'||kind==='same_assembly'?{ru:' Сверьте применимость по VIN.',uk:' Звірте застосовність за VIN.'}:{ru:'',uk:''};
+  return {ru:prefix.ru+': '+caption.ru+'. '+verification.ru+vin.ru,uk:prefix.uk+': '+caption.uk+'. '+verification.uk+vin.uk};
+}
+
+export function validateManagerRelationCopy(kind:string,rawConditions:string,copy:Copy,scope:RelationScope|null) {
+  return supported(kind) && retainsConditionTokens(rawConditions,scope,copy);
 }

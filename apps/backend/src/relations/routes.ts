@@ -6,6 +6,7 @@ import { lockEvidence, webUrl } from '../content/routes.js';
 import { checkDirection } from './graph.js';
 import { relation } from './claims.js';
 import { applyRelations, planRelations, relationHistory, undoRelations } from './automation.js';
+import { registerRelationWorkbench } from './workbench.js';
 
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const uuid=z.uuid().transform(id=>id.toLowerCase());
@@ -59,10 +60,21 @@ async function read(c:pg.PoolClient,id:string) {
     JOIN catalog.parts n ON n.id=l.newer JOIN catalog.brands nb ON nb.id=n.brand_id
     JOIN catalog.part_numbers nnum ON nnum.id=n.primary_number_id
     ORDER BY level,old_number,new_number,l.id LIMIT 101`,[id])).rows : [];
+  const owners=[...new Set(claims.map(row=>row.part_id as string))];
+  if(owners.length) {
+    const assessment=new Map((await planRelations(c,owners)).items.map(item=>[item.id,item]));
+    for(const claim of claims) {
+      const item=assessment.get(claim.id);
+      if(item) Object.assign(claim,{scope:item.scope,scope_origin:item.scope_origin,actual_conditions:item.conditions,
+        raw_conditions:item.raw_conditions,source_origin:item.source_origin,page_exact:item.page_exact,
+        assessment_reasons:item.reasons,assessment_outcome:item.outcome});
+    }
+  }
   return {claims,latest,chain:chain.slice(0,100),limited:chain.length>100 || chain.some(r=>r.level===9 || r.level===-10)};
 }
 
 export function registerRelations(route:Route,fail:Fail,audit:Audit) {
+  registerRelationWorkbench(route,fail,audit);
   const actions='/api/relations/actions';
   const selection=z.array(uuid).min(1).max(100).refine(ids=>new Set(ids).size===ids.length);
   const command=z.strictObject({command_id:uuid,reason:z.string().trim().min(1).max(500)});

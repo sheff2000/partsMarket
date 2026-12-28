@@ -90,6 +90,9 @@ export async function provisionRuntimeRole(client: pg.Client, password: string):
     GRANT SELECT,INSERT,UPDATE ON relations.claims TO partsmarket_app;
     GRANT SELECT ON relations.checked_claims,relations.replacements TO partsmarket_app;
     DO $$ BEGIN
+      IF to_regclass('relations.latest_pending_runs') IS NOT NULL THEN
+        GRANT SELECT ON relations.latest_pending_runs TO partsmarket_app;
+      END IF;
       IF to_regclass('relations.jobs') IS NOT NULL THEN
         GRANT SELECT ON relations.resolved_claims,relations.active_claims TO partsmarket_app;
         GRANT SELECT,INSERT,UPDATE ON relations.jobs,relations.match_jobs TO partsmarket_app;

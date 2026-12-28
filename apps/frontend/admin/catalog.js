@@ -5,8 +5,9 @@ let catalogMutationPending = false;
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const pieces = (path || 'catalog').split('/');
-  const kind = ['brands', 'types', 'categories', 'vehicles', 'research', 'specifications', 'rework', 'approvals'].includes(pieces[1]) ? pieces[1] : 'parts';
-  return { kind, id: kind === 'specifications' ? '' : pieces[2] || '', subsection: kind === 'specifications' ? pieces[2] || '' : '', params: new URLSearchParams(query) };
+  const kind = ['brands', 'types', 'categories', 'vehicles', 'research', 'specifications', 'relations', 'rework', 'approvals'].includes(pieces[1]) ? pieces[1] : 'parts';
+  const subsections=['specifications','relations'].includes(kind);
+  return { kind, id: subsections ? '' : pieces[2] || '', subsection: subsections ? pieces[2] || '' : '', params: new URLSearchParams(query) };
 }
 function catalogPath(kind = 'parts', id = '', params = null) {
   const path = kind === 'parts' && !id ? '#catalog' : `#catalog/${kind}${id ? `/${encodeURIComponent(id)}` : ''}`;
@@ -78,6 +79,7 @@ function catalogTabs(kind) {
     catalogLink('Категории', '#catalog/categories', { class: kind === 'categories' ? 'active' : '' }),
     catalogLink('Автомобили', '#catalog/vehicles', { class: kind === 'vehicles' ? 'active' : '' }),
     catalogLink('Характеристики', '#catalog/specifications', { class: ['specifications','rework','approvals'].includes(kind) ? 'active' : '' }),
+    catalogLink('Связи деталей', '#catalog/relations', { class: kind==='relations'?'active':'','aria-current':kind==='relations'?'page':'false' }),
     catalogLink('Поиск с ИИ', '#catalog/research', { class: kind === 'research' ? 'active' : '' }));
 }
 
@@ -137,6 +139,11 @@ async function catalogPage() {
       proposals:params=>specificationWorkbenchPage(params,'proposals'),rework:specificationReworkPage,history:specificationStages}[subsection];
     if(!page)throw new Error('Раздел характеристик не найден.');
     area.append(specificationDirectoryNav(subsection),await page(route.params));
+  }
+  else if(route.kind==='relations') {
+    const subsection=route.subsection||'approval';
+    if(!['approval','history'].includes(subsection))throw new Error('Раздел связей не найден.');
+    area.append(relationWorkbenchNav(subsection),await (subsection==='history'?relationWorkbenchHistory(route.params):relationWorkbenchPage(route.params)));
   }
   else if (route.kind === 'research') area.append(route.id==='snapshots'?await taxonomySnapshotsPage(route.params):await researchSettings());
   else if (route.kind==='vehicles') area.append(await vehicleDirectory());
@@ -236,7 +243,18 @@ async function catalogPartsPage(rawParams) {
       'Проверить характеристики'),
     el('button',{type:'button',onClick:()=>taxonomyDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить типы и рубрики'),
     el('button',{type:'button',onClick:()=>fitmentDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить авто'),
-    el('button',{type:'button',onClick:()=>relationDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить связи'),
+    el('button',{type:'button',onClick:()=>relationDecision(view,data.parts.filter(p=>chosen.has(p.id)),async message=>{
+      const top=window.scrollY,selectedIds=[...chosen],hash=location.hash;
+      await renderPage();if(location.hash!==hash)return;
+      const current=document.querySelector('.pm-catalog');if(!current)return;
+      relationWorkbenchToast(current)(message);
+      requestAnimationFrame(()=>{
+        if(!current.isConnected)return;window.scrollTo(0,top);
+        const row=selectedIds.map(id=>document.getElementById('progress-'+id)?.closest('tr')).find(Boolean);
+        const action=row?.querySelector('.pm-select')||[...current.querySelectorAll('.pm-select')].find(box=>box.getBoundingClientRect().bottom>0);
+        if(action)action.focus({preventScroll:true});else current.querySelector('.pm-filters summary')?.focus({preventScroll:true});
+      });
+    })},'Проверить связи'),
     el('button',{type:'button',onClick:()=>schemeReview([...chosen])},'Проверить схемы'),
     el('button',{type:'button',onClick:()=>descriptionDecision(view,data.parts.filter(p=>chosen.has(p.id)))},'Проверить описания'),
     launch('Заполнить с ИИ'),

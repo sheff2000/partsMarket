@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { inputs, partSocket, typeSocket, snapshotSocket, rubricUpdateSocket, socketPath, type Tool } from './contract.js';
 import { restrictionInstructions, yearInstructions } from '../fitment/claims.js';
-import { relationEvidenceInstructions } from '../relations/claims.js';
+import { relationEvidenceInstructions, relationScopeInstructions } from '../relations/claims.js';
 import { compactPathTreeGuide } from '../taxonomy/snapshots/compact-paths.js';
 import { compactRubricGuide, compactReferenceGuide } from '../taxonomy/snapshots/compact-rubric-context.js';
 
@@ -31,7 +31,7 @@ const descriptions:Record<Tool,string>={
     'Для classification проверьте назначение точного номера. Сверьте существующие types и categories, включая рекомендованные рубрики подходящего типа. Если подходящая действующая рубрика найдена, используйте её и не запрашивайте get_taxonomy_references. Если необходим новый путь, запросите релевантные пути проекта partsMarket и внешних снимков через get_taxonomy_references. Для новой рубрики используйте точное русское название и полный путь собственного проекта, если он соответствует назначению. Дополните проект при необходимости. В snapshot_references укажите snapshot_id и оригинальные path использованных внешних ориентиров. Предварительные названия используйте как подсказки. Избегайте нового типа или ветки с тем же смыслом. Укажите basis (основание назначения до 600 символов), source_url подтверждающей страницы из sources и certainty=confirmed при однозначном выводе. При сомнительном назначении, типе или рубрике укажите certainty=uncertain и опишите пробелы в uncertainty. Тогда basis и source_url могут быть пустыми. Сохраняется черновик.',
     'Остановись, когда данных достаточно для уверенного подбора. Не расширяй поиск ради количества версий или лет. Сохраняй известные ограничения и исключения.',
     yearInstructions,restrictionInstructions,
-    relationEvidenceInstructions,
+    relationEvidenceInstructions,relationScopeInstructions,
     'Для media сохраните точные обозначения группы, названия, кода схемы, конфигурации и позиции из таблицы для исследуемого артикула. В sources.findings зафиксируйте это соответствие. Если сведений нет, оставьте поля пустыми. Права на изображение и выделение позиции проверяются отдельно.',
     'Самостоятельные исключения оформляйте строками excluded. Если сомнительны артикул, модель или модельный год, используйте uncertain. Не переносите годы между версиями. После записи сервер отдельно проверит черновик и может автоматически привязать автомобиль с показом на витрине.',
   ].join(' '),

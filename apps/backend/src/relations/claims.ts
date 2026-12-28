@@ -17,10 +17,15 @@ export const proposal=z.strictObject({
 export const relationCertainty=z.enum(['confirmed','uncertain']);
 export const relationBasisKind=z.enum(['manufacturer_replacement','oe_cross','catalog_alternative','paired','same_scheme',
   'explicit_installation','unknown']);
+export const relationScope=z.strictObject({
+  model:text(100),year:text(32),configuration:text(240),market:text(80),catalog_code:text(80),
+});
+export type { RelationScope } from './scope.js';
 export const relationGuidance={
-  certainty:relationCertainty.optional(),basis_kind:relationBasisKind.optional(),
+  certainty:relationCertainty.optional(),basis_kind:relationBasisKind.optional(),scope:relationScope.optional(),
 };
 export const documentedProposal=proposal.extend({certainty:relationCertainty,basis_kind:relationBasisKind});
+export const scopedProposal=documentedProposal.extend({scope:relationScope});
 export const researchRelation=relation.extend(relationGuidance);
 type ResearchRelation=z.infer<typeof researchRelation>;
 
@@ -33,7 +38,7 @@ const basisByRole:Record<z.infer<typeof relationKind>,z.infer<typeof relationBas
 
 // Incomplete guidance stays available for review. Older clients may omit both fields.
 export function normalizeRelationGuidance<T extends ResearchRelation>(item:T):T {
-  if(item.certainty===undefined && item.basis_kind===undefined) return item;
+  if(item.certainty===undefined && item.basis_kind===undefined && (!item.scope || !Object.values(item.scope).some(Boolean))) return item;
   const basis_kind=item.basis_kind??'unknown';
   const certainty=item.certainty==='confirmed' && basisByRole[item.kind]===basis_kind?'confirmed':'uncertain';
   return {...item,certainty,basis_kind};
@@ -47,15 +52,23 @@ export const relationEvidenceInstructions=[
   'Найди достаточно прямых оснований для подбора и ремонта. Не расширяй список ради числа аналогов или позиций в узле. Сохраняй известные ограничения и противоречия. Номера новых карточек не создавай.',
 ].join(' ');
 
+export const relationScopeInstructions=[
+  'В scope отдельно сохрани точный контекст страницы, схемы или каталожной записи, где видна связь. model — обозначение модели, year — год/период точно как указан (не считай производственную дату модельным годом), configuration — исполнение, кузов, двигатели, трансмиссия и прочие коды, market — рынок, catalog_code — код конфигурации/каталога. Неизвестные поля оставь пустыми. Сохраняй оригинальные обозначения и ведущие нули.',
+  'Указывай scope только из той же точной страницы, зафиксируй все использованные обозначения в sources.findings/reason. Контекст схемы не доказывает исключение других исполнений. В conditions оставляй отдельно реальные ограничения применимости связи (цвет/отделка, варианты установки, исключения, измерения, ограничения исполнения) и их проверки; не перекладывай ограничения в scope.',
+].join(' ');
+
 type Run={id:string;part_id:string;brand_id:string;brand:string;number:string;started_by:string};
-type Guidance=Pick<ResearchRelation,'certainty'|'basis_kind'>;
+type Guidance=Pick<ResearchRelation,'certainty'|'basis_kind'|'scope'>;
 export async function saveRelations(c:pg.PoolClient,run:Run,rows:(ResearchRelation & {source_url:string})[]) {
   let drafted=0,guidanceConflict=false;
   for (const candidate of rows) {
     const item=normalizeRelationGuidance(candidate);
-    const guidance=item.certainty!==undefined?{certainty:item.certainty,basis_kind:item.basis_kind}:null;
+    const scope=item.scope && Object.values(item.scope).some(Boolean)?item.scope:undefined;
+    const guidance=item.certainty!==undefined?{certainty:item.certainty,basis_kind:item.basis_kind,...(scope?{scope}:{})}:null;
     // Editorial wording may vary between searches. Keep differences in direction, scope and quantity.
-    const key=createHash('sha256').update(JSON.stringify([item.kind,item.brand,item.number,item.conditions,item.quantity]).toLowerCase()).digest('hex');
+    const identity=[item.kind,item.brand,item.number,item.conditions,item.quantity];
+    const key=createHash('sha256').update(JSON.stringify(scope?[...identity,scope.model,scope.year,
+      scope.configuration,scope.market,scope.catalog_code]:identity).toLowerCase()).digest('hex');
     // Replays must preserve the initial observations, including manual edits
     // and rejections. If new guidance disagrees with a saved observation, it
     // remains in the incoming result for review and cannot replace that row.

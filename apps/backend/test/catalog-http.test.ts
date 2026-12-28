@@ -158,6 +158,8 @@ const mockResearch = {
       for(const source of result.sources!) Object.assign(source,{brand,number:part_number,origin:'catalog'});
       for(const row of result.relations) Object.assign(row,{certainty:'confirmed',basis_kind:
         row.kind==='original'?'oe_cross':row.kind==='hardware'?'explicit_installation':'manufacturer_replacement'});
+      if(body.text.format.schema.properties.relations.items.required.includes('scope'))
+        for(const row of result.relations) Object.assign(row,{scope:{model:'',year:'',configuration:'',market:'',catalog_code:''}});
     }
     if(body.text.format.name==='part_classification' && body.text.format.schema.required.includes('certainty')) {
       const {brand,part_number}=JSON.parse(body.input);

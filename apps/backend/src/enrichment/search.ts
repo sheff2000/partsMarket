@@ -3,8 +3,8 @@ import {locate,locateInstructions} from './location.js';
 import { z } from 'zod';
 import { webUrl } from '../content/routes.js';
 import { copySafe, copyTranslationSafe, copyFormatError, translationFormatError } from '../content/copy-quality.js';
-import { researchRelation, proposal as relationProposal, documentedProposal as documentedRelationProposal,
-  normalizeRelationGuidance, relationEvidenceInstructions } from '../relations/claims.js';
+import { researchRelation, proposal as relationProposal, documentedProposal as documentedRelationProposal, scopedProposal as scopedRelationProposal,
+  normalizeRelationGuidance, relationEvidenceInstructions, relationScopeInstructions } from '../relations/claims.js';
 import { guidedProposal, proposed, researchClaim, restrictionInstructions, yearBasis, yearInstructions } from '../fitment/claims.js';
 import { mediaKind } from '../media/routes.js';
 import { providerOf } from './models.js';
@@ -33,6 +33,7 @@ const specifications = z.strictObject({ ...common, attributes: z.array(z.strictO
 })) });
 const relations = z.strictObject({ ...common,relations:z.array(relationProposal) });
 const documentedRelations=relations.extend({sources:z.array(documentedSource),relations:z.array(documentedRelationProposal)});
+const scopedRelations=documentedRelations.extend({relations:z.array(scopedRelationProposal)});
 const vehicleText=z.strictObject({description:z.string(),advice:z.string(),seo_title:z.string(),seo_description:z.string()});
 const vehicle_copy=z.strictObject({...common,ru:vehicleText,uk:vehicleText});
 const vehicleInstructions=[
@@ -289,13 +290,14 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
   const documentedText=input.block==='text' && input.prompt_version>=14;
   const documentedType=input.block==='classification' && input.prompt_version>=11;
   const documentedRelation=input.block==='relations' && input.prompt_version>=12;
+  const scopedRelation=documentedRelation && input.prompt_version>=16;
   const documentedScheme=input.block==='media' && input.prompt_version>=13;
   const pageIdentity=input.block==='fitment' && input.prompt_version>=8;
   const guided=pageIdentity && input.prompt_version>=9;
   const dated=guided && input.prompt_version>=10;
   const fitmentSchema=dated?datedFitment:guided?guidedFitment:pageIdentity?documentedFitment:fitment;
   const classificationSchema=documentedType?documentedClassification:taxonomy?guidedClassification:classification;
-  const relationsSchema=documentedRelation?documentedRelations:relations;
+  const relationsSchema=scopedRelation?scopedRelations:documentedRelation?documentedRelations:relations;
   const schema = { vehicle_copy, localization, translation, text:documentedText?documentedCopy:copy, classification:classificationSchema, specifications,
     media:documentedScheme?documentedMedia:media, fitment:fitmentSchema, relations:relationsSchema, locate }[input.block];
   const { $schema, ...jsonSchema } = z.toJSONSchema(schema);
@@ -317,6 +319,7 @@ export async function searchPart(input: SearchInput, key: string, request: typeo
     (documentedScheme?'\nВ findings сохрани связь полного номера с конкретной позицией схемы по таблице источника. Используй одинаковые обозначения группы, кода, названия и конфигурации для одной схемы. Не копируй позицию или конфигурацию между схемами.':'')+
     (documentedType?'\n'+classificationEvidenceInstructions:'')+
     (documentedRelation?'\n'+relationEvidenceInstructions:'')+
+    (scopedRelation?'\n'+relationScopeInstructions:'')+
     (guided?'\n'+fitmentGuidance:'');
   const payload = JSON.stringify(input.block==='vehicle_copy'?
     {make:input.brand,model:input.number,model_year:input.model_year}:input.block==='localization'?context.phrases:translating ? original : { brand: input.brand, part_number: input.number, language: 'ru', taxonomy, specification_vocabulary, vehicle_vocabulary, callout:vision?.callout });

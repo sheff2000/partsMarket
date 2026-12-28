@@ -18,6 +18,7 @@
 | `research.js`, `content.js`, `specifications.js` | Завдання ШІ, редакційні тексти, джерела й характеристики |
 | `media.js`, `gallery.js`, `images.js` | Фото, схеми, відбір та галерея |
 | `vehicles.js`, `fitment.js`, `relations.js` | Рубрикатор автомобілів, застосовність і зв’язки між деталями |
+| `relation-actions.js`, `relation-workbench.js` | Локальний розрахунок зв'язків, групове погодження винятків та історія рішень |
 | `preview.js`, `translations.js` | Двомовний перегляд, SEO і перевірка перекладів полів |
 
 [Робота з каталогом](../../docs/operations/catalog.md) · [Наповнення та перевірка картки](../../docs/operations/ai-research.md)
