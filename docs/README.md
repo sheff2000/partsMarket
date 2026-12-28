@@ -1,6 +1,7 @@
 # Документация partsMarket
 
-Начните с [состояния проекта](plans/README.md) и [итогов по карточке запчасти](plans/part-card.md).
+Начните с [состояния проекта](plans/README.md), [итогов автоматизации v2](plans/catalog-automation-v2.md)
+и [карточки запчасти](plans/part-card.md).
 Для работы с локальной версией откройте [инструкции](operations/README.md).
 
 - [Требования и границы](requirements/README.md)
