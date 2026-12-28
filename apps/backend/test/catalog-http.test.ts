@@ -2860,8 +2860,13 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
   it('counts distinct work stages across pages and separates pending evidence from confirmed data',async()=>{
     const draft=await part(), brand_id=draft.brand_id;
     const fresh=await part(brand_id,'CAT-2'),active=await part(brand_id,'CAT-3'),broken=await part(brand_id,'CAT-4');
+    const partial=await part(brand_id,'CAT-5'),complete=await part(brand_id,'CAT-6');
     const root=await category('Summary root'),leaf=await category('Summary leaf',root.id);
     ok(await classify(draft,'0',null,[root.id,leaf.id],leaf.id));
+    const partialSource=await confirmed(partial),completeSource=await confirmed(complete);
+    ok(await owner.request(contentPath(partial)+'/texts/ru','PUT',{...translation(partial,[partialSource]),finish:true}));
+    for(const lang of ['ru','uk']) ok(await owner.request(contentPath(complete)+'/texts/'+lang,'PUT',
+      {...translation(complete,[completeSource]),finish:true}));
     for(const p of [draft,active,broken]) {
       ok(await owner.request(contentPath(p)+'/texts/uk','PUT',translation(p)));
       ok(await owner.request(contentPath(p)+'/texts/ru','PUT',translation(p)));
@@ -2883,13 +2888,16 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     await record(active,'relations','failed');
     await record(active,'text','running');
     const q={brand_id,counts:1,page_size:1};
-    const counts={all:4,empty:1,running:1,working:1,stale:0,failed:1};
+    const counts={all:6,empty:1,running:1,working:2,stale:0,failed:1};
+    const workCounts={complete:1,review:1,partial:1,classification:0,specifications:0,media:1,fitment:0,relations:0,text:1};
     const second=await list({...q,page:2});
     assert.equal(second.parts.length,1);
     assert.deepEqual(second.progress_counts,counts);
-    for(const [progress,p] of Object.entries({empty:fresh,running:active,failed:broken,working:draft})) {
-      const result=await list({...q,progress});
+    assert.deepEqual(second.work_counts,workCounts);
+    for(const [progress,p] of Object.entries({empty:fresh,running:active,failed:broken,working:draft,complete})) {
+      const result=await list({...q,progress,...(progress==='working'?{work:'review'}:{})});
       assert.deepEqual(result.progress_counts,counts);
+      assert.deepEqual(result.work_counts,workCounts);
       assert.equal(result.total,1);
       const row=result.parts[0];
       assert.equal(row.id,p.id);
@@ -2903,13 +2911,22 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       }
       if(progress==='running') assert.equal(row.failures.length,1);
     }
+    for(const [work,p] of Object.entries({review:draft,media:draft,text:draft,partial})) {
+      const result=await list({...q,progress:'working',work});
+      assert.equal(result.total,1);
+      assert.equal(result.parts[0].id,p.id);
+      assert.deepEqual(result.work_counts,workCounts);
+    }
+    assert.equal((await list({...q,progress:'working',work:'relations'})).total,0);
+    assert.deepEqual((await list({...q,number:'CAT-5',progress:'working',work:'partial'})).work_counts,
+      {...workCounts,complete:0,review:0,media:0,text:0});
     assert.equal((await list({...q,progress:'stale'})).total,0);
     const recent=(await list()).recent_drafts;
     assert.equal(new Set(recent.map((r:Json)=>r.id)).size,3);
     assert.deepEqual((await list({...q,number:'CAT-2',progress:'working'})).progress_counts,
       {...counts,all:1,running:0,working:0,failed:0});
     ok(await owner.request(research+'/'+textId+'/dismiss','POST',{}));
-    assert.equal((await list({...q,progress:'working'})).parts[0].text_review,false);
+    assert.equal((await list({...q,progress:'working',work:'media'})).parts[0].text_review,false);
     await save(draft,{number:'CAT-NEW'});
     status(await owner.request(research+'/'+textId+'/restore','POST',{}),409);
   });

@@ -16,6 +16,7 @@ const revision = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => BigInt(v) <=
 const text = (max: number) => z.string().max(max).refine(v => v.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').length > 0);
 const paging = { page: z.coerce.number().int().min(1).max(1_000_000).default(1), page_size: z.coerce.number().int().min(1).max(100).default(50) };
 const partFields = { brand_id: uuid, name: text(500), number: text(200), variants: z.array(text(200)).max(99) };
+const workFilters=['review','partial','classification','specifications','media','fitment','relations','text'] as const;
 
 export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
   function write(method: 'post' | 'put' | 'delete', path: string, action: Action) {
@@ -100,10 +101,12 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       vehicle_certainty:z.enum(['exact','check']).optional(),
       model_year:z.coerce.number().int().min(1886).max(2200).optional(),
       counts: z.literal('1').optional(),
-      progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty']).optional(),
+      progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty','complete']).optional(),
+      work: z.enum(workFilters).optional(),
       related:z.enum(['replacement','alternative','original','other','pending']).optional(),
       classification: z.enum(['none','no_type','no_categories','no_images','no_vehicles']).optional(),
-      number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') }).parse(req.query);
+      number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') })
+      .refine(q=>!q.work || q.progress==='working').parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
     const scope:string[]=[];
@@ -183,26 +186,52 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       WHEN progress.state IN ('running','failed','empty') THEN progress.state
       WHEN cardinality(${rechecks})>0 THEN 'stale'
       WHEN progress.state<>'ready' THEN 'working'
+      ELSE 'complete'
     END`;
+    const textReview=`EXISTS (SELECT FROM (
+      SELECT status,dismissed_at,finished_at,language FROM enrichment.runs
+      WHERE part_id=p.id AND block='text' AND brand_id=p.brand_id
+        AND catalog.strict_key(brand)=catalog.strict_key(b.name) AND catalog.strict_key(number)=n.strict_key
+      ORDER BY started_at DESC,id DESC LIMIT 1
+    ) r WHERE r.status='completed' AND r.dismissed_at IS NULL AND NOT EXISTS (
+      SELECT FROM content.part_texts t WHERE t.part_id=p.id AND t.language=r.language AND t.updated_at>=r.finished_at
+    ))`;
+    const blockReview:Record<string,string>={
+      classification:'progress.tax_review', specifications:'progress.spec_review OR progress.spec_draft',
+      media:'progress.media_review', fitment:'progress.fitment_review', relations:'progress.relation_review',
+      text:`${textReview} OR progress.text_states->>'ru' IN ('draft','stale') OR progress.text_states->>'uk' IN ('draft','stale')`,
+    };
+    const workBlocks=`array_remove(ARRAY[${Object.entries(blockReview).map(([block,condition])=>
+      `CASE WHEN (${condition}) THEN '${block}' END`).join(',')}],NULL)`;
     // Retain the more specific filters for saved links and API clients.
     const legacy: Record<string,string> = {
       mine:'saved_at IS NOT NULL', draft:'has_draft', ready:'texts_ready', review:'needs_review', done:"state='done'",
     };
-    const filter = q.progress ? legacy[q.progress] ?? 'stage=' + bind(q.progress) : 'true';
+    const stageFilter = q.progress ? legacy[q.progress] ?? 'stage=' + bind(q.progress) : 'true';
+    const awaitingWork='(needs_review OR has_draft OR cardinality(work_blocks)>0)';
+    const workFilter=q.work==='review'?awaitingWork:q.work==='partial'?`NOT ${awaitingWork}`:
+      q.work?`${bind(q.work)}=ANY(work_blocks)`:'true';
+    const filter=`(${stageFilter}) AND (${workFilter})`;
     const order = mine ? 'saved_at DESC,' : q.progress ? 'last_at DESC NULLS LAST,' : '';
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const withProgress = q.counts || q.progress;
+    const withWork=!!(q.counts||q.work);
+    const workCount=(condition:string)=>`count(*) FILTER (WHERE stage='working' AND (${condition}))::int`;
     // Count and page the same filtered set. Supplier lookups skip the full progress scan.
     const page = (await c.query(`WITH matched AS MATERIALIZED (
       SELECT p.id ${withProgress ? `, ${stage} AS stage, progress.last_at, progress.state,
-        progress.has_draft,progress.needs_review,progress.texts_ready` : ''} ${mine ? ',personal.saved_at' : ''}
+        progress.has_draft,progress.needs_review,progress.texts_ready` : ''} ${withWork?`, CASE WHEN progress.state NOT IN ('empty','running','failed','ready') THEN ${workBlocks} ELSE ARRAY[]::text[] END AS work_blocks`:''} ${mine ? ',personal.saved_at' : ''}
       FROM catalog.parts p ${withProgress ? 'JOIN enrichment.progress progress ON progress.part_id=p.id' : ''}
+      ${withWork?'JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id':''}
       ${personalJoin} ${where}
     ) SELECT count(*) FILTER (WHERE ${filter})::int AS total,
       ${q.counts ? `json_build_object('all',count(*),
         'empty',count(*) FILTER (WHERE stage='empty'), 'running',count(*) FILTER (WHERE stage='running'),
         'working',count(*) FILTER (WHERE stage='working'), 'stale',count(*) FILTER (WHERE stage='stale'),
-        'failed',count(*) FILTER (WHERE stage='failed')) AS progress_counts,` : ''}
+        'failed',count(*) FILTER (WHERE stage='failed')) AS progress_counts,
+        json_build_object('complete',count(*) FILTER (WHERE stage='complete'),
+          'review',${workCount(awaitingWork)},'partial',${workCount(`NOT ${awaitingWork}`)},
+          ${Object.keys(blockReview).map(block=>`'${block}',${workCount(`'${block}'=ANY(work_blocks)`)}`).join(',')}) AS work_counts,` : ''}
       ARRAY(SELECT id FROM matched WHERE ${filter} ORDER BY ${order}id
         LIMIT ${bind(q.page_size)} OFFSET ${bind((q.page-1)*q.page_size)}) AS ids
       FROM matched`, params)).rows[0];
@@ -215,14 +244,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       (SELECT count(*)::int FROM taxonomy.part_categories pc WHERE pc.part_id=p.id) AS category_count,
       ARRAY(SELECT category_id FROM taxonomy.part_categories WHERE part_id=p.id ORDER BY is_primary DESC,category_id) AS category_ids,
       ${rechecks} AS recheck_blocks,
-      EXISTS (SELECT FROM (
-        SELECT status,dismissed_at,finished_at,language FROM enrichment.runs
-        WHERE part_id=p.id AND block='text' AND brand_id=p.brand_id
-          AND catalog.strict_key(brand)=catalog.strict_key(b.name) AND catalog.strict_key(number)=n.strict_key
-        ORDER BY started_at DESC,id DESC LIMIT 1
-      ) r WHERE r.status='completed' AND r.dismissed_at IS NULL AND NOT EXISTS (
-        SELECT FROM content.part_texts t WHERE t.part_id=p.id AND t.language=r.language AND t.updated_at>=r.finished_at
-      )) AS text_review,
+      ${textReview} AS text_review,
       (SELECT count(*)::int FROM media.items WHERE part_id=p.id AND file_digest IS NOT NULL AND decision<>'rejected') AS image_count,
       (SELECT count(*)::int FROM media.items WHERE part_id=p.id AND decision='pending') AS pending_images,
       (SELECT count(*)::int FROM specs.checked_values WHERE part_id=p.id AND state<>'unknown'
@@ -260,7 +282,7 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
           ) latest ORDER BY updated_at DESC,part_id LIMIT 3
         ) t JOIN catalog.parts p ON p.id=t.part_id JOIN catalog.brands b ON b.id=p.brand_id
         JOIN catalog.part_numbers n ON n.id=p.primary_number_id ORDER BY t.updated_at DESC,p.id,t.language`, [actor.id])).rows : [];
-    return { parts, total:page.total, progress_counts:page.progress_counts, page:q.page, page_size:q.page_size, recent_drafts:recent };
+    return { parts, total:page.total, progress_counts:page.progress_counts, work_counts:page.work_counts, page:q.page, page_size:q.page_size, recent_drafts:recent };
   });
   route('get', '/api/catalog/parts/:id', 'catalog.read', (c, req) => detail(c, uuid.parse(req.params.id)));
   write('post', '/parts', async (c, req, _res, actor) => {
