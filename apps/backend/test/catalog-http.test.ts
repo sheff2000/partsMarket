@@ -2918,6 +2918,42 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.deepEqual(result.work_counts,workCounts);
     }
     assert.equal((await list({...q,progress:'working',work:'relations'})).total,0);
+    // Neighbors follow the whole filtered working queue, including other pages.
+    const ordered=(await list({...q,progress:'working',page_size:100})).parts;
+    const [firstWorking,secondWorking]=ordered;
+    const navigation={brand_id,progress:'working',page_size:1};
+    const firstNav=await list({...navigation,around:firstWorking.id,anchor_at:firstWorking.navigation_at??'none'});
+    assert.equal(firstNav.total,2);
+    assert.equal(firstNav.previous,null);
+    assert.equal(firstNav.next.id,secondWorking.id);
+    assert.equal(firstNav.next.page,2);
+    const secondNav=await list({...navigation,around:secondWorking.id,anchor_at:firstNav.next.anchor_at});
+    assert.equal(secondNav.previous.id,firstWorking.id);
+    assert.equal(secondNav.next,null);
+    assert.equal(secondNav.previous.page,1);
+    const partialRow=ordered.find((p:Json)=>p.id===partial.id);
+    const outside=await list({...navigation,work:'review',around:partial.id,anchor_at:partialRow.navigation_at??'none'});
+    assert.equal(outside.in_queue,false);
+    assert.equal(outside.total,1);
+    assert.equal((outside.previous??outside.next).id,draft.id);
+    const notStarted=await list({...navigation,around:fresh.id,anchor_at:'none'});
+    assert.equal(notStarted.in_queue,false);
+    assert.equal(notStarted.previous.id,secondWorking.id);
+    assert.equal(notStarted.next,null);
+    // The entry anchor survives a later update to the current card.
+    const oldTimes=(await db.query('SELECT language,updated_at::text AS updated_at FROM content.part_texts WHERE part_id=$1',[secondWorking.id])).rows;
+    await db.query("UPDATE content.part_texts SET updated_at=clock_timestamp()+interval '1 hour' WHERE part_id=$1",[secondWorking.id]);
+    try {
+      assert.equal((await list({...navigation,around:secondWorking.id})).previous,null);
+      const anchored=await list({...navigation,around:secondWorking.id,anchor_at:secondNav.anchor_at});
+      assert.equal(anchored.previous.id,firstWorking.id);
+      assert.equal(anchored.previous.page,2);
+      assert.equal(anchored.page,1);
+      assert.equal(anchored.next,null);
+    } finally {
+      for(const row of oldTimes)await db.query('UPDATE content.part_texts SET updated_at=$3 WHERE part_id=$1 AND language=$2',
+        [secondWorking.id,row.language,row.updated_at]);
+    }
     assert.deepEqual((await list({...q,number:'CAT-5',progress:'working',work:'partial'})).work_counts,
       {...workCounts,complete:0,review:0,media:0,text:0});
     assert.equal((await list({...q,progress:'stale'})).total,0);

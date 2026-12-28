@@ -72,7 +72,8 @@ function partPreview(id,editor,actions) {
   function back(block) {
     if(!leave()) return;
     if(!editor) {
-      const params=new URLSearchParams({lang});
+      const params=catalogLocation().params;
+      params.set('lang',lang);params.delete('block');
       if(block) params.set('block',block);
       location.hash=catalogPath('parts',id,params);
       return;

@@ -103,10 +103,14 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       counts: z.literal('1').optional(),
       progress: z.enum(['working','running','review','draft','mine','ready','stale','failed','done','empty','complete']).optional(),
       work: z.enum(workFilters).optional(),
+      around: uuid.optional(),
+      anchor_at: z.union([z.literal('none'), z.iso.datetime()]).optional(),
       related:z.enum(['replacement','alternative','original','other','pending']).optional(),
       classification: z.enum(['none','no_type','no_categories','no_images','no_vehicles']).optional(),
       number: z.string().max(200).default(''), number_mode: z.enum(['strict', 'candidate']).default('strict') })
-      .refine(q=>!q.work || q.progress==='working').parse(req.query);
+      .refine(q=>!q.work || q.progress==='working')
+      .refine(q=>!q.around || q.progress==='working')
+      .refine(q=>!q.anchor_at || !!q.around).parse(req.query);
     const params: (string | number)[] = [], conditions: string[] = [];
     const bind = (v: string | number) => { params.push(v); return `$${params.length}`; };
     const scope:string[]=[];
@@ -217,14 +221,56 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
     const withProgress = q.counts || q.progress;
     const withWork=!!(q.counts||q.work);
     const workCount=(condition:string)=>`count(*) FILTER (WHERE stage='working' AND (${condition}))::int`;
-    // Count and page the same filtered set. Supplier lookups skip the full progress scan.
-    const page = (await c.query(`WITH matched AS MATERIALIZED (
+    // Both the list and its card navigation use the same filters and ordering.
+    const matched = `WITH matched AS MATERIALIZED (
       SELECT p.id ${withProgress ? `, ${stage} AS stage, progress.last_at, progress.state,
         progress.has_draft,progress.needs_review,progress.texts_ready` : ''} ${withWork?`, CASE WHEN progress.state NOT IN ('empty','running','failed','ready') THEN ${workBlocks} ELSE ARRAY[]::text[] END AS work_blocks`:''} ${mine ? ',personal.saved_at' : ''}
       FROM catalog.parts p ${withProgress ? 'JOIN enrichment.progress progress ON progress.part_id=p.id' : ''}
       ${withWork?'JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id':''}
       ${personalJoin} ${where}
-    ) SELECT count(*) FILTER (WHERE ${filter})::int AS total,
+    )`;
+    // Retain the position at which the manager entered a card, even when saving
+    // it changes its last activity or removes it from the current working group.
+    if (q.around) {
+      const current=bind(q.around);
+      const anchor=q.anchor_at==='none'?'NULL::timestamptz':q.anchor_at?`${bind(q.anchor_at)}::timestamptz`:'progress.last_at';
+      const {rows:[row]}=await c.query(`${matched}, live AS MATERIALIZED (
+        SELECT id,last_at,(row_number() OVER (ORDER BY last_at DESC NULLS LAST,id))::int AS live_position
+        FROM matched WHERE ${filter}
+      ), current_card AS (
+        SELECT p.id,${anchor} AS last_at,(SELECT live_position FROM live WHERE id=p.id) AS live_position
+        FROM catalog.parts p JOIN enrichment.progress progress ON progress.part_id=p.id WHERE p.id=${current}
+      ), queue AS MATERIALIZED (
+        SELECT id,last_at,false AS is_anchor FROM live WHERE id<>${current}
+        UNION ALL SELECT id,last_at,true FROM current_card
+      ), ranked AS (
+        SELECT *,(row_number() OVER queue_order)::int AS position,
+          lag(id) OVER queue_order AS previous_id,lead(id) OVER queue_order AS next_id,(count(*) OVER())::int AS quantity
+        FROM queue WINDOW queue_order AS (ORDER BY last_at DESC NULLS LAST,id)
+      )
+      SELECT r.position,r.previous_id,r.next_id,r.quantity,c.live_position,
+        to_char(c.last_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS anchor_at,
+        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'brand_name',b.name,'primary_number',n.number,
+          'position',q.live_position,
+          'anchor_at',to_char(q.last_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+          FROM live q JOIN catalog.parts p ON p.id=q.id JOIN catalog.brands b ON b.id=p.brand_id
+          JOIN catalog.part_numbers n ON n.id=p.primary_number_id WHERE q.id IN (r.previous_id,r.next_id)) AS neighbors
+      FROM ranked r JOIN current_card c ON c.id=r.id WHERE r.is_anchor`,params);
+      if (!row) fail(404,'Деталь не найдена.');
+      const inQueue=row.live_position!==null;
+      const total=row.quantity-(inQueue?0:1);
+      const pages=Math.max(1,Math.ceil(total/q.page_size));
+      const pageFor=(position:number)=>Math.max(1,Math.min(pages,Math.ceil(position/q.page_size)));
+      const neighbor=(id:string|null)=>{
+        const item=(row.neighbors??[]).find((p:{id:string})=>p.id===id);
+        return item?{id:item.id,name:item.name,brand_name:item.brand_name,primary_number:item.primary_number,
+          anchor_at:item.anchor_at??'none',page:pageFor(item.position)}:null;
+      };
+      return { anchor_at:row.anchor_at??'none',in_queue:inQueue,total,page:pageFor(row.live_position??row.position),
+        previous:neighbor(row.previous_id),next:neighbor(row.next_id) };
+    }
+    // Supplier lookups skip the full progress scan.
+    const page = (await c.query(`${matched} SELECT count(*) FILTER (WHERE ${filter})::int AS total,
       ${q.counts ? `json_build_object('all',count(*),
         'empty',count(*) FILTER (WHERE stage='empty'), 'running',count(*) FILTER (WHERE stage='running'),
         'working',count(*) FILTER (WHERE stage='working'), 'stale',count(*) FILTER (WHERE stage='stale'),
@@ -237,7 +283,9 @@ export function registerCatalog(route: Route, fail: Fail, audit: Audit) {
       FROM matched`, params)).rows[0];
     const parts = (await c.query(`SELECT p.id,p.brand_id,p.name,p.primary_number_id,
       p.revision,p.updated_at,b.name AS brand_name,b.revision AS brand_revision,n.number AS primary_number,
-      progress.state,progress.has_draft,progress.last_at,progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
+      progress.state,progress.has_draft,progress.last_at,
+      to_char(progress.last_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS navigation_at,
+      progress.source_count,progress.ru_ready,progress.uk_ready,progress.run_count,progress.text_states,progress.spec_review,
       progress.spec_count,progress.spec_draft,progress.spec_stale,progress.media_count,progress.media_review,progress.media_stale,progress.tax_review,progress.fitment_count,progress.fitment_review,progress.fitment_stale,
       progress.relation_count,progress.relation_review,progress.relation_stale,
       (SELECT t.name FROM taxonomy.part_type_assignments a JOIN taxonomy.part_types t ON t.id=a.type_id WHERE a.part_id=p.id) AS type_name,

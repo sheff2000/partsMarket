@@ -1,6 +1,9 @@
 'use strict';
 
 let catalogMutationPending = false;
+const catalogPartFilterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_certainty', 'related', 'classification', 'progress', 'work'];
+const catalogWorkLabels = {review:'На согласовании',partial:'Частично заполнено, без задач',classification:'Тип и рубрики',
+  specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи',text:'Описания RU / UA'};
 
 function catalogLocation() {
   const [path, query = ''] = location.hash.slice(1).split('?');
@@ -159,8 +162,7 @@ async function catalogPage() {
 function catalogWorkNavigation(params) {
   const current=params.get('progress')||'', work=params.get('work')||'';
   const stages=new Map(), subCounts=new Map();
-  const workLabels={review:'На согласовании',partial:'Частично заполнено, без задач',classification:'Тип и рубрики',
-    specifications:'Характеристики',media:'Фото и схемы',fitment:'Автомобили',relations:'Связи',text:'Описания RU / UA'};
+  const workLabels=catalogWorkLabels;
   function href(state,block='') {
     const next=new URLSearchParams(params);next.delete('page');next.delete('work');
     if(state)next.set('progress',state);else next.delete('progress');
@@ -240,7 +242,7 @@ function catalogMcpPrompt(host,parts) {
 
 async function catalogPartsPage(rawParams) {
   const canReadLinks = has('suppliers.read');
-  const filterKeys = ['name', 'brand_id', 'number', 'number_mode', 'type_id', 'category_id', 'vehicle_id', 'model_year', 'vehicle_certainty', 'related', 'classification', 'progress', 'work'];
+  const filterKeys = catalogPartFilterKeys;
   const params = catalogParams(rawParams, [...filterKeys, 'page']);
   if(params.get('progress')!=='working') params.delete('work');
   const query = new URLSearchParams(params); query.set('page_size', '50');
@@ -326,7 +328,10 @@ async function catalogPartsPage(rawParams) {
     el('button', { type:'button',onClick: () => { all.checked=false; all.dispatchEvent(new Event('change')); } }, 'Снять выбор'),
     relationHelp('Что делает задание для Codex?', 'Готовит текст для чата проекта по выбранным карточкам для проверки всех шести блоков через локальный MCP. Запуск начинается после вставки задания в Codex.'));
   function openPart(p, label, lang, className = '', block = '') {
-    const target = block ? new URLSearchParams({block}) : lang ? new URLSearchParams({lang}) : null;
+    const target = params.get('progress')==='working' ? catalogParams(params,filterKeys) : new URLSearchParams();
+    if(params.get('progress')==='working' && Object.hasOwn(p,'navigation_at')) target.set('anchor_at',p.navigation_at??'none');
+    if(block)target.set('block',block);
+    if(lang)target.set('lang',lang);
     return catalogLink(label, catalogPath('parts', p.id, target), {
       class: className, onClick: () => {
         try { sessionStorage.setItem('catalog-back', JSON.stringify({ hash:location.hash, top:window.scrollY, id:p.id })); }
@@ -434,8 +439,9 @@ async function catalogPartsPage(rawParams) {
   const back = catalogReturn();
   if (back?.hash === location.hash) requestAnimationFrame(() => {
     if (!view.isConnected) return;
-    window.scrollTo(0,back.top);
     const row = document.getElementById('progress-'+back.id)?.closest('tr');
+    if(Number.isFinite(back.top)) window.scrollTo(0,back.top);
+    else row?.scrollIntoView({block:'center'});
     if (row) row.classList.add('pm-returned');
   });
   if (data.progress_counts.running) {
@@ -507,7 +513,7 @@ async function catalogPartEditor(part = null) {
     const values = formValues(form), body = { brand_id: values.brand_id, name: values.name, number: values.number,
       variants: catalogVariants(values.variants), ...(part ? { revision: part.revision } : {}) };
     const result = await api(part ? `/api/catalog/parts/${part.id}` : '/api/catalog/parts', { method: part ? 'PUT' : 'POST', body });
-    if (location.hash === hash) await catalogNavigate(catalogPath('parts', result.part.id), part ? 'Запчасть сохранена.' : 'Запчасть создана.');
+    if (location.hash === hash) await catalogNavigate(catalogPath('parts', result.part.id, part?catalogLocation().params:null), part ? 'Запчасть сохранена.' : 'Запчасть создана.');
   }); } }, picker, el('div', { class: 'fields' }, catalogField('Название запчасти', 'name', part?.name, { required: true, maxLength: 500 }),
     catalogField('Основной артикул', 'number', primary?.number, { required: true, maxLength: 200, autoComplete: 'off', spellcheck: false })),
     part ? el('p', { class: 'help' }, 'Изменение бренда или основного артикула снимет связи с прайсами. Изменения вариантов номера сохраняют связи.') : null,
@@ -517,8 +523,110 @@ async function catalogPartEditor(part = null) {
       catalogLink('К списку запчастей', '#catalog')));
   return section(part ? 'Данные запчасти' : 'Создать запчасть', form);
 }
+function partQueueNavigation(id,backLink) {
+  const entry=catalogLocation().params,version=pageVersion;
+  const scope=entry.get('progress')==='working' ? catalogParams(entry,catalogPartFilterKeys) : new URLSearchParams({progress:'working'});
+  let anchor=entry.get('anchor_at'),result=null,pending=false;
+  const controls=el('div',{class:'pm-part-queue-controls'});
+  const status=el('span',{class:'help',role:'status'});
+  const label=el('strong',{},'Запчасти в работе',scope.get('work')?' · '+catalogWorkLabels[scope.get('work')]:'');
+  const host=el('nav',{class:'pm-part-queue','aria-label':'Переход между запчастями в работе'},label,controls,status);
+  const active=()=>pageVersion===version&&currentPage==='catalog'&&catalogLocation().id===id;
+  function listPath(page) {
+    const params=new URLSearchParams(scope);if(page>1)params.set('page',String(page));
+    return catalogPath('parts','',params);
+  }
+  function rememberBack(partId,page) {
+    const hash=listPath(page);
+    try {sessionStorage.setItem('catalog-back',JSON.stringify({hash,id:partId}));}
+    catch { /* The link carries the working filters. */ }
+    return hash;
+  }
+  function targetPath(part) {
+    const current=catalogLocation().params;
+    const params=new URLSearchParams(scope);params.set('anchor_at',part.anchor_at);
+    params.set('block',current.get('block')||'text');
+    if(current.get('lang'))params.set('lang',current.get('lang'));
+    return catalogPath('parts',part.id,params);
+  }
+  function refreshLinks() {
+    for(const a of controls.querySelectorAll('a[data-direction]')) {
+      const part=result?.[a.dataset.direction];if(part)a.href=targetPath(part);
+    }
+  }
+  function render() {
+    controls.replaceChildren(...[['previous','← Предыдущая'],['next','Следующая →']].map(([direction,text])=>{
+      const part=result?.[direction];
+      if(!part)return el('span',{class:'pm-part-queue-link catalog-page-disabled','aria-disabled':'true'},text);
+      const code=part.primary_number+' · '+part.brand_name;
+      const description=direction==='previous'?'Предыдущая запчасть':'Следующая запчасть';
+      return catalogLink([el('span',{},text),el('small',{title:part.name+' · '+code},code)],targetPath(part),{
+        class:'pm-part-queue-link catalog-action-link','data-direction':direction,
+        'aria-label':description+': '+code,onClick:event=>follow(event,direction),
+      });
+    }));
+  }
+  function busy(value) {
+    pending=value;host.setAttribute('aria-busy',String(value));
+    controls.querySelectorAll('a').forEach(a=>a.setAttribute('aria-disabled',String(value)));
+  }
+  async function read() {
+    const params=new URLSearchParams(scope);params.set('around',id);params.set('page_size','50');
+    if(anchor)params.set('anchor_at',anchor);
+    const data=await api('/api/catalog/parts?'+params);
+    if(!active())return null;
+    anchor=data.anchor_at;result=data;
+    const current=catalogLocation().params;
+    if(!host.isConnected && current.get('anchor_at')!==anchor) {
+      current.set('anchor_at',anchor);
+      history.replaceState(null,'',catalogPath('parts',id,current));
+    }
+    if(entry.get('progress')==='working') {
+      const back=catalogReturn(),params=new URLSearchParams(back?.hash.split('?')[1]||'');
+      if(back?.id!==id || catalogParams(params,catalogPartFilterKeys).toString()!==scope.toString() ||
+        Number(params.get('page')||1)!==data.page) backLink.href=rememberBack(id,data.page);
+    }
+    return data;
+  }
+  function error() {
+    status.replaceChildren('Не удалось загрузить переходы. ',el('button',{type:'button',onClick:load},'Повторить'));
+  }
+  async function load() {
+    if(pending)return;
+    busy(true);status.textContent='Загружаем очередь…';
+    try {if(await read()){
+      render();
+      status.textContent=!result.total?'По выбранным условиям в работе нет запчастей.':
+        result.total===1&&result.in_queue?'В выбранной очереди только эта запчасть.':'';
+    }}
+    catch {if(active())error();}
+    finally {busy(false);}
+  }
+  async function follow(event,direction) {
+    if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    if(pending)return;
+    if(catalogMutationPending){status.textContent='Дождитесь завершения сохранения.';return;}
+    const editor=host.closest('.pm-card-editor');
+    if(editor?.querySelector('[data-dirty="true"],[data-review-dirty="true"]') &&
+      !confirm('В карточке есть несохранённые изменения. Перейти к другой запчасти?'))return;
+    busy(true);status.textContent='Уточняем очередь…';
+    try {
+      const data=await read();if(!data)return;
+      if(catalogMutationPending){status.textContent='Дождитесь завершения сохранения.';return;}
+      const part=data[direction];
+      if(!part) {render();status.textContent='В этом направлении больше нет запчастей в работе.';return;}
+      rememberBack(part.id,part.page);
+      await catalogNavigate(targetPath(part));
+    } catch {if(active())error();}
+    finally {busy(false);}
+  }
+  render();
+  return {host,refreshLinks,ready:load()};
+}
+
 // Viewing a tab is local to this visit. Only saved data and review decisions come from the API.
-function partEditorTabs(part) {
+function partEditorTabs(part,queue) {
   const labels={content:'Описание',taxonomy:'Классификация',specifications:'Характеристики',
     media:'Фото и схемы',fitment:'Автомобили',relations:'Связи деталей',base:'Данные запчасти'};
   if(has('suppliers.read')) labels.offers='Предложения';
@@ -534,11 +642,11 @@ function partEditorTabs(part) {
     const key=queue.find(name=>!visited.has(name))||queue[0];
     if(key) show(key,true);
   }},'К следующей проверке →');
-  const nav=el('div',{class:'pm-editor-nav'},
+  const nav=el('div',{class:'pm-editor-nav'},queue.host,
     el('div',{class:'pm-editor-summary'},pending,next,unread),list);
   let active,panels;
   const jobs=new Map();
-  const actions={nav,show,report,research,attach};
+  const actions={nav,show,report,research,attach,refreshPartQueue:queue.refreshLinks};
   const needsReview=key=>!!(reports.get(key)?.review || jobs.get(key)?.error || reports.get(key)?.error);
   function report(key,info) {
     reports.set(key,info);
@@ -588,6 +696,7 @@ function partEditorTabs(part) {
       params.set('block',name==='taxonomy'?'classification':name==='content'?'text':name);
       history.replaceState(null,'',catalogPath('parts',part.id,params));
     }
+    queue.refreshLinks();
     update();
     if(focus)tabs.get(name).focus();
     if(entering && name==='taxonomy' && actions.taxDraft && !panels.taxonomy.querySelector('.tax-editor'))
@@ -628,11 +737,12 @@ async function catalogPartPage(id, language) {
   const part = (await api(`/api/catalog/parts/${encodeURIComponent(id)}`)).part;
   const primary = (part.numbers || []).find(number => number.id === part.primary_number_id);
   const crumbs = el('div', { class: 'catalog-breadcrumbs' }, backLink, catalogLink(part.brand_name, catalogPath('brands', part.brand_id)));
-  const area = el('div', {},
+  const area = el('div', {class:'pm-card-editor'},
     heading(part.name, `${part.brand_name} · ${primary?.number || ''}`),
     el('div', { class: 'catalog-meta' }, el('span', {}, `Создана: ${date(part.created_at)}`), el('span', {}, `Изменена: ${date(part.updated_at)}`),
       el('span', {}, `Автор: ${part.creator_name || shortId(part.created_by)}`)));
-  const linkOverview=el('div'),actions=partEditorTabs(part);
+  const queue=partQueueNavigation(id,backLink);
+  const linkOverview=el('div'),actions=partEditorTabs(part,queue);
   actions.report('base',{value:'Номеров · '+part.numbers.length,filled:true});
   const [content, taxonomy, base] = await Promise.all([partContentBlock(part, actions, language), taxonomyPartBlock(part, actions),
     has('catalog.manage') ? catalogPartEditor(part) : section('Номера запчасти', table(['Номер', 'Роль'], part.numbers.map(n =>
@@ -651,6 +761,7 @@ async function catalogPartPage(id, language) {
   area.append(ai.host,actions.nav,...Object.values(panels));
   const preview=partPreview(id,area,actions);
   crumbs.append(preview.launch);
+  await queue.ready;
   if(block) requestAnimationFrame(()=>{
     if(!area.isConnected) return;
     const target=block==='errors'?ai.host.querySelector('.pm-failures:not(:empty)'):null;

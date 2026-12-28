@@ -94,6 +94,7 @@ async function partContentBlock(part, actions, requestedLanguage) {
       const params = catalogLocation().params;
       params.set('lang',lang);
       history.replaceState(null,'',catalogPath('parts',part.id,params));
+      actions.refreshPartQueue?.();
     }
     const row = byLanguage(lang);
     const value = suggestion || row || {};
