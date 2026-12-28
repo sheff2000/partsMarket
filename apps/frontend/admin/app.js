@@ -108,7 +108,7 @@ function section(title, content, extra) { return el('section', { class: 'panel' 
 function heading(title, description) { return el('div', { class: 'intro' }, el('h1', {}, title), el('p', { class: 'muted' }, description)); }
 function shell() {
   root.replaceChildren(el('header', {}, el('div', { class: 'brand' }, 'partsMarket', el('small', {}, 'Локальная админ-панель')),
-    el('div', { class: 'identity' }, el('span', {}, identity.user.display_name || identity.user.login), el('button', { type: 'button', onClick: async () => {
+    el('div', { class: 'identity' }, el('span', {}, identity.user.display_name || identity.user.login), adminTheme.button(), el('button', { type: 'button', onClick: async () => {
       try { await api('/api/auth/logout', { method: 'POST', body: {} }); identity = null; location.hash = ''; await loadCsrf(); renderLogin(); }
       catch (error) { notice(errorText(error), 'error'); }
     } }, 'Выйти'))),
@@ -118,7 +118,7 @@ function shell() {
 }
 async function loadCsrf() { const data = await api('/api/auth/csrf'); csrfToken = data.csrfToken; }
 function authFrame(title, body, message = '') {
-  root.replaceChildren(el('main', { class: 'auth' }, el('div', { class: 'brand' }, 'partsMarket'),
+  root.replaceChildren(el('main', { class: 'auth' }, el('div', { class: 'auth-heading' }, el('div', { class: 'brand' }, 'partsMarket'), adminTheme.button()),
     el('p', { class: 'muted' }, 'Вход для сотрудников'), el('section', { class: 'panel' }, el('h1', {}, title),
       el('div', { id: 'notice', class: `notice${message ? ' error' : ''}`, role: 'status', tabIndex: -1 }, message), body),
     el('p', { class: 'help' }, 'Доступ предоставляется через группы персонала. Покупатели используют отдельный контур.')));
