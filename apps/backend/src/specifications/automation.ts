@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { Fail } from '../catalog/routes.js';
+import { isDeferred } from '../catalog/store.js';
 import { lockSpecificationParts, publishExactDrafts } from './actions.js';
 import { hasOriginalProof, ruleVersion, specificationDecisionResolved } from './assessment.js';
 import { assessPart } from './report.js';
@@ -12,6 +13,7 @@ const fail:Fail=(_status,message)=>{throw new Error(message??'Specification chan
 // label/choice may complete the vocabulary, but never supply a missing value.
 export async function applySavedSpecifications(c:pg.PoolClient,part:string) {
   await lockSpecificationParts(c,[part],fail);
+  if(await isDeferred(c,part)) return null;
   const run=(await c.query<{id:string;started_by:string;status:string;seen_at:Date|null;dismissed_at:Date|null;attributes:unknown}>(`SELECT
     id,started_by,status,seen_at,dismissed_at,result->'attributes' AS attributes FROM enrichment.runs WHERE part_id=$1 AND block='specifications'
     ORDER BY started_at DESC,id DESC LIMIT 1`,[part])).rows[0];

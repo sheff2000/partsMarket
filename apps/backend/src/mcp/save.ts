@@ -14,6 +14,7 @@ import { canonicalResearchAttributes, proposalRulesForPart } from '../specificat
 import { hashPassword } from '../password.js';
 import { Refusal, type Input } from './contract.js';
 import { context, digest, fail } from './read.js';
+import { permitsNamedPart, type NamedPartScope } from './part-scope.js';
 
 export async function author(db:pg.PoolClient):Promise<string> {
   const lookup = "SELECT id FROM staff.users WHERE is_codex AND status='disabled'";
@@ -36,9 +37,11 @@ function link(value:string) {
   return url;
 }
 
-export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>) {
+export async function save(db:pg.PoolClient, input:Input<'save_research_draft'>,scope?:NamedPartScope) {
   const {part_id,brand,number,snapshot,...payload}=input;
   const identity=await lockEvidence(fail,db,part_id,input);
+  if(scope && !await permitsNamedPart(db,scope,part_id))
+    throw new Refusal('Запись этой детали не разрешена: изменились бренд или артикул. Откройте новый мост для точной детали.');
   if(brand!==identity.brand_name || number!==identity.number) fail();
   const key=digest([part_id,brand,number,payload]);
   const previous=(await db.query('SELECT id,result FROM enrichment.runs WHERE import_key=$1',[key])).rows[0];

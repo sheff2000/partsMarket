@@ -52,9 +52,10 @@ function mediaBlock(part,actions) {
     const images=visible.filter(i=>i.file_digest).length;
     actions.report('media',{value:'В галерее · '+images,filled:images>0,review:pending?'Проверить · '+pending:null,images,pending});
     count.textContent=pending?'На проверке · '+pending:'';
-    files.reset(removed);
+    const lost=files.reset(removed,new Set(visible.filter(r=>r.url&&!r.source_hidden&&!r.stale).map(r=>r.source_id)));
     const gallery=galleryOrder(part,data,refresh,files.removeButton);
     const nodes=[gallery];
+    if(lost)nodes.push(el('p',{class:'help',role:'status'},'Недоступно после обновления выбранных кадров · '+lost));
     const unavailable=el('details',{class:'pm-unavailable',hidden:true,open:!!list.querySelector('.pm-unavailable[open]')},el('summary'));
     function sortEmpty(article,empty) {
       if(!article.isConnected)return;

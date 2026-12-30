@@ -2,9 +2,13 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createRuntimePool } from '../db/runtime.js';
+import { listenLocal, observeDatabasePool } from '../http-lifecycle.js';
 import { catalog, image, query } from './catalog.js';
 
+const port=Number(process.env.STOREFRONT_PORT??3012);
+if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid STOREFRONT_PORT');
 const pool=createRuntimePool();
+observeDatabasePool(pool,'Витрина');
 const app=express();
 app.disable('x-powered-by');
 
@@ -39,9 +43,19 @@ app.use(((err,_req,res,_next)=>{
   console.error('Storefront read failed',err.code);
   res.sendStatus(503);
 }) as express.ErrorRequestHandler);
-const port=Number(process.env.STOREFRONT_PORT??3012);
-if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid STOREFRONT_PORT');
-const server=app.listen(port,'127.0.0.1',()=>console.log('http://127.0.0.1:'+port+'/'));
-const stop=()=>server.close(()=>void pool.end());
-process.once('SIGTERM',stop);
-process.once('SIGINT',stop);
+try {
+  const server=await listenLocal(app,port);
+  console.log('http://127.0.0.1:'+port+'/');
+  let stopping=false;
+  const stop=()=>{
+    if(stopping) return;
+    stopping=true;
+    server.close(()=>void pool.end());
+  };
+  process.on('SIGTERM',stop);
+  process.on('SIGINT',stop);
+} catch {
+  await pool.end();
+  console.error('Не удалось запустить витрину. Проверьте HTTP-порт и настройки сервера.');
+  process.exitCode=1;
+}

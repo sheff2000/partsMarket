@@ -55,9 +55,11 @@ it('publishes supported relations, attaches exact references, prevents cycles an
       }
       return {id,number};
     };
-    async function observation(part:Part,target:string,options:{conditions?:string;legacy?:boolean;uncertain?:boolean}={}) {
+    async function observation(part:Part,target:string,options:{conditions?:string;legacy?:boolean;uncertain?:boolean;
+      kind?:'replaces'|'replaced_by';reverseSource?:boolean}={}) {
       const url='https://example.org/item/'+part.number+'/'+target;
-      const findings=`Manufacturer catalogue: ${part.number} replaces ${target}.`;
+      const findings=options.reverseSource?`Manufacturer catalogue: ${target} replaces ${part.number}.`:
+        `Manufacturer catalogue: ${part.number} replaces ${target}.`;
       const page={url,brand:brandName,number:part.number,origin:'manufacturer',source_name:'Synthetic catalog',
         original_name:'Synthetic part',findings};
       const run=(await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version)
@@ -66,12 +68,14 @@ it('publishes supported relations, attaches exact references, prevents cycles an
       const source=(await db.query(`INSERT INTO evidence.part_sources(part_id,brand_id,brand_name,number,url,source_name,
         original_name,findings,recorded_by,run_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id,revision`,
         [part.id,brand,brandName,part.number,url,page.source_name,page.original_name,findings,actor,run])).rows[0];
-      const reason='Производитель заменяет артикул '+target+' текущим артикулом.';
+      const reason=options.kind==='replaced_by'?'Производитель заменил текущий артикул на '+target+'.':
+        'Производитель заменяет артикул '+target+' текущим артикулом.';
       const guidance=options.legacy?{}:{certainty:options.uncertain?'uncertain':'confirmed',basis_kind:'manufacturer_replacement'};
       const claim=(await db.query(`INSERT INTO relations.claims(part_id,source_id,source_revision,run_id,proposal_key,kind,
         brand,number,name,conditions,reason,updated_by,guidance)
-        VALUES($1,$2,$3,$4,$5,'replaces',$6,$7,'Synthetic part',$8,$9,$10,$11) RETURNING id`,
-        [part.id,source.id,source.revision,run,randomUUID(),brandName,target,options.conditions??'',reason,actor,guidance])).rows[0].id;
+        VALUES($1,$2,$3,$4,$5,$12,$6,$7,'Synthetic part',$8,$9,$10,$11) RETURNING id`,
+        [part.id,source.id,source.revision,run,randomUUID(),brandName,target,options.conditions??'',reason,actor,guidance,
+          options.kind??'replaces'])).rows[0].id;
       await db.query("UPDATE enrichment.runs SET result=$2,status='completed',finished_at=clock_timestamp() WHERE id=$1",
         [run,{sources:[page]}]);
       return {run,source:source.id,claim};
@@ -121,7 +125,13 @@ it('publishes supported relations, attaches exact references, prevents cycles an
     await drain();
     assert.equal((await state(external.claim)).target_id,null);
     assert.equal((await db.query('SELECT FROM relations.match_jobs WHERE part_id=$1 AND applied=0 AND finished_at IS NOT NULL',[wrong.id])).rowCount,1);
+    await db.query(`INSERT INTO catalog.part_deferrals(part_id,deferred_at,deferred_by,reason)
+      VALUES($1,clock_timestamp(),$2,'Synthetic deferred owner')`,[owner.id,actor]);
     const target=await makePart(externalNumber);
+    await drain();
+    assert.deepEqual(await state(external.claim),{decision:'confirmed',target_id:null,revision:'2'});
+    await db.query(`UPDATE catalog.part_deferrals SET deferred_at=NULL,deferred_by=NULL,reason=NULL,revision=revision+1
+      WHERE part_id=$1`,[owner.id]);
     await drain();
     assert.deepEqual(await state(external.claim),{decision:'confirmed',target_id:target.id,revision:'3'});
     assert.equal((await storefront(owner.id,'uk')).relations[0]?.part_id,target.id);
@@ -139,6 +149,17 @@ it('publishes supported relations, attaches exact references, prevents cycles an
     assert.deepEqual(await state(external.claim),{decision:'confirmed',target_id:null,revision:'4'});
     const old={command_id:randomUUID(),action_id:published.id,reason:'Synthetic history'};
     assert.deepEqual(await transaction(c=>undoRelations(c,old,actor,fail)),{action_id:old.command_id,restored:0,skipped:1});
+
+    const inversePart=await makePart(),replacementPart=await makePart();
+    const inverse=await observation(inversePart,nextNumber(),{kind:'replaced_by'});
+    const replacement=await observation(replacementPart,nextNumber(),{kind:'replaced_by',reverseSource:true});
+    const directionPlan=await transaction(c=>planRelations(c,[inversePart.id,replacementPart.id]));
+    assert.equal(directionPlan.items.find(item=>item.id===inverse.claim)?.outcome,'review');
+    assert.ok(directionPlan.items.find(item=>item.id===inverse.claim)?.reasons.includes('evidence'));
+    assert.equal(directionPlan.items.find(item=>item.id===replacement.claim)?.outcome,'ready');
+    await drain();
+    assert.equal((await state(inverse.claim)).decision,'pending');
+    assert.equal((await state(replacement.claim)).decision,'confirmed');
 
     const a=await makePart(),b=await makePart(),d=await makePart();
     const one=await observation(a,b.number),two=await observation(b,d.number),three=await observation(d,a.number);

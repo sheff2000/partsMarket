@@ -12,6 +12,7 @@ import { createRuntimePool } from '../db/runtime.js';
 import { inputs, partSocket, typeSocket, snapshotSocket, rubricUpdateSocket, Refusal, socketPath } from './contract.js';
 import { card, dictionaries, list, reworkList, termGroups, assessment, fitmentNotes } from './read.js';
 import { author, save } from './save.js';
+import { findNamedPartScope, permitsNamedPart, type NamedPartScope } from './part-scope.js';
 import { snapshot,sections,mergedNodes,saveMcpSection } from '../taxonomy/snapshots/store.js';
 import { referencePaths } from '../taxonomy/snapshots/references.js';
 import { loadRubricHints,rankRubricHints } from '../taxonomy/snapshots/rubric-hints.js';
@@ -42,7 +43,7 @@ function compactPage<T>(all:T[],offset:number,encode:(rows:T[])=>unknown[]) {
   return {items,next,count:rows.length};
 }
 
-async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, allowedRubricUpdates:Set<string>, tool:string, args:unknown) {
+async function invoke(db:pg.PoolClient, allowed:Map<string,NamedPartScope|null>, allowedTypes:Map<string,string>, allowedSnapshots:Set<string>, allowedRubricUpdates:Set<string>, tool:string, args:unknown) {
   switch(tool) {
     case 'get_rubric_update': {
       const {update_id,kind='project',offset=0,detail=false,status_only=false}=inputs.get_rubric_update.parse(args);
@@ -117,13 +118,17 @@ async function invoke(db:pg.PoolClient, allowed:Set<string>, allowedTypes:Map<st
       return mcpTypeTemplate(await saveTypeTemplateDraft(db,typeId,draft,await author(db),templateFail,'codex_mcp'),allowedTypes);
     }
     case 'get_part': {
-      const {part_id}=inputs.get_part.parse(args);
-      return card(db,part_id,allowed.has(part_id));
+      const partId=inputs.get_part.parse(args).part_id.toLowerCase();
+      const scope=allowed.get(partId);
+      const result=await card(db,partId,scope===null);
+      if(scope) result.writable=await permitsNamedPart(db,scope,partId);
+      return result;
     }
     case 'save_research_draft': {
       const input=inputs.save_research_draft.parse(args);
-      if(!allowed.has(input.part_id)) throw new Refusal('Запись этой детали не разрешена.');
-      return save(db,input);
+      const partId=input.part_id.toLowerCase();
+      if(!allowed.has(partId)) throw new Refusal('Запись этой детали не разрешена.');
+      return save(db,{...input,part_id:partId},allowed.get(partId)??undefined);
     }
     default: throw new Refusal('Неизвестная операция.');
   }
@@ -151,18 +156,17 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
   const role=(await pool.query(`SELECT FROM pg_roles WHERE rolname=current_user AND current_user='partsmarket_app'
     AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)`)).rowCount;
   if(!role) throw new Error('Unsafe runtime role');
-  const allowed=new Set<string>();
+  const allowed=new Map<string,NamedPartScope|null>();
   const allowedTypes=new Map<string,string>();
   const allowedSnapshots=new Set<string>();
   const allowedRubricUpdates=new Set<string>();
   if(ids[0]==='--part') {
     const [,brand,number]=z.tuple([z.literal('--part'),z.string().trim().min(1).max(200),
       z.string().trim().min(1).max(200)]).parse(ids);
-    const match=await pool.query(`SELECT n.part_id FROM catalog.part_numbers n JOIN catalog.brands b ON b.id=n.brand_id
-      WHERE catalog.strict_key(b.name)=catalog.strict_key($1) AND n.strict_key=catalog.strict_key($2) LIMIT 2`,[brand,number]);
-    if(match.rowCount!==1) throw new Refusal('Не найдено точное совпадение бренда и номера.');
-    const partId=match.rows[0].part_id;
-    allowed.add(partId);
+    const scope=await findNamedPartScope(pool,brand,number);
+    if(!scope) throw new Refusal('Не найдено точное совпадение бренда и номера.');
+    const partId=scope.part_id;
+    allowed.set(partId,scope);
     // Leave an existing reader running when a chat opens one card for editing.
     if(existsSync(path)) path=partSocket(path,partId);
   } else if(ids[0]==='--type') {
@@ -186,7 +190,7 @@ export async function startBridge(pool:pg.Pool,path:string,ids:string[]) {
     allowedRubricUpdates.add(row.id);
     path=rubricUpdateSocket(path,row.id);
   } else {
-    for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.add(id);
+    for(const id of z.array(z.uuid()).max(5).parse(ids)) allowed.set(id.toLowerCase(),null);
   }
   await mkdir(dirname(path),{recursive:true,mode:0o700});
   const dir=await lstat(dirname(path));

@@ -15,9 +15,10 @@ const names=`SELECT '' AS scope,key FROM vehicles.make_names
 // A URL may be shared with an older block. Use the page observation from
 // this fitment run, never the description or article of a different run.
 const evidence=`WITH pages AS MATERIALIZED (
-  SELECT r.id,r.part_id,r.brand_id,r.brand,r.number,r.dismissed_at,src->>'url' AS url,
+  SELECT r.id,r.part_id,r.brand_id,r.brand,r.number,r.dismissed_at,r.origin AS run_origin,src->>'url' AS url,
     (r.result->>'fitment_incomplete'='true' OR r.result->>'uncertainty' LIKE '%Часть строк исключена из-за формата%') AS incomplete,
-    src->>'brand' AS page_brand,src->>'number' AS page_number,src->>'origin' AS origin,src->>'findings' AS findings
+    src->>'brand' AS page_brand,src->>'number' AS page_number,src->>'origin' AS origin,src->>'findings' AS findings,
+    src->>'accessed_on' AS accessed_on
   FROM enrichment.runs r CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(r.result->'sources')='array' THEN r.result->'sources' ELSE '[]' END) src
   WHERE r.part_id=ANY($1::uuid[]) AND r.block='fitment' AND r.status='completed'
@@ -27,6 +28,7 @@ SELECT f.id,f.part_id,f.source_id,f.make_key,f.model_key,f.model_year,f.display_
   coalesce(to_jsonb(original)->'guidance','{}'::jsonb) AS guidance,
   f.source_year_from,f.source_year_to,link.vehicle_id IS NOT NULL AS linked,
   f.run_id,f.revision,f.source_revision,f.current_revision,f.url,s.page_brand,s.page_number,s.origin,s.findings,
+  s.run_origin,s.accessed_on,
   f.make,f.model,coalesce(s.incomplete,false) AS incomplete,
   coalesce('id:'||old_make.make_id,'name:'||(f.proposal_key::jsonb->>0)) AS original_make,
   coalesce('id:'||old_model.model_id,'name:'||(f.proposal_key::jsonb->>1)) AS original_model,

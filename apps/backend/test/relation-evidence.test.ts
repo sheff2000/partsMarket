@@ -28,6 +28,69 @@ it('requires the source findings to anchor a relation and sends unresolved restr
   assert.equal(relationCopy('hardware',''),null);
 });
 
+it('requires directional source evidence for both manufacturer replacement roles',()=>{
+  const input={kind:'replaces',reason:'OEM manufacturer replacement',findings:'NEW-456 supersedes OLD-123.',
+    owner_number:'NEW-456',target_number:'OLD-123',source_origin:'manufacturer',sameBrand:true,
+    guidance:{certainty:'confirmed',basis_kind:'manufacturer_replacement'}};
+  assert.equal(evidenceOfRole(input),true);
+  assert.equal(evidenceOfRole({...input,kind:'replaced_by'}),false);
+  assert.equal(evidenceOfRole({...input,kind:'replaced_by',owner_number:'OLD-123',target_number:'NEW-456'}),true);
+  for(const findings of [
+    'OLD-123 is superseded by NEW-456.',
+    'Артикул NEW-456 заменяет артикул OLD-123.',
+    'Артикул OLD-123 замінено на NEW-456.',
+    'Replaces: OLD-123.',
+    'Previous part number: OLD-123.',
+  ]) {
+    assert.equal(evidenceOfRole({...input,findings}),true,findings);
+    assert.equal(evidenceOfRole({...input,kind:'replaced_by',findings}),false,findings);
+  }
+  assert.equal(evidenceOfRole({...input,kind:'replaced_by',findings:'Replaced by: OLD-123.'}),true);
+  assert.equal(evidenceOfRole({...input,page_number:'NEW-ALIAS',findings:'NEW-ALIAS replaces OLD-123.'}),true);
+  for(const findings of [
+    'NEW-456 and OLD-123 appear in a catalogue.',
+    'NEW-456 supersedes OLD-1234.',
+    'NEW-456-2 supersedes OLD-123.',
+    'OTHER-111 supersedes OLD-123. NEW-456 is listed.',
+    'OTHER-111:\nReplaces: OLD-123.',
+    'NEW-456 supersedes OLD-123?',
+    'NEW-456 supersedes OLD-123. OLD-123 replaces NEW-456.',
+    'OLD-123 supersedes NEW-456.',
+    'NEW-456 does not supersede OLD-123.',
+  ]) assert.equal(evidenceOfRole({...input,findings}),false,findings);
+  assert.equal(evidenceOfRole({...input,reason:'This part is replaced by OLD-123.'}),false);
+  assert.equal(evidenceOfRole({...input,guidance:{},reason:'Производитель заменяет артикул OLD-123 текущим артикулом.'}),true);
+  assert.equal(evidenceOfRole({...input,guidance:{},reason:'Производитель заменяет артикул OLD-123 текущим артикулом.',
+    findings:'OLD-123 supersedes NEW-456.'}),false);
+  assert.equal(evidenceOfRole({...input,owner_number:'NOT-456',findings:'NOT-456 supersedes OLD-123.'}),true);
+});
+
+it('rejects conflicting replacement labels inside otherwise directional evidence',()=>{
+  const input={kind:'replaces',reason:'OEM manufacturer replacement',findings:'NEW-456 supersedes OLD-123.',
+    owner_number:'NEW-456',target_number:'OLD-123',source_origin:'manufacturer',sameBrand:true,
+    guidance:{certainty:'confirmed',basis_kind:'manufacturer_replacement'}};
+  for(const label of [
+    'Replaced by: OLD-123.',
+    'New part number: OLD-123.',
+    'Новый номер: OLD-123.',
+    'Новий номер: OLD-123.',
+  ]) {
+    assert.equal(evidenceOfRole({...input,findings:input.findings+'\n'+label}),false,label);
+    assert.equal(evidenceOfRole({...input,findings:input.findings+' '+label}),false,label);
+    assert.equal(evidenceOfRole({...input,findings:input.findings+'\n- '+label}),false,label);
+    assert.equal(evidenceOfRole({...input,findings:input.findings+'\nCorrection: '+label}),false,label);
+    assert.equal(evidenceOfRole({...input,reason:'Replaces: OLD-123. '+label}),false,label);
+  }
+  assert.equal(evidenceOfRole({...input,kind:'replaced_by',findings:
+    'OLD-123 supersedes NEW-456. Previous number: OLD-123.'}),false);
+  assert.equal(evidenceOfRole({...input,findings:'NEW-456 supersedes OLD-123. Replaced by: OLD-1234.'}),true);
+  assert.equal(evidenceOfRole({...input,findings:'Other catalogue entry. Replaces: OLD-123.'}),false);
+  assert.equal(evidenceOfRole({...input,findings:'Other catalogue entry:\n- Replaces: OLD-123.'}),false);
+  for(const preface of ['The claim is incorrect: ','Erroneous statement: ','Wrong: '])
+    assert.equal(evidenceOfRole({...input,findings:preface+input.findings}),false,preface);
+  assert.equal(evidenceOfRole({...input,owner_number:'WRONG-456',findings:'WRONG-456 supersedes OLD-123.'}),true);
+});
+
 
 it('separates verified catalogue configuration from applicability restrictions in both languages',()=>{
   const evidence={ownerBrand:'HONDA',reason:'FR-V 2009 SE-S 17SJD501, позиция 20 и позиция 19.',

@@ -19,6 +19,7 @@ const guidance=z.strictObject({
 type Hint=Pick<ReviewedNote,'checks'|'restriction'>;
 type Observation={details:Record<string,string>;guidance?:unknown;findings?:string|null;
   model_year?:number|null;source_year_from?:number|null;source_year_to?:number|null;
+  run_origin?:string|null;origin?:string|null;accessed_on?:string|null;
   page?:string;article_numbers?:string[]};
 
 // A complete, registered article on an exact page can contain year-like
@@ -36,20 +37,63 @@ function yearText(row:Observation,basis:string) {
   return basis;
 }
 
-// The page can cover other models. Only the rationale for this row can
-// corroborate the boundaries. Never derive a model year from production.
+const nonModelPeriod=/(?:текущ\p{L}* год|відкрит\p{L}* період|открыт\p{L}* период|(?:дат\p{L}*|год\p{L}*|рок\p{L}*|период|період) (?:выпуска|производства|випуску|виробництва|сборки|складання)|(?:по настоящее|до настоящего)|н\.в\.|с \d{4} (?:года )?без|\b(?:present|ongoing|production|manufactur\p{L}*|dates? of assembly|assembly dates?|build dates?|built (?:from|in|between)|made (?:from|in|between))\b)/iu;
+const generationContext=/(?:\bgeneration\b|поколени\p{L}*|поколін\p{L}*)/iu;
+const indirectYearEvidence=/(?:заголов|покупал|покупок|недавн\p{L}* покуп|год\p{L}* поколени\p{L}*|рок\p{L}* поколін\p{L}*|(?:соседн|друг|сусідн|інш)\p{L}* (?:артикул|детал|модел)\p{L}*|\b(?:purchased|generation years?|years? of (?:the )?generation|(?:adjacent|another|other|different) (?:article|part(?: number)?|model)s?|years? (?:shown )?in (?:the )?heading)\b)/iu;
+const impreciseDate=/(?<!\d)(?:\d{4}[-/.]\d{1,2}(?!\d)|\d{1,2}[-/.]\d{4}(?!\d)|\d{4}-(?!\d)|\d{4}\/\d{4}(?!\d))/u;
+const measuredNumber=/(?<![\p{L}\p{N}])\d{4}(?:-\d{4})?\s*(?:mm|мм|cm[3³]?|см[3³]?|cc|ml|мл|kg|кг|rpm|об\/мин|kw|квт)(?![\p{L}\p{N}])/giu;
+const modelYearLabel=/(?<![\p{L}\p{N}])(?:model years?|модельн\p{L}* (?:год|рок|рік|річ)\p{L}*)\s*[:№]?\s*(\d{4}(?:-\d{4})?)(?![\p{L}\p{N}]|[-/.]\d)/giu;
+const modelYearAbbreviation=/(?<![\p{L}\p{N}])MY\s*[:№]?\s*(\d{4}(?:-\d{4})?)(?![\p{L}\p{N}]|[-/.]\d)/gu;
+const deniedModelYear=/(?:не модельн\p{L}* (?:год|рок|рік)\p{L}*|модельн\p{L}* (?:год|рок|рік)\p{L}* не (?:подтверж|підтвердж|указан|вказан|зазначен)|\bnot model years?\b)/iu;
+
+function normalizedYearText(row:Observation,text:string) {
+  return yearText(row,text).replace(/\s*[-–—]\s*/gu,'-');
+}
+
+function originalFindings(row:Observation) {
+  const findings=row.findings??'';
+  if(row.run_origin!=='codex_mcp' || !row.origin || !row.accessed_on) return findings;
+  // MCP save adds origin and access date before the source observation.
+  // Remove exactly that generated prefix, leaving dates in the evidence itself.
+  const prefix=row.origin+' · '+row.accessed_on+' · ';
+  return findings.startsWith(prefix)?findings.slice(prefix.length):findings;
+}
+
+function explicitModelYears(text:string) {
+  return [...text.matchAll(modelYearLabel),...text.matchAll(modelYearAbbreviation)].map(m=>m[1]);
+}
+
+function yearPeriods(text:string) {
+  return text.match(/(?<![\p{L}\p{N}])\d{4}(?:-\d{4})?(?![\p{L}\p{N}])/gu)??[];
+}
+
+// A page with production or indirect dates needs independently identified
+// model years. A bare number in the rationale cannot override that evidence.
+// Accept an explicitly labelled matching model year even when the page also
+// documents the production period separately.
 function supportedYear(row:Observation,kind:z.infer<typeof yearBasis>,basis:string) {
   const {source_year_from:from,source_year_to:to,model_year:year}=row;
   if(!from || !to || !year || year<from || year>to) return false;
   if(kind!=='listed' && kind!=='range') return false;
   if((kind==='listed')!==(from===to)) return false;
-  if(/(?:список|таблица|история) (?:недавних )?покупок|recently purchased/iu.test(row.findings??'')) return false;
-  if(/текущ\p{L}* год|открыт\p{L}* период|заголов|дат\p{L}* (?:выпуска|производства)|по настоящее|н\.в\.|покупал|покупок|недавн\p{L}* покуп|год\p{L}* (?:выпуска|производства)|с \d{4} (?:года )?без|\b(?:present|ongoing|purchased|production)\b/iu.test(basis)) return false;
-  const normalized=yearText(row,basis).replace(/\s*[-–—]\s*/gu,'-');
-  const periods=normalized.match(/(?<![\p{L}\p{N}])\d{4}(?:-\d{4})?(?![\p{L}\p{N}])/gu);
-  if(periods?.length!==1 || periods[0]!==(from===to?String(from):from+'-'+to)) return false;
+  if(nonModelPeriod.test(basis) || indirectYearEvidence.test(basis) || deniedModelYear.test(basis)) return false;
+  const expected=from===to?String(from):from+'-'+to;
+  const findings=normalizedYearText(row,originalFindings(row));
+  if(deniedModelYear.test(findings) || indirectYearEvidence.test(findings)) return false;
+  // Technical dimensions and displacement in findings are not year evidence.
+  const dateFindings=findings.replace(measuredNumber,' ');
+  const explicitPeriods=explicitModelYears(dateFindings);
+  const observedPeriods=yearPeriods(dateFindings).filter(period=>period.split('-').every(y=>+y>=1886 && +y<=2200));
+  const ambiguousFindings=nonModelPeriod.test(findings) || impreciseDate.test(dateFindings) ||
+    explicitPeriods.length>0 || observedPeriods.some(period=>period!==expected) ||
+    (observedPeriods.length>0 && generationContext.test(findings));
+  if(ambiguousFindings && !explicitPeriods.includes(expected)) return false;
+  const normalized=normalizedYearText(row,basis);
+  const periods=yearPeriods(normalized);
+  if(periods.length!==1 || periods[0]!==expected) return false;
+  if(generationContext.test(normalized) && !explicitModelYears(normalized).includes(expected)) return false;
   // A bare year inside 2020-09, 03/2020 or an open interval is insufficient.
-  return !/(?<!\d)(?:\d{4}[-/.]\d{1,2}(?!\d)|\d{1,2}[-/.]\d{4}(?!\d)|\d{4}-(?!\d))/u.test(normalized);
+  return !impreciseDate.test(normalized);
 }
 
 const clauses={
@@ -66,13 +110,10 @@ function questionable(text:string,details:Record<string,string>) {
     /(?:исключ|только|не (?:для|подтверж|совмест|указ|установ|совпад|входит)|нет (?:данных|подтверж)|под вопросом|неясн|противореч|расхожд|аналог|кросс|возможно|предполож|для других|без (?:кондиц|опци)|\b(?:only|without|not|except|uncertain|excluded)\b)/iu.test(text);
 }
 export function checkedGuidance(row:Observation):Hint|null {
-  const raw=row.guidance;
-  if(raw===undefined || (raw && typeof raw==='object' && !Array.isArray(raw) && !Object.keys(raw).length))
-    return row.findings && needsEvidenceCheck(row.findings,row.details)?null:{checks:[]};
-  const parsed=guidance.safeParse(raw);
+  const parsed=guidance.safeParse(row.guidance);
   if(!parsed.success) return null;
   const {basis,checks,restriction,year_basis}=parsed.data;
-  if(year_basis && !supportedYear(row,year_basis,basis)) return null;
+  if(!year_basis || !supportedYear(row,year_basis,basis)) return null;
   const clause=restriction?clauses[restriction]:null;
   const phrases=(value:string)=>value.split(/(?<=[.!?;])\s+/u);
   const explains=(s:string)=>!!clause && clause.exec(s)?.[0]===s.replace(/[.;!]$/u,'');
@@ -80,6 +121,18 @@ export function checkedGuidance(row:Observation):Hint|null {
   if(clause && !phrases(basis).some(explains)) return null;
   if([basis,row.findings??''].some(s=>questionable(strip(s),row.details))) return null;
   return {checks,...(restriction && {restriction})};
+}
+
+// Local maintenance may explicitly review the year of an old observation.
+// It cannot silently reinterpret a structured or contradictory result.
+export function checkedReviewedGuidance(row:Observation,reviewed:ReviewedNote):Hint|null {
+  if(row.page!=='exact' || !reviewed.year_basis || Object.keys(row.guidance??{}).length) return null;
+  const {source_year_from:from,source_year_to:to}=row;
+  if(!from || !to) return null;
+  const confirmedPeriod=from===to?String(from):from+'-'+to;
+  if(!supportedYear(row,reviewed.year_basis,confirmedPeriod) ||
+    needsEvidenceCheck(row.findings??'',row.details)) return null;
+  return reviewed;
 }
 
 export function conflictingGuidance(rows:{details:Record<string,string>;hint:Hint}[]) {

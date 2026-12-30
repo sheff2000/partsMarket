@@ -11,8 +11,9 @@ export async function processClassificationJob(pool:pg.Pool):Promise<boolean> {
     await c.query('BEGIN');
     try {
       await c.query("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='30s'; SET LOCAL jit=off");
-      const job=(await c.query<{run_id:string}>(`SELECT j.run_id FROM taxonomy.jobs j
+      const job=(await c.query<{run_id:string}>(`SELECT j.run_id FROM taxonomy.jobs j JOIN enrichment.runs r ON r.id=j.run_id
         WHERE j.finished_at IS NULL AND j.attempts<$1 AND j.retry_at<=now()
+          AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
         ORDER BY j.retry_at,j.created_at,j.run_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,[maxAttempts])).rows[0];
       if(!job) {
         await c.query('COMMIT');
@@ -23,11 +24,13 @@ export async function processClassificationJob(pool:pg.Pool):Promise<boolean> {
       await c.query('SAVEPOINT apply_classification');
       try {
         const applied=await applyClassificationRun(c,job.run_id);
+        if(applied===null) { await c.query('COMMIT'); return false; }
         await c.query('SET CONSTRAINTS ALL IMMEDIATE');
         await c.query(`UPDATE taxonomy.jobs SET attempts=attempts+1,applied=$2,
           finished_at=clock_timestamp() WHERE run_id=$1`,[job.run_id,applied]);
-      } catch {
+      } catch(error) {
         await c.query('ROLLBACK TO SAVEPOINT apply_classification');
+        if((error as {code?:string}).code==='55P03') { await c.query('COMMIT'); return false; }
         await c.query(`UPDATE taxonomy.jobs SET attempts=attempts+1,applied=NULL,
           retry_at=clock_timestamp()+CASE WHEN attempts=0 THEN interval '10 seconds' ELSE interval '1 minute' END,
           finished_at=CASE WHEN attempts+1 >= $2 THEN clock_timestamp() END WHERE run_id=$1`,[job.run_id,maxAttempts]);

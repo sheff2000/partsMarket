@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { lockEvidence, webUrl } from '../content/routes.js';
+import { parkedResearch, resumableResearch } from '../enrichment/status.js';
 
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const text=(max:number)=>z.string().trim().max(max).refine(s=>!s.includes('\0'));
@@ -33,9 +34,11 @@ async function position(c:pg.PoolClient,d:Change,user:string) {
   return (await c.query('SELECT id FROM media.positions WHERE diagram_id=$1 AND callout=$2',[diagram.id,d.callout])).rows[0].id;
 }
 
-async function read(c:pg.PoolClient,id:string) {
+async function read(c:pg.PoolClient,id:string,actor:string) {
   const items=(await c.query(`SELECT i.*,u.display_name AS author,
     loc.id AS location_id,loc.result AS location,loc.status AS location_status,loc.error AS location_error,
+    loc.model AS location_model,coalesce(loc.parked,false) AS location_parked,
+    coalesce(loc.resume_allowed,false) AS location_resume_allowed,
     EXISTS(SELECT FROM media.items child WHERE child.recognition_run=loc.id) AS location_saved,
     page.item->>'findings' AS search_findings,page.item->>'source_name' AS search_name,
     coalesce(v.hidden,false) AS source_hidden,coalesce(v.revision,0) AS visibility_revision,
@@ -48,14 +51,15 @@ async function read(c:pg.PoolClient,id:string) {
       WHERE p.diagram_id=pos.diagram_id AND NOT i.stale AND NOT other.stale AND other.part_id<>i.part_id),'[]') AS neighbors
     FROM media.gallery_items i JOIN staff.users u ON u.id=i.updated_by
     LEFT JOIN media.source_visibility v ON v.part_id=i.part_id AND v.source_id=i.source_id
-    LEFT JOIN LATERAL (SELECT id,result,status,error,dismissed_at FROM enrichment.runs
-      WHERE block='locate' AND diagram_id=i.id AND input_revision=i.revision
-        AND NOT i.stale AND i.decision<>'rejected' ORDER BY started_at DESC,id DESC LIMIT 1) loc ON loc.dismissed_at IS NULL
+    LEFT JOIN LATERAL (SELECT lr.id,lr.result,lr.status,lr.error,lr.dismissed_at,lr.model,
+      ${parkedResearch('lr')} AS parked,${resumableResearch('lr','$2')} AS resume_allowed FROM enrichment.runs lr
+      WHERE lr.block='locate' AND lr.diagram_id=i.id AND lr.input_revision=i.revision
+        AND NOT i.stale AND i.decision<>'rejected' ORDER BY lr.started_at DESC,lr.id DESC LIMIT 1) loc ON loc.dismissed_at IS NULL
     LEFT JOIN enrichment.runs r ON r.id=i.run_id
     LEFT JOIN LATERAL (SELECT item FROM jsonb_array_elements(r.result->'sources') item
       WHERE item->>'url'=i.url LIMIT 1) page ON true
     LEFT JOIN media.positions pos ON pos.id=i.position_id WHERE i.part_id=$1
-    ORDER BY i.display_index`,[id])).rows;
+    ORDER BY i.display_index`,[id,actor])).rows;
   const groups=(await c.query('SELECT name FROM media.assembly_groups ORDER BY name')).rows.map(r=>r.name);
   const latest=(await c.query(`SELECT r.result->>'uncertainty' AS uncertainty,jsonb_array_length(r.result->'materials') AS count
     FROM enrichment.runs r JOIN catalog.parts p ON p.id=r.part_id JOIN catalog.brands b ON b.id=p.brand_id
@@ -76,10 +80,10 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
   });
 
   const path='/api/media/parts/:id';
-  route('get',path,'catalog.read',async(c,req)=>{
+  route('get',path,'catalog.read',async(c,req,_res,actor)=>{
     const id=z.uuid().parse(req.params.id);
     await lockEvidence(fail,c,id);
-    return read(c,id);
+    return read(c,id,actor.id);
   });
   route('put',path+'/source-visibility','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
@@ -105,7 +109,7 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
         revision=v.revision+1`,[id,d.source_id,d.hidden,d.hidden?ids:[]]);
     await audit(c,actor,'media.source.visibility','media.source_visibility',d.source_id,'success',
       {part_id:id,hidden:String(d.hidden),items:JSON.stringify(ids)});
-    return read(c,id);
+    return read(c,id,actor.id);
   });
   route('put',path+'/gallery','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
@@ -150,7 +154,7 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
           d.rights,d.rights_note,d.note,actor.id,key.brand_name,key.number])).rows[0];
       await audit(c,actor,'media.item.saved','media.items',item.id,'success',
         {part_id:id,before:JSON.stringify(old),after:JSON.stringify(item)});
-      return read(c,id);
+      return read(c,id,actor.id);
     }
     if(!d.url) fail(400,'Укажите страницу источника.');
     const site=new URL(d.url);
@@ -178,6 +182,6 @@ export function registerMedia(route:Route,fail:Fail,audit:Audit) {
       old ? [...values,old.id] : values)).rows[0];
     await audit(c,actor,'media.item.saved','media.items',item.id,'success',
       {part_id:id,before:JSON.stringify(old),after:JSON.stringify(item)});
-    return read(c,id);
+    return read(c,id,actor.id);
   });
 }

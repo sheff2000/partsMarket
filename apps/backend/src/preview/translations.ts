@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
+import { parkedResearch, resumableResearch } from '../enrichment/status.js';
 
 type Row=pg.QueryResultRow;
 type Card={brand:string;number:string;type:string|null;paths:Row[];identification:Row[];specifications:Row[];media:Row[];fitment:Row[];relations:Row[]};
@@ -99,7 +100,7 @@ export async function localizeSpecs(c:pg.PoolClient,groups:Map<string,Row[]>) {
   return untranslated;
 }
 
-export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,ukNames:string[],ukConditions:(string|undefined)[]=[],literalParameters:string[]=[]) {
+export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,ukNames:string[],ukConditions:(string|undefined)[]=[],literalParameters:string[]=[],storefront=false,actor?:string) {
   const fields=new Map<string,Phrase>();
   function phrase(block:string,context:string,source:string,shared:boolean) {
     const key=digest([shared?null:id,context,source]);
@@ -111,7 +112,7 @@ export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,
   if(items.length) {
     const saved=await c.query('SELECT phrase_key,value,revision FROM content.card_translations WHERE phrase_key=ANY($1::text[])',[[...fields.keys()]]);
     for(const r of saved.rows) Object.assign(fields.get(r.phrase_key)!,{value:r.value,revision:r.revision});
-    const drafts=await c.query(`SELECT DISTINCT ON (d.item->>'key') d.item FROM enrichment.runs r
+    const drafts=storefront?{rows:[]} : await c.query(`SELECT DISTINCT ON (d.item->>'key') d.item FROM enrichment.runs r
       CROSS JOIN LATERAL jsonb_array_elements(r.result->'phrases') d(item)
       WHERE r.part_id=$1 AND r.block='localization' AND r.status='completed' AND r.dismissed_at IS NULL
         AND r.brand_id=(SELECT brand_id FROM catalog.parts WHERE id=$1) AND r.number=$2 AND r.brand=$3
@@ -121,9 +122,11 @@ export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,
       if(entry && !entry.value && entry.revision===item.revision) entry.draft=item.text;
     }
   }
-  const latest=(await c.query("SELECT status,error,dispatched_at<=now()-interval '5 minutes' AS expired FROM enrichment.runs "+
-    "WHERE part_id=$1 AND block='localization' AND brand=$2 AND number=$3 ORDER BY started_at DESC LIMIT 1",
-    [id,card.brand,card.number])).rows[0];
+  const latest=storefront?undefined:(await c.query(`SELECT r.status,r.error,r.model,r.phrase_token,
+    enrichment.run_expired(r.id,r.dispatched_at) AS expired,${parkedResearch('r')} AS parked,
+    ${resumableResearch('r','$4')} AS resume_allowed FROM enrichment.runs r
+    WHERE r.part_id=$1 AND r.block='localization' AND r.brand=$2 AND r.number=$3 ORDER BY r.started_at DESC,r.id DESC LIMIT 1`,
+    [id,card.brand,card.number,actor??null])).rows[0];
   const batch:Phrase[]=[];
   let size=0;
   // Repeated reads during dispatch can order equal-valued source rows differently.
@@ -133,7 +136,8 @@ export async function localize<T extends Card>(c:pg.PoolClient,id:string,card:T,
     batch.push(item);
   }
   const token=batch.length?digest(batch.map(t=>[t.key,t.revision])):null;
-  const translations={items,token,count:batch.length,running:latest?.status==='running' && !latest.expired,
+  const translations={items,token,count:batch.length,running:latest?.status==='running' && !latest.expired && !latest.parked,
+    parked:!!latest?.parked,resume_allowed:!!latest?.resume_allowed && latest.phrase_token===token,model:latest?.model??null,
     error:latest?.status==='failed'?latest.error:latest?.status==='running' && latest.expired?'Время ожидания истекло.':''};
   return {uk:project(card,ukNames,(...args)=>phrase(...args).value,ukConditions,literalParameters),translations};
 }

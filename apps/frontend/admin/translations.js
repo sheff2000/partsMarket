@@ -12,12 +12,13 @@ function previewTranslations(id,data,onSave,onClose) {
   const leave=()=>dialog.close();
   const basis=()=>({part_revision:data.part_revision,brand_revision:data.brand_revision});
   function render(message='') {
-    const {items,count,token,running,error}=data.translations;
+    const {items,count,token,running,error,parked,resume_allowed,model}=data.translations;
     const missing=items.filter(t=>!t.value),approved=items.filter(t=>t.value);
     const feedback=el('div',{class:'pv-warning',role:'alert'});
-    const status=el('div',{role:'status',class:'help'},message||(running?'Идёт перевод. Окно можно закрыть.':missing.length?error:''));
+    const status=el('div',{role:'status',class:'help'},message||(running?'Идёт перевод. Окно можно закрыть.':
+      parked?(resume_allowed?'Перевод приостановлен. Можно продолжить зарезервированный запрос.':'Перевод приостановлен до возвращения карточки.'):missing.length?error:''));
     const submit=el('button',{type:'submit',class:'primary'});
-    const translate=el('button',{type:'button',onClick:order},'Перевести с ИИ · '+count);
+    const translate=el('button',{type:'button',onClick:order},parked?'Продолжить перевод':'Перевести с ИИ · '+count);
     const all=el('input',{type:'checkbox'});
     const controls=el('div',{class:'actions'},
       missing.some(t=>t.draft)?el('label',{class:'check'},all,'Выбрать переводы ИИ'):null,
@@ -55,7 +56,7 @@ function previewTranslations(id,data,onSave,onClose) {
       const large=rows.length>100 || new Blob([JSON.stringify(rows)]).size>31500;
       feedback.textContent=large?'Выберите меньше строк за один раз.':'';
       submit.disabled=!rows.length || large;
-      translate.disabled=edited || !!rows.length;
+      translate.disabled=edited || !!rows.length || !!parked&&!resume_allowed;
     }
     all.onchange=()=>{
       for(const f of fields) if(f.t.draft && !f.check.disabled) f.check.checked=all.checked;
@@ -95,11 +96,12 @@ function previewTranslations(id,data,onSave,onClose) {
       busy=true;
       try {
         const choice=await researchOrder({title:'Перевести поля карточки',detail:data.card.brand+' '+data.card.number+
-          ' · Строк без перевода в этом запросе · '+count,localization:true});
+          ' · Строк без перевода в этом запросе · '+count,localization:true,resume:parked?{model}:null});
         if(!choice || !dialog.open) return;
         form.inert=true;
         await api('/api/research/parts/'+id,{method:'POST',body:{...basis(),...choice,block:'localization',phrase_token:token}});
         data.translations.running=true;
+        data.translations.parked=false;
         render();
       } catch(e) {feedback.textContent=errorText(e);}
       finally {busy=false;form.inert=false;}

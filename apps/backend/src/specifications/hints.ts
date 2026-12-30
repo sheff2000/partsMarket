@@ -10,7 +10,7 @@ type Context={id:string;part_id:string;batch_id:string|null};
 const label=/^[\p{L}][\p{L}\p{M} ()\-/,]{1,79}$/u;
 const unit=/^[\p{L}²³°%/·-]{0,12}$/u;
 
-export async function batchHints(db:pg.Pool,run:Context,parameters:Parameter[]) {
+export async function batchHints(db:pg.Pool|pg.PoolClient,run:Context,parameters:Parameter[]) {
   if(!run.batch_id || !(await db.query("SELECT to_regclass('specs.current_terms') IS NOT NULL AS ready")).rows[0].ready) return [];
   const {rows}=await db.query(`WITH members AS (
     SELECT p.id,a.type_id,

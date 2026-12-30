@@ -25,7 +25,8 @@ function mediaFiles(part,kinds,refresh,status,actions) {
   const button=(label,fn,cls='')=>el('button',{type:'button',class:cls,onClick:fn},label);
   const picker=value=>el('select',{'aria-label':'Вид изображения'},Object.entries(kinds).map(([key,label])=>
     el('option',{value:key,selected:key===value},label)));
-  const pending=new Map(),pages=new Map(),drafts=new Map(),expanded=new Set();
+  const pending=new Map(),pages=new Map(),drafts=new Map(),expanded=new Set(),batchSelections=new Map();
+  const candidateKey=(row,candidate)=>[row.source_id,row.current_revision,candidate.digest].join('-');
   function message(results) {
     const added=results.filter(r=>!r.duplicate).length;
     return 'На проверку добавлено · '+added+(added<results.length?' · Уже в карточке · '+(results.length-added):'');
@@ -91,6 +92,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     const ctx=canvas.getContext('2d');
     let start,region;
     const save=button('Сохранить контур отдельно',async()=>{
+      if(!region||save.disabled)return;
       dlg.inert=true;
       try{
         const result=await api(path+'/crop',{method:'POST',body:{...ref(row),region,recognition_run:proposed?row.location_id:undefined}});
@@ -99,6 +101,26 @@ function mediaFiles(part,kinds,refresh,status,actions) {
       finally{dlg.inert=false;}
     },'primary');
     save.disabled=true;
+    const labels=[['left','Слева'],['top','Сверху'],['width','Ширина'],['height','Высота']];
+    const fields=new Map(labels.map(([key,label])=>[key,el('input',{type:'number',min:key==='width'||key==='height'?8:0,step:1,disabled:true,
+      name:key,'aria-label':label+' (px)','aria-invalid':'false'})]));
+    const coordinates=el('fieldset',{class:'pm-outline-fields'},el('legend',{},'Координаты и размер, px'),
+      el('div',{class:'pm-outline-grid'},labels.map(([key,label])=>el('label',{class:'field'},label,fields.get(key)))));
+    function fromFields(){
+      const values=Object.fromEntries([...fields].map(([key,input])=>[key,input.value===''?NaN:Number(input.value)]));
+      const {left,top,width,height}=values;
+      const valid=Object.values(values).every(value=>Number.isInteger(value)&&value>=0)&&
+        left+width<=canvas.width&&top+height<=canvas.height;
+      for(const input of fields.values()) input.setAttribute('aria-invalid',String(!valid));
+      if(!valid){
+        region=undefined;save.disabled=true;
+        ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
+        info.textContent='Введите целые координаты и размер в пределах схемы.';
+        return;
+      }
+      paint(values,false);
+    }
+    for(const input of fields.values())input.oninput=fromFields;
     const at=e=>{
       const box=canvas.getBoundingClientRect();
       const axis=(x,size)=>Math.round(Math.min(size,Math.max(0,x*size)));
@@ -109,17 +131,25 @@ function mediaFiles(part,kinds,refresh,status,actions) {
       const [x,y]=at(e),left=Math.min(start[0],x),top=Math.min(start[1],y),width=Math.abs(x-start[0]),height=Math.abs(y-start[1]);
       paint({left,top,width,height});
     }
-    function paint({left,top,width,height}){
-      region={left,top,width,height};save.disabled=width<8||height<8;
+    function paint({left,top,width,height},synchronize=true){
+      if(synchronize) for(const [key,value] of Object.entries({left,top,width,height})) {
+        const input=fields.get(key);input.value=String(value);input.setAttribute('aria-invalid','false');
+      }
+      const inside=[left,top,width,height].every(value=>Number.isInteger(value)&&value>=0)&&left+width<=canvas.width&&top+height<=canvas.height;
+      region=inside?{left,top,width,height}:undefined;
+      save.disabled=!inside||width<8||height<8;
       ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
       ctx.fillStyle='#102b3366';ctx.beginPath();ctx.rect(0,0,canvas.width,canvas.height);
       ctx.rect(left,top,width,height);ctx.fill('evenodd');
       ctx.strokeStyle='#009865';ctx.lineWidth=Math.max(1,2*canvas.width/canvas.clientWidth);ctx.strokeRect(left,top,width,height);
-      info.textContent=width+' × '+height+' px'+(save.disabled?' · Выделите область от 8 × 8 px':'');
+      fields.get('width').setAttribute('aria-invalid',String(width<8||!inside));
+      fields.get('height').setAttribute('aria-invalid',String(height<8||!inside));
+      info.textContent=inside?width+' × '+height+' px'+(save.disabled?' · Выделите область от 8 × 8 px':''):'Область должна находиться в пределах схемы.';
     }
     image.onload=()=>{
       canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;ctx.drawImage(image,0,0);
-      info.textContent='Обведите деталь прямоугольником. Исходная схема сохранится.';
+      for(const [key,input] of fields){input.disabled=false;input.max=String(key==='left'||key==='width'?canvas.width:canvas.height);}
+      info.textContent='Обведите деталь прямоугольником или введите координаты. Размер от 8 × 8 px. Исходная схема сохранится.';
       if(proposed) {
         paint(row.location.region);
         info.replaceChildren(el('strong',{},'Позиция ',row.callout),' · ',row.location.reason,
@@ -131,7 +161,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     };
     image.onerror=()=>{info.textContent='Не удалось открыть схему.';};
     image.src=file(row);
-    dlg.append(info,canvas,save);dlg.showModal();
+    dlg.append(info,canvas,coordinates,save);dlg.showModal();
   }
 
   async function review(row,decision,values,anchor=row.source_id||row.id) {
@@ -175,18 +205,20 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     return box;
   }
   function locate(row) {
-    const loc=row.location,pending=row.location_status==='running';
+    const loc=row.location,parked=row.location_parked,pending=row.location_status==='running'&&!parked;
     const controls=el('div',{class:'pm-locate'});
-    const launch=button(pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
+    const launch=button(parked?(row.location_resume_allowed?'Продолжить распознавание':'Приостановлено'):pending?'Идёт распознавание…':loc?'Повторить распознавание':'Найти деталь на схеме',()=>catalogSubmit(launch,async()=>{
       const choice=await researchOrder({title:'Найти деталь на схеме',vision:true,
         detail:part.brand_name+' · '+partArticle(part)+' · Позиция '+row.callout,
-        approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.'});
+        approval:'Выбранному провайдеру будут отправлены изображение схемы, бренд, артикул и номер позиции. Результат нужно проверить.',
+        resume:parked?{model:row.location_model}:null});
       if(choice) {
         await actions.start('locate',choice,{diagram_id:row.id,input_revision:row.revision});
         await refresh();
       }
     }),'pm-spec-link');
-    launch.disabled=pending;
+    launch.disabled=pending||!!parked&&!row.location_resume_allowed;
+    if(parked&&!row.location_resume_allowed)controls.append(el('p',{class:'help'},'Запрос возобновится после возвращения карточки.'));
     if(row.location_error) controls.append(el('div',{class:'pv-warning'},row.location_error));
     if(loc?.region && !row.location_saved) {
       controls.append(button('Проверить выделение · '+row.callout,()=>outline(row,true),'primary'),
@@ -201,7 +233,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
 
   function tile(row,candidate,selection) {
     const saved=!candidate,kind=candidate?.kind||row.kind;
-    const key=saved?row.id+'-'+row.revision:[row.source_id,row.current_revision,candidate.digest].join('-');
+    const key=saved?row.id+'-'+row.revision:candidateKey(row,candidate);
     const draft=drafts.get(key);
     const caption=draft?.caption??(saved || (!row.file_digest && kind===row.kind)?row.caption:
       [part.brand_name,partArticle(part)].join(' '));
@@ -259,6 +291,7 @@ function mediaFiles(part,kinds,refresh,status,actions) {
         else {
           const result=await api(path+'/attach',{method:'POST',body:{...ref(row),choices:[choice(decision)]}});
           if(result.items[0].duplicate){info.textContent='Этот кадр уже в карточке.';return;}
+          batchSelections.get(row.source_id)?.keys.delete(key);
           expanded.add(row.source_id);
           await refresh(row.source_id);
         }
@@ -299,33 +332,48 @@ function mediaFiles(part,kinds,refresh,status,actions) {
       if(!host.isConnected)return;
       const known=new Set(rows.map(r=>r.file_digest));
       const remaining=candidates.filter(c=>!known.has(c.digest) && !excluded.has(row.source_id+':'+c.digest));
+      let batchState=batchSelections.get(row.source_id),lost=0;
+      if(!batchState || batchState.revision!==row.current_revision) {
+        lost=batchState?.keys.size||0;
+        batchState={revision:row.current_revision,active:!!batchState?.active,keys:new Set()};
+        batchSelections.set(row.source_id,batchState);
+      }
+      const available=new Set(remaining.map(c=>candidateKey(row,c)));
+      for(const chosen of batchState.keys)if(!available.has(chosen)){batchState.keys.delete(chosen);lost++;}
+      const missing=()=>lost?`Недоступно после обновления · ${lost}`:'';
       host.page.onEmpty(!candidates.length && !rows.some(r=>r.file_digest));
       if(!remaining.length && candidates.length && row.file_digest) {
+        batchState.active=false;
         expanded.delete(row.source_id);
-        host.replaceChildren('Других доступных кадров нет. ',button('Ещё со страницы',()=>{pending.delete(key);showPage(row.source_id);},'pm-spec-link'));
+        host.replaceChildren('Других доступных кадров нет. ',lost?el('p',{role:'status'},missing()):null,
+          button('Ещё со страницы',()=>{pending.delete(key);showPage(row.source_id);},'pm-spec-link'));
         return;
       }
       if(!remaining.length) {
+        batchState.active=false;
         host.replaceChildren(el('details',{class:'pm-empty'},el('summary',{},candidates.length?'Других изображений нет':'Не удалось получить изображения'),
           el('div',{class:'help'},'Откройте сайт по ссылке выше. Если вы сохранили фото вручную, прикрепите его к карточке со ссылкой на эту страницу.'),
-          el('div',{class:'actions'},again,manage?button('Прикрепить фото с компьютера',()=>upload(row)):null)));
+          el('div',{class:'actions'},again,manage?button('Прикрепить фото с компьютера',()=>upload(row)):null)),lost?el('p',{role:'status'},missing()):null);
         return;
       }
-      const selection=manage && remaining.length>1?[]:null;
+      const selection=manage && (remaining.length>1 || batchState.active)?[]:null;
       const grid=el('div',{class:'pm-photo-grid'},remaining.map(c=>tile(row,c,selection)));
       host.replaceChildren(grid);
       if(selection) {
+        for(const v of selection)v.check.checked=batchState.keys.has(v.key);
+        host.classList.toggle('selecting',batchState.active);
         const selected=()=>selection.filter(v=>v.check.checked);
         const hint=el('span',{role:'status'});
+        const updateHint=()=>{hint.textContent=[selected().length?'Выбрано · '+selected().length:'Отметьте нужные кадры',missing()].filter(Boolean).join(' · ');};
         async function apply(decision) {
-          const choices=selected().map(v=>v.choice(decision));
+          const chosen=selected(),choices=chosen.map(v=>v.choice(decision));
           if(!choices.length || choices.some(c=>!c.review.caption.trim())){
             hint.textContent='Выберите кадры и проверьте подписи.';return;
           }
           host.inert=true;
           try {
             await api(path+'/attach',{method:'POST',body:{...ref(row),choices}});
-            for(const v of selected())drafts.delete(v.key);
+            for(const v of chosen){drafts.delete(v.key);batchState.keys.delete(v.key);}
             expanded.add(row.source_id);
             await refresh(row.source_id);
           }catch(error){hint.textContent=errorText(error);}
@@ -333,13 +381,18 @@ function mediaFiles(part,kinds,refresh,status,actions) {
         }
         const batch=el('div',{class:'actions pm-batch-pictures'},button('Добавить выбранные',()=>apply('exact'),'primary'),
           button('Как ориентир',()=>apply('reference')),hint);
-        const toggle=button('Выбрать несколько',()=>{
+        const toggle=button(batchState.active?'Отменить выбор':'Выбрать несколько',()=>{
           const active=host.classList.toggle('selecting');
+          batchState.active=active;
           toggle.textContent=active?'Отменить выбор':'Выбрать несколько';
-          if(!active) for(const v of selection)v.check.checked=false;
-          hint.textContent='Отметьте нужные кадры';
+          if(!active){for(const v of selection)v.check.checked=false;batchState.keys.clear();}
+          lost=0;updateHint();
         },'pm-spec-link');
-        for(const v of selection)v.check.onchange=()=>{hint.textContent='Выбрано · '+selected().length;};
+        for(const v of selection)v.check.onchange=()=>{
+          if(v.check.checked)batchState.keys.add(v.key);else batchState.keys.delete(v.key);
+          lost=0;updateHint();
+        };
+        updateHint();
         host.prepend(el('div',{class:'actions'},toggle,batch));
       }
       host.append(again);
@@ -391,10 +444,15 @@ function mediaFiles(part,kinds,refresh,status,actions) {
     return box;
   }
   const excluded=new Set();
-  function reset(removedRows) {
+  function reset(removedRows,activeSources) {
     observer.disconnect();pages.clear();queue.length=0;
     excluded.clear();
     for(const row of removedRows)excluded.add(row.source_id+':'+row.file_digest);
+    let lost=0;
+    if(activeSources)for(const [source,state] of batchSelections)if(!activeSources.has(source)){
+      lost+=state.keys.size;batchSelections.delete(source);
+    }
+    return lost;
   }
   return {group,showPage,removed,removeButton,upload,modal,reset};
 }

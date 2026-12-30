@@ -7,7 +7,8 @@ import { z } from 'zod';
 import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { randomUUID } from 'node:crypto';
 import { models, providerOf } from './models.js';
-import { drainResearch, secret, type ResearchOptions } from './queue.js';
+import { drainResearch, expireResearch, secret, type ResearchOptions } from './queue.js';
+import { parkedResearch, resumableResearch } from './status.js';
 import { dailyResearchUsage as today } from './quota.js';
 import { deletedParameterNamesForPart, termKey, vocabulary, withoutDeletedAttributes } from '../specifications/vocabulary.js';
 import { proposalRulesForPart, applyProposalRules } from '../specifications/proposal-rules.js';
@@ -34,7 +35,10 @@ const launch = z.strictObject({ ...item.omit({ id:true }).shape, ...selection,
   .refine(d=>d.block==='locate'?!!d.diagram_id && !!d.input_revision:!d.diagram_id);
 const authorize = (permissions: string[]) => permissions.includes('catalog.read') && permissions.includes('catalog.manage');
 export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: pg.Pool, options: ResearchOptions) {
-
+  async function dispatch(bulk = false) {
+    if (options.wake) options.wake();
+    else await Promise.all([drainResearch(pool, options), ...(bulk ? [drainResearch(pool, options)] : [])]);
+  }
   const base = '/api/research';
   // Administrators can change the quota without access to credentials or provider settings.
   const limitPath = '/api/configuration/research-limit';
@@ -84,8 +88,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const model = d.model ?? config.model;
     if (!config.enabled) fail(400,'ИИ выключен в настройках.');
     if (!await secret(options,model)?.read()) fail(400,'Для выбранного провайдера не задан ключ API.');
-    await c.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Запуск прерван.'
-      WHERE status='running' AND dispatched_at<now()-interval '5 minutes'`);
+    await expireResearch(c);
     return {config,model};
   }
   route('post',base+'/vehicles/:id','catalog.manage',async(c,req,res,actor)=>{
@@ -100,20 +103,22 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       [id,car.make,car.model,model,actor.id])).rows[0];
     if(!run) fail(409,'Описание уже готовится.');
     await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{vehicle_id:id,block:'vehicle_copy',model});
-    res.locals.afterCommit=()=>drainResearch(pool,options);
+    res.locals.afterCommit=()=>dispatch();
     return {id:run.id};
   });
   const path = base + '/parts/:id';
-  route('get', path, 'catalog.read', async (c,req) => {
+  route('get', path, 'catalog.read', async (c,req,_res,actor) => {
     const id = z.uuid().parse(req.params.id);
     const { page, scope } = z.strictObject({ page: z.coerce.number().int().min(1).max(1000000).default(1),
       scope:z.literal('media').optional() }).parse(req.query);
+    const parked=parkedResearch('r'), resumable=resumableResearch('r','$2');
     if(scope==='media') {
       // A media work row needs only live job identifiers and the existing
       // failure report. Do not load results, translations or other history.
-      const runs=(await c.query(`SELECT id,block,status FROM enrichment.runs
-        WHERE part_id=$1 AND block IN ('media','locate') AND status='running'
-          AND (dispatched_at IS NULL OR dispatched_at>now()-interval '5 minutes')`,[id])).rows;
+      const runs=(await c.query(`SELECT r.id,r.block,r.status,r.model,r.diagram_id,r.input_revision,
+        ${parked} AS parked,${resumable} AS resume_allowed FROM enrichment.runs r
+        WHERE r.part_id=$1 AND r.block IN ('media','locate') AND r.status='running'
+          AND NOT enrichment.run_expired(r.id,r.dispatched_at)`,[id,actor.id])).rows;
       const failures=((await latestFailures(c,[id])).get(id)??[]).filter(f=>['media','locate'].includes(f.block));
       return {runs,failures};
     }
@@ -121,13 +126,16 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
       (r.brand_id<>p.brand_id OR catalog.strict_key(r.brand)<>catalog.strict_key(b.name)
        OR catalog.strict_key(r.number)<>n.strict_key OR (r.block='locate' AND NOT EXISTS (
         SELECT FROM media.checked_items i WHERE i.id=r.diagram_id AND i.revision=r.input_revision AND NOT i.stale))) AS stale,
-      (r.status='running' AND r.dispatched_at<=now()-interval '5 minutes') AS expired
+      (r.status='running' AND enrichment.run_expired(r.id,r.dispatched_at)) AS expired,${parked} AS parked,${resumable} AS resume_allowed
       FROM enrichment.runs r JOIN staff.users u ON u.id=r.started_by JOIN catalog.parts p ON p.id=r.part_id
       JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
       WHERE r.part_id=$1`;
     const order = ' ORDER BY r.started_at DESC,r.id DESC';
-    const rows = (await c.query(history + order + ' LIMIT 11 OFFSET $2', [id,(page-1)*10])).rows;
+    const rows = (await c.query(history + order + ' LIMIT 11 OFFSET $3', [id,actor.id,(page-1)*10])).rows;
     const runs = rows.slice(0,10);
+    const parkedRuns=(await c.query(`SELECT r.id,r.block,r.model,r.status,r.diagram_id,r.input_revision,r.target_revision,r.phrase_token,
+      true AS parked,${resumable} AS resume_allowed FROM enrichment.runs r
+      WHERE r.part_id=$1 AND ${parked} ORDER BY r.started_at,r.id`,[id,actor.id])).rows;
     // Keep the editor's text shortcut on the newest matching attempt even on long histories.
     // Only fetch its position and timestamps. The full result is loaded when its page opens.
     const summary = page !== 1 ? {} : rows.length <= 10 ? { total: runs.length } : (await c.query(`
@@ -148,7 +156,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     // Keep the most recent matching specification search accessible even after many unrelated jobs.
     const latest = (await c.query(history + ` AND r.block='specifications' AND r.brand_id=p.brand_id
       AND catalog.strict_key(r.brand)=catalog.strict_key(b.name) AND catalog.strict_key(r.number)=n.strict_key` +
-      order + ' LIMIT 1', [id])).rows[0];
+      order + ' LIMIT 1', [id,actor.id])).rows[0];
     let currentSpec=latest??null;
     if(latest && Array.isArray(latest.result?.attributes)) {
       const deleted=await deletedParameterNamesForPart(c,id);
@@ -160,8 +168,8 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
         ...(Array.isArray(latest.result.drafted)?{drafted:latest.result.drafted.filter((name:unknown)=>
           typeof name!=='string' || !deleted.has(termKey(name)))}:{})}};
     }
-    const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id])).rows[0];
-    return { ...summary, runs, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
+    const draft = (await c.query(history + ' AND r.id=(SELECT run_id FROM taxonomy.pending WHERE part_id=$1)',[id,actor.id])).rows[0];
+    return { ...summary, runs, parked_runs:parkedRuns, failures:(await latestFailures(c,[id])).get(id)??[], classification_draft:draft, more: rows.length > 10, latest_spec_id:latest?.id,
       latest_spec:currentSpec,extra_spec:latest && !runs.some(r=>r.id===latest.id) ? latest : undefined };
   });
   for (const bulk of [false, true]) route('post', bulk ? base + '/batch' : path, 'catalog.manage', async (c,req,res,actor) => {
@@ -170,15 +178,14 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const d = single ? { ...single, parts: [{ ...single, id: z.uuid().parse(req.params.id) }] } : batch.parse(req.body);
     // Respect a deferral saved after the bulk selection was opened. Use
     // the ordinary catalog lock order before reserving a request.
-    if (bulk) {
-      const selected=d.parts.map(part=>part.id);
-      await c.query(`SELECT id FROM catalog.brands WHERE id IN (
-        SELECT brand_id FROM catalog.parts WHERE id=ANY($1::uuid[])) ORDER BY id FOR SHARE`,[selected]);
-      await c.query('SELECT id FROM catalog.parts WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[selected]);
-    }
+    const selected=d.parts.map(part=>part.id);
+    await c.query(`SELECT id FROM catalog.brands WHERE id IN (
+      SELECT brand_id FROM catalog.parts WHERE id=ANY($1::uuid[])) ORDER BY id FOR SHARE`,[selected]);
+    await c.query('SELECT id FROM catalog.parts WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[selected]);
     const {config,model}=await order(c,d);
     const batchId = bulk ? randomUUID() : null;
     const ids: string[] = [];
+    let newOrders=0;
     const blocks=single ? [single.block] : ('blocks' in d && d.blocks ? d.blocks : [d.block!]);
     // Choose before dispatch so a paid result can be stored on either schema.
     const fitmentVersion=blocks.includes('fitment') && (await c.query(`SELECT FROM pg_attribute
@@ -190,7 +197,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
     const remaining = Number(config.daily_limit) - (await c.query(today)).rows[0].used;
     for (const part of d.parts) {
       const row = (await c.query(`SELECT p.brand_id,p.revision,b.name AS brand,b.revision AS brand_revision,n.number,
-        EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=p.id AND d.deferred_at IS NOT NULL) AS deferred
+        (SELECT revision FROM catalog.part_deferrals d WHERE d.part_id=p.id AND d.deferred_at IS NOT NULL) AS deferred_revision
         FROM catalog.parts p JOIN catalog.brands b ON b.id=p.brand_id JOIN catalog.part_numbers n ON n.id=p.primary_number_id
         WHERE p.id=$1`, [part.id])).rows[0];
       for (const target of blocks) {
@@ -198,7 +205,7 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           if (!bulk) fail(row ? 409 : 404,'Данные детали изменились.');
           skipped.push({ id:part.id,block:target, reason:'Данные изменились' }); continue;
         }
-        if (bulk && row.deferred) {
+        if (bulk && row.deferred_revision) {
           skipped.push({ id:part.id,block:target,reason:'Запчасть отложена менеджером' }); continue;
         }
         if(target==='locate' && !await diagram(c,part.id,single!.diagram_id!,single!.input_revision!))
@@ -224,19 +231,43 @@ export function registerResearch(route: Route, fail: Fail, audit: Audit, pool: p
           LIMIT 1`, [part.id,target,row.brand_id,row.number,row.brand])).rowCount) {
           skipped.push({ id:part.id,block:target,reason:'Уже заполнено или есть результат' }); continue;
         }
-        const run = (await c.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $5='fitment' THEN $14::int WHEN $5='classification' THEN 15 WHEN $5='relations' THEN $15::int WHEN $5 IN ('locate','specifications') THEN 4 WHEN $5='media' THEN 13 WHEN $5 IN ('text','translation') THEN 14 ELSE 2 END,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id`,
-          [part.id,row.brand_id,row.brand,row.number,target,target==='translation'||target==='localization'?'uk':'ru',model,actor.id,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token,fitmentVersion,relationVersion])).rows[0];
+        const deferredRevision=single?row.deferred_revision:null;
+        const language=target==='translation'||target==='localization'?'uk':'ru';
+        const version=target==='fitment'?fitmentVersion:target==='classification'?15:target==='relations'?relationVersion:
+          target==='locate'||target==='specifications'?4:target==='media'?13:target==='text'||target==='translation'?14:2;
+        const run = (await c.query(`INSERT INTO enrichment.runs
+          (part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,batch_id,input_revision,target_revision,diagram_id,phrase_token,deferred_revision)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING RETURNING id`,
+          [part.id,row.brand_id,row.brand,row.number,target,language,model,actor.id,version,batchId,single?.input_revision,single?.target_revision,single?.diagram_id,single?.phrase_token,deferredRevision])).rows[0];
         if (!run) {
+          if(single && deferredRevision) {
+            const revived=(await c.query(`UPDATE enrichment.runs SET deferred_revision=$3
+              WHERE part_id=$1 AND block=$2 AND status='running' AND dispatched_at IS NULL
+                AND deferred_revision IS DISTINCT FROM $3::bigint AND origin='api' AND started_by=$4
+                AND brand_id=$5 AND catalog.strict_key(brand)=catalog.strict_key($6)
+                AND catalog.strict_key(number)=catalog.strict_key($7) AND model=$8 AND prompt_version=$9
+                AND input_revision IS NOT DISTINCT FROM $10::bigint AND target_revision IS NOT DISTINCT FROM $11::bigint
+                AND diagram_id IS NOT DISTINCT FROM $12::uuid AND phrase_token IS NOT DISTINCT FROM $13::text
+              RETURNING id`,[part.id,target,deferredRevision,actor.id,row.brand_id,row.brand,row.number,model,version,
+                single.input_revision,single.target_revision,single.diagram_id,single.phrase_token])).rows[0];
+            if(revived) {
+              ids.push(revived.id);
+              await audit(c,actor,'enrichment.run.reauthorized','enrichment.runs',revived.id,'success',
+                {part_id:part.id,block:target,deferral_revision:deferredRevision});
+              continue;
+            }
+            fail(409,'Блок уже в очереди с другими условиями. Верните карточку в работу или сверитесь с прежним заданием.');
+          }
           if (!bulk) fail(409,'Блок уже в работе.');
           skipped.push({ id:part.id,block:target,reason:'Уже в очереди' }); continue;
         }
+        newOrders++;
         ids.push(run.id);
         await audit(c,actor,'enrichment.run.started','enrichment.runs',run.id,'success',{ part_id: part.id, block: target, model });
       }
     }
-    if (ids.length > remaining) fail(429,'Недостаточно лимита. Нужно запусков: ' + ids.length + ', осталось: ' + Math.max(remaining,0) + '. Ничего не запущено.');
-    if (ids.length) res.locals.afterCommit = () => Promise.all([drainResearch(pool,options), ...(bulk ? [drainResearch(pool,options)] : [])]);
+    if (newOrders > 0 && newOrders > remaining) fail(429,'Недостаточно лимита. Нужно запусков: ' + newOrders + ', осталось: ' + Math.max(remaining,0) + '. Ничего не запущено.');
+    if (ids.length) res.locals.afterCommit = () => dispatch(bulk);
     return { id: ids[0], count: ids.length, batch_id: batchId, skipped };
   });
   route('post', path + '/:run/seen', 'catalog.manage', async (c,req,_res,actor) => {

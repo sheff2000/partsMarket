@@ -183,6 +183,60 @@ it('recovers inactive MCP sockets without displacing an active bridge or falling
     assert.equal((await db.query('SELECT count(*)::int AS n FROM enrichment.runs WHERE part_id=$1',[partId])).rows[0].n,1);
     assert.equal((await db.query('SELECT count(*)::int AS n FROM content.type_template_versions WHERE type_id=$1',[typeId])).rows[0].n,1);
     assert.equal((await db.query('SELECT count(*)::int AS n FROM taxonomy.snapshot_sections WHERE snapshot_id=$1',[snapshotId])).rows[0].n,1);
+
+    const alias='SOCKET001',aliasId=randomUUID();
+    await db.query('INSERT INTO catalog.part_numbers(id,part_id,brand_id,number) VALUES($1,$2,$3,$4)',
+      [aliasId,partId,brandId,alias]);
+    const scopedRead=()=>call('get_part',{part_id:partId});
+    const draft=(card:Json,label:string)=>({
+      part_id:card.part_id,brand:card.brand,number:card.number,part_revision:card.part_revision,
+      brand_revision:card.brand_revision,snapshot:card.snapshot,block:'text',unknown:[],
+      text:{language:'ru',name:'Панель',aliases:[],short_description:'Панель узла.',description:'Проверка разрешения.'},
+      sources:[{url:'https://example.org/scope-'+label,source_name:'Synthetic catalog',original_name:'Panel',
+        brand:card.brand,number:card.number,origin:'catalog',accessed_on:'2025-01-01',findings:'Panel is identified by exact number.'}],
+    });
+    const rejectFreshWrite=async(label:string)=>{
+      const card=await scopedRead();
+      assert.equal(card.writable,false,label);
+      assert.match(await call('save_research_draft',draft(card,label),true),/не разрешена/,label);
+    };
+    writer=await startBridge(pool,path,['--part',brand,alias]);
+    const approved=await scopedRead();
+    assert.equal(approved.writable,true);
+    // Edits which preserve the strict identity still allow the next block.
+    await db.query("UPDATE catalog.parts SET name='Edited synthetic panel' WHERE id=$1",[partId]);
+    await db.query('UPDATE catalog.brands SET name=lower(name) WHERE id=$1',[brandId]);
+    await db.query('UPDATE catalog.part_numbers SET number=lower(number) WHERE id=$1',[numberId]);
+    const ordinary=await scopedRead();
+    assert.notEqual(ordinary.part_revision,approved.part_revision);
+    assert.equal(ordinary.writable,true);
+    assert.ok((await call('save_research_draft',draft(ordinary,'ordinary-revision'))).run_id);
+
+    // Identity changes invalidate the exact permission even with fresh revisions.
+    await db.query("UPDATE catalog.part_numbers SET number='SOCKET-002' WHERE id=$1",[numberId]);
+    await rejectFreshWrite('primary-changed-with-original-alias');
+    await close(writer);writer=undefined;
+    writer=await startBridge(pool,path,['--part',brand,alias]);
+    assert.equal((await scopedRead()).writable,true);
+    await db.query("UPDATE catalog.part_numbers SET number='OTHER-ALIAS' WHERE id=$1",[aliasId]);
+    await rejectFreshWrite('alias-changed');
+    await db.query('INSERT INTO catalog.part_numbers(part_id,brand_id,number) VALUES($1,$2,$3)',[partId,brandId,alias]);
+    await rejectFreshWrite('alias-recreated');
+    await close(writer);writer=undefined;
+    writer=await startBridge(pool,path,['--part',brand,'SOCKET-002']);
+    assert.equal((await scopedRead()).writable,true);
+    await db.query("UPDATE catalog.brands SET name='New synthetic brand' WHERE id=$1",[brandId]);
+    await rejectFreshWrite('brand-changed');
+    await close(writer);writer=undefined;
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM enrichment.runs WHERE part_id=$1',[partId])).rows[0].n,2);
+
+    // Explicit UUID permissions keep their established card-based scope.
+    await close(reader);reader=undefined;
+    writer=await startBridge(pool,path,[partId.toUpperCase()]);
+    const explicit=await scopedRead();
+    assert.equal(explicit.writable,true);
+    assert.ok((await call('save_research_draft',draft(explicit,'explicit-uuid'))).run_id);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM enrichment.runs WHERE part_id=$1',[partId])).rows[0].n,3);
   } finally {
     if(client) await client.close();
     if(writer) await close(writer);

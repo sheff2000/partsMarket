@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import type { Fail } from '../catalog/routes.js';
+import { isDeferred } from '../catalog/store.js';
 import { assessClassification, classificationRule } from './assessment.js';
 import { fingerprint } from './tree.js';
 import { dictionary } from '../enrichment/drafts.js';
@@ -173,12 +174,13 @@ export async function applyGroupClassification(c:Client,input:GroupApply,actor:s
 }
 
 // Invoked only by the worker, which consumes jobs produced by completed runs.
-export async function applyClassificationRun(c:Client,runId:string):Promise<number> {
+export async function applyClassificationRun(c:Client,runId:string):Promise<number|null> {
   const query=`SELECT part_id,started_by,origin FROM enrichment.runs WHERE id=$1
     AND block='classification' AND status='completed' AND dismissed_at IS NULL AND origin IN ('api','codex_mcp')`;
   const run=(await c.query<{part_id:string;started_by:string;origin:string}>(query,[runId])).rows[0];
   if(!run) return 0;
   await lock(c,[run.part_id],()=>{throw new Error('Part changed');});
+  if(await isDeferred(c,run.part_id)) return null;
   if(!(await c.query(query,[runId])).rowCount) return 0;
   const item=await assessClassification(c,run.part_id);
   if(item.outcome!=='ready' || item.run_id!==runId || item.actor_id!==run.started_by) return 0;

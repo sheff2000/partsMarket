@@ -18,8 +18,9 @@ export async function processSpecificationJob(pool:pg.Pool):Promise<boolean> {
         await c.query('COMMIT');
         return false;
       }
-      const job=(await c.query<{part_id:string;generation:string}>(`SELECT part_id,generation::text FROM specs.jobs
+      const job=(await c.query<{part_id:string;generation:string}>(`SELECT part_id,generation::text FROM specs.jobs j
         WHERE finished_at IS NULL AND attempts<$1 AND retry_at<=now()
+          AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)
         ORDER BY retry_at,created_at,part_id LIMIT 1`,[maxAttempts])).rows[0];
       if(!job) {
         await c.query('COMMIT');
@@ -28,14 +29,16 @@ export async function processSpecificationJob(pool:pg.Pool):Promise<boolean> {
       await c.query('SAVEPOINT apply_specification');
       try {
         const result=await applySavedSpecifications(c,job.part_id);
+        if(result===null) { await c.query('COMMIT'); return false; }
         await c.query('SET CONSTRAINTS ALL IMMEDIATE');
         const done=await c.query(`UPDATE specs.jobs SET attempts=attempts+1,
           applied=$2,finished_at=clock_timestamp(),last_run_id=$4,needs_review=$5
           WHERE part_id=$1 AND generation=$3`,
           [job.part_id,result.applied,job.generation,result.last_run_id,result.needs_review]);
         if(done.rowCount!==1) throw new Error('Specification request changed');
-      } catch {
+      } catch(error) {
         await c.query('ROLLBACK TO SAVEPOINT apply_specification');
+        if((error as {code?:string}).code==='55P03') { await c.query('COMMIT'); return false; }
         const retry=await c.query(`UPDATE specs.jobs SET attempts=attempts+1,applied=NULL,
           retry_at=clock_timestamp()+CASE WHEN attempts=0 THEN interval '10 seconds' ELSE interval '1 minute' END,
           finished_at=CASE WHEN attempts+1 >= $2 THEN clock_timestamp() END

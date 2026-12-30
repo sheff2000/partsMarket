@@ -35,8 +35,9 @@ export async function processGeneratedJob(pool:pg.Pool):Promise<boolean> {
             finished_at=clock_timestamp(),research_pending=false WHERE part_id=$1 AND generation=$3`,[job.part_id,applied,job.generation]);
           if(updated.rowCount!==1) throw new Error('Generation job changed');
         }
-      } catch {
+      } catch(error) {
         await c.query('ROLLBACK TO SAVEPOINT apply_generated_copy');
+        if((error as {code?:string}).code==='55P03') { await c.query('COMMIT'); return false; }
         await c.query(`UPDATE content.generation_jobs SET attempts=CASE WHEN research_pending THEN 1 ELSE attempts+1 END,applied=NULL,
           research_pending=false,
           retry_at=clock_timestamp()+CASE WHEN attempts=0 THEN interval '10 seconds' ELSE interval '1 minute' END,

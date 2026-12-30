@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
+import { isDeferred } from '../catalog/store.js';
 import type { Fail } from '../catalog/routes.js';
 import { fingerprint } from '../taxonomy/tree.js';
 import { researchCopies, type SourceRef, type FitmentRef, type SpecificationRef, type ResearchPair } from './research-copy.js';
@@ -325,6 +326,7 @@ export async function applyGeneratedCopies(c:Client,input:Apply,actor:string,fai
 const abort:Fail=()=>{throw new Error('Generation scope changed');};
 export async function applyGeneratedJob(c:Client,partId:string,generation:string,researchPending=false):Promise<number|null> {
   await lock(c,[partId],abort);
+  if(await isDeferred(c,partId)) return null;
   const job=(await c.query<{generation:string}>(`SELECT generation FROM content.generation_jobs
     WHERE part_id=$1 AND (finished_at IS NULL OR ($2 AND research_pending)) FOR UPDATE`,[partId,researchPending])).rows[0];
   if(!job || job.generation!==generation) return null;

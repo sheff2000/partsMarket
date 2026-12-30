@@ -13,7 +13,7 @@ type Field=keyof typeof labels;
 const fields=Object.keys(labels) as Field[];
 
 // Only mapped terms and technical designations can reach the buyer.
-// An unrecognised qualifier blocks the entire configuration in both languages.
+// An unrecognised qualifier blocks complete wording in both languages.
 function terms(...entries:[string,string,string?][]) {
   const result=new Map<string,Text>();
   for(const [aliases,ru,uk=ru] of entries)
@@ -117,11 +117,13 @@ function translate(field:Field,value:string):Text|null {
   return join(parts,'');
 }
 
-// One positive configuration only. The caller supplies the vehicle and
-// model year separately, and handles any exclusions or unresolved notes.
-export function fitmentWording(details:Record<string,string>):Text|null {
+// Validate whole fields, never a fragment of a failed qualifier or an
+// invalid production interval. The caller can show the safe fields of an
+// incomplete configuration explicitly as a partial list of conditions.
+function localizedConditions(details:Record<string,string>) {
+  let complete=true;
   for(const key of Object.keys(details)) {
-    if(!Object.hasOwn(labels,key) && key!=='production_from' && key!=='production_to') return null;
+    if(!Object.hasOwn(labels,key) && key!=='production_from' && key!=='production_to') complete=false;
   }
   // Earlier observations sometimes filed the powertrain as a generation.
   if(details.generation==='Hybrid' && !details.modification) {
@@ -132,30 +134,60 @@ export function fitmentWording(details:Record<string,string>):Text|null {
   for(const field of fields) {
     if(!Object.hasOwn(details,field)) continue;
     const parsed=claimFields[field].safeParse(details[field]);
-    if(!parsed.success) return null;
+    if(!parsed.success) {complete=false;continue;}
     if(!parsed.data) continue;
     const value=translate(field,parsed.data);
-    if(!value) return null;
+    if(!value) {complete=false;continue;}
     result.push(join([labels[field],value],' — '));
   }
   const from=claimFields.production_from.safeParse(Object.hasOwn(details,'production_from')?details.production_from:'');
   const to=claimFields.production_to.safeParse(Object.hasOwn(details,'production_to')?details.production_to:'');
-  if(!from.success || !to.success || (from.data && to.data && from.data>to.data.padEnd(10,'9'))) return null;
-  if(from.data || to.data) {
+  if(!from.success || !to.success || (from.data && to.data && from.data>to.data.padEnd(10,'9'))) complete=false;
+  else if(from.data || to.data) {
     const start=from.data?' '+from.data:'',end=to.data?' по '+to.data:'';
     result.push(pair('Выпуск'+(start?' с'+start:'')+end,'Випуск'+(start?' з'+start:'')+end));
   }
+  return {result,complete};
+}
+
+function completeWording(result:Text[]) {
   if(!result.length) return pair('Уточните совместимость для вашей комплектации.','Уточніть сумісність для вашої комплектації.');
   const text=join(result,' · ');
   return pair('Может подойти для отдельных версий. '+text.ru+'.','Може підійти для окремих версій. '+text.uk+'.');
 }
 
+// One positive configuration only. The caller supplies the vehicle and
+// model year separately, and handles any exclusions or unresolved notes.
+export function fitmentWording(details:Record<string,string>):Text|null {
+  const {result,complete}=localizedConditions(details);
+  return complete?completeWording(result):null;
+}
+
+function partialConditions(result:Text[]):Text|null {
+  if(!result.length) return null;
+  const text=join(result,' · ');
+  return pair('Известна часть условий: '+text.ru+'.','Відома частина умов: '+text.uk+'.');
+}
+
 // Only localized templates can accompany the validated vehicle terms.
 // Keep explicit limitations even if the detailed version needs an editor.
 export function buyerFitment(details:Record<string,string>,reminder:Text|null,hint:Text|null=null) {
-  const wording=fitmentWording(details);
-  const text=wording??pair(
+  const {result,complete}=localizedConditions(details);
+  const text=complete?completeWording(result):pair(
     'Перед заказом проверьте версию автомобиля и уточните ограничения для вашей комплектации.',
     'Перед замовленням перевірте версію автомобіля й уточніть обмеження для вашої комплектації.');
-  return {...join([text,...(hint?[hint]:[]),...(wording && reminder?[reminder]:[])],' '),needs_review:!wording};
+  const partial=complete?null:partialConditions(result);
+  return {...join([...(partial?[partial]:[]),text,...(hint?[hint]:[]),...(reminder?[reminder]:[])],' '),
+    needs_review:!complete,...(!complete && {known_conditions_rendered:true})};
+}
+
+// Supplement historical incomplete publications without changing the stored
+// wording, including previously approved warnings and checks. New wording
+// already contains this exact list, so the projection is idempotent.
+export function publishedFitment(copy:Text & {needs_review?:boolean;known_conditions_rendered?:boolean},details:Record<string,string>):Text {
+  if(copy.needs_review!==true || copy.known_conditions_rendered===true) return pair(copy.ru,copy.uk);
+  const known=partialConditions(localizedConditions(details).result);
+  if(!known) return pair(copy.ru,copy.uk);
+  return pair(copy.ru.startsWith(known.ru)?copy.ru:known.ru+' '+copy.ru,
+    copy.uk.startsWith(known.uk)?copy.uk:known.uk+' '+copy.uk);
 }

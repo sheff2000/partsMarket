@@ -1620,7 +1620,8 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     const mediaRun=pending.find(r=>r.block==='media');
     try {
       const live=ok(await owner.request(history+'?scope=media'));
-      assert.deepEqual(live,{runs:[{id:mediaRun.id,block:'media',status:'running'}],failures:[]});
+      assert.deepEqual(live,{runs:[{id:mediaRun.id,block:'media',status:'running',model:'test',
+        diagram_id:null,input_revision:null,parked:false,resume_allowed:false}],failures:[]});
       await db.query(`UPDATE enrichment.runs SET status='failed',finished_at=clock_timestamp(),error='Synthetic failure'
         WHERE id=ANY($1::uuid[])`,[pending.map(r=>r.id)]);
       const failed=ok(await owner.request(history+'?scope=media'));
@@ -1752,6 +1753,8 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
     try {
       const card=(await storefront(c,storeQuery.parse({part:p.id,lang:'uk'})))!.card!;
       assert.ok(card.fitment.every(r=>r.compatibility.includes('уточніть обмеження')));
+      assert.ok(card.fitment.every(r=>r.compatibility.includes('Відома частина умов:') &&
+        r.compatibility.includes('Двигун — ABC')));
       assert.ok(card.fitment.every(r=>r.compatibility.includes('Звірте комплектацію')));
       assert.ok(result.claims.every((r:Json)=>r.guidance.basis.includes('Таблица')));
       assert.doesNotMatch(JSON.stringify(card.fitment),/Таблица|особым|ограничением|конструкции|needs_review/);
@@ -3258,6 +3261,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const material={kind:'diagram',source_url:url,caption:'Схема панели',callout:'02'};
       const car={make:'Example',model:'Series',year_from:'2021',year_to:'2022',market:'JP',engine:'ABC',
         verdict:'fits',note:'Только с опцией',source_url:url};
+      const datedCar={...car,year_basis:'range',basis:'Модельные годы 2021–2022.'};
       const rel={kind:'pair',brand:b.name,number:'SCOPE-02',name:'Парная',reason:'Один узел',
         conditions:'Сверить по VIN',quantity:'',source_url:url};
       const stale=await input('classification',{classification});
@@ -3274,9 +3278,11 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await saveBlock('classification',{classification},1);
       await saveBlock('media',{materials:[material]},1);
       const beforeFitment=await fitmentReport(pool);
-      await saveBlock('fitment',{vehicles:[{...car,note:''},{...car,year_from:'',year_to:'',market:'EU'}]},3);
+      await saveBlock('fitment',{vehicles:[{...datedCar,note:''},{...car,year_from:'',year_to:'',market:'EU'},
+        {...car,model:'Legacy',year_from:'2023',year_to:'2023',note:''}]},4);
       const afterFitment=await fitmentReport(pool);
       assert.equal(afterFitment.ready,beforeFitment.ready+2);
+      assert.equal(afterFitment.review,beforeFitment.review+1);
       assert.equal(afterFitment.reference_fits,beforeFitment.reference_fits+1);
       assert.deepEqual(await fitmentReport(pool),afterFitment);
       const previewPath='/api/fitment/actions/preview';
@@ -3289,6 +3295,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(annual.summary.ready,2);
       assert.equal(annual.summary.new_cars,2);
       assert.equal(annual.summary.new_models,1);
+      assert.equal(annual.exceptions.length,1);
       assert.ok(annual.items.every((i:Json)=>i.certainty==='check' && i.ru[0].includes('Двигатель — ABC')
         && i.uk[0].includes('Двигун — ABC') && i.uk[0].includes('Японія')));
       assert.doesNotMatch(JSON.stringify(annual),/https:|Панель|source_id|run_id|claims|Только с опцией/);
@@ -3305,9 +3312,13 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(result.media[0].rights,'unknown');
       assert.equal(result.media[0].callout,'02');
       assert.equal(result.media[0].decision,'pending');
-      assert.equal(result.fitment.length,3);
+      assert.equal(result.fitment.length,4);
       assert.ok(result.fitment.every((f:Json)=>f.decision==='pending' && f.details.engine==='ABC'));
       assert.ok(result.fitment.some((f:Json)=>f.reference_reason==='missing_year'));
+      const manual=ok(await owner.request('/api/fitment/parts/'+p.id));
+      const legacyGroup=manual.groups.find((g:Json)=>g.model==='Legacy');
+      assert.equal(legacyGroup.model_year,2023);
+      assert.equal(legacyGroup.selectable,true);
       assert.equal(result.relations[0].target_id,null);
       assert.equal(result.relations[0].decision,'pending');
       for(const block of ['text','classification','media','fitment','relations'])
@@ -3323,10 +3334,12 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       await call(notes,{},true);
       await call(notes,{parts:[p.id],apply:true},true);
       await call(notes,{parts:[p.id,p.id]},true);
-      assert.deepEqual((await call(notes,{parts:[p.id]})).items,[]);
-      await saveBlock('fitment',{vehicles:[{...car,model:'Summit'},
+      const firstNotes=(await call(notes,{parts:[p.id]})).items;
+      assert.equal(firstNotes.length,1);
+      assert.equal(firstNotes[0].configurations[0].outcome,'ready');
+      await saveBlock('fitment',{vehicles:[{...datedCar,model:'Summit'},
         {...car,model:'Summit',year_from:'2024',year_to:'2024'},
-        {...car,model:'Summit',engine:'XYZ'},
+        {...datedCar,model:'Summit',engine:'XYZ'},
         ...['open','production','indirect'].map(year_basis=>({...car,model:'Reference',year_basis})),
         {...car,model:'Reference',year_basis:'open',year_to:'2023'},
         {...car,model:'Rapids',year_basis:'range',basis:'Каталог 2021–2022. МКПП исключена.',restriction:'no_manual',
@@ -3345,18 +3358,19 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       const rest=await call(notes,{parts:[p.id],after:page.next});
       assert.equal(rest.next,null);
       const both=[...page.items,...rest.items];
-      assert.equal(both.length,2);
+      assert.equal(both.length,3);
       const unresolved=await call(notes,{parts:[p.id],unresolved_only:true});
       assert.equal(unresolved.items.length,1);
       assert.equal(unresolved.items[0].note,car.note);
       assert.equal(unresolved.items[0].configurations[0].note_kind,'unresolved');
       await call(notes,{parts:[p.id],unresolved_only:true,after:page.next},true);
-      assert.equal(both.find(n=>n.note!==car.note).configurations[0].outcome,'ready');
-      assert.equal(both.find(n=>n.note!==car.note).configurations[0].guidance.restriction,'no_manual');
+      const reminder=both.find(n=>n.note==='Сведения каталога о применяемости. Проверить год и исполнение по VIN.');
+      assert.equal(reminder.configurations[0].outcome,'ready');
+      assert.equal(reminder.configurations[0].guidance.restriction,'no_manual');
       const revised=await plan();
       assert.notEqual(annual.token,revised.token);
       assert.equal(revised.summary.ready,4);
-      assert.equal(revised.exceptions.length,3);
+      assert.equal(revised.exceptions.length,4);
       assert.ok(revised.items.some((i:Json)=>i.reminder?.uk.includes('модельний рік')));
       assert.doesNotMatch(JSON.stringify(revised),/Сведения каталога|Только с опцией/);
       const note=both.find(n=>n.note===car.note);
@@ -3366,9 +3380,10 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       assert.equal(note.source.number,'SCOPE-01');
       assert.match(note.source.findings,/Панель/);
       assert.ok(!/updated_by|source_id|run_id|started_by/.test(JSON.stringify(both)));
-      assert.equal(note.configurations.length,2);
-      assert.ok(note.configurations.every((v:Json)=>v.outcome==='check_notes'));
-      assert.deepEqual(note.configurations.find((v:Json)=>v.details.engine==='ABC').years,[2021,2022,2024]);
+      assert.equal(note.configurations.length,3);
+      assert.equal(note.configurations.find((v:Json)=>v.years.includes(2024)).outcome,'review');
+      assert.ok(note.configurations.filter((v:Json)=>!v.years.includes(2024)).every((v:Json)=>v.outcome==='check_notes'));
+      assert.deepEqual(note.configurations.find((v:Json)=>v.details.engine==='ABC' && v.guidance.year_basis==='range').years,[2021,2022]);
       assert.deepEqual(note.configurations.find((v:Json)=>v.details.engine==='XYZ').years,[2021,2022]);
       const other=randomUUID();
       assert.deepEqual((await call(notes,{parts:[other]})).items,[]);
@@ -3379,7 +3394,9 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       try {
         await connection.query('BEGIN');
         const key=(await connection.query("SELECT id FROM fitment.claims WHERE part_id=$1 AND model_year=2024",[p.id])).rows[0].id;
-        const decisions=new Map([[key,{category:'version' as const,checks:['trim' as const]}]]);
+        const undecided=new Map([[key,{category:'version' as const,checks:['trim' as const]}]]);
+        await assert.rejects(planFitment(connection,[p.id],()=>{throw new Error('scope');},undefined,undecided),/scope/);
+        const decisions=new Map([[key,{category:'version' as const,checks:['trim' as const],year_basis:'listed' as const}]]);
         const result=await planFitment(connection,[p.id],()=>{throw new Error('scope');},undefined,decisions);
         assert.deepEqual(result.preview.items.map(v=>v.model_year),[2024]);
         await assert.rejects(applyReviewedNotes(connection,[p.id],decisions,'stale'),/changed/);
@@ -3397,7 +3414,7 @@ describe('isolated catalog editing through authenticated HTTP and restricted Pos
       }
       await db.query("UPDATE fitment.claims SET revision=revision+1 WHERE part_id=$1 AND model='Summit'",[p.id]);
       await call(notes,{parts:[p.id],after:page.next},true);
-      assert.equal((await call(notes,{parts:[p.id]})).items.length,1);
+      assert.equal((await call(notes,{parts:[p.id]})).items.length,2);
       assert.equal((await db.query('SELECT FROM fitment.part_links WHERE part_id=$1',[p.id])).rowCount,0);
       await submit(stale,true);
       const visible=async(lang:string)=>{

@@ -24,11 +24,14 @@ export async function processRelationJob(pool:pg.Pool):Promise<boolean> {
       }
       const versioned=(await c.query("SELECT to_regclass('relations.latest_pending_runs') IS NOT NULL AS ready")).rows[0].ready;
       const nextJob=async()=>(await c.query<Job>(`SELECT kind,id,generation FROM (
-        SELECT 'run' AS kind,run_id AS id,NULL::text AS generation,retry_at,created_at
-        FROM relations.jobs WHERE finished_at IS NULL AND attempts<$1 AND retry_at<=now()
+        SELECT 'run' AS kind,j.run_id AS id,NULL::text AS generation,j.retry_at,j.created_at
+        FROM relations.jobs j JOIN enrichment.runs r ON r.id=j.run_id
+        WHERE j.finished_at IS NULL AND j.attempts<$1 AND j.retry_at<=now()
+          AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
         UNION ALL
-        SELECT 'match',part_id,generation::text,retry_at,created_at FROM relations.match_jobs
+        SELECT 'match',part_id,generation::text,retry_at,created_at FROM relations.match_jobs j
         WHERE finished_at IS NULL AND attempts<$1 AND retry_at<=now()
+          AND NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=j.part_id AND d.deferred_at IS NOT NULL)
       ) q ORDER BY retry_at,created_at,kind,id LIMIT 1`,[maxAttempts])).rows[0];
       let job=await nextJob();
       // Old processes can finish their pre-upgrade jobs without a rule tag.
@@ -62,9 +65,10 @@ export async function processRelationJob(pool:pg.Pool):Promise<boolean> {
             finished_at=clock_timestamp()${tagged?',evaluated_rule=$3':''} WHERE ${key}`,args);
           if(updated.rowCount!==1) throw new Error('Relation job changed');
         }
-      } catch {
+      } catch(error) {
         // Undo every claim and journal row before recording a local retry.
         await c.query('ROLLBACK TO SAVEPOINT relation_work');
+        if((error as {code?:string}).code==='55P03') { await c.query('COMMIT'); return false; }
         const tagged=job.kind==='run' && versioned;
         const args=job.kind==='run'?(tagged?[job.id,maxAttempts,relationRule]:[job.id,maxAttempts]):[job.id,maxAttempts,job.generation];
         await c.query(`UPDATE ${table} SET attempts=attempts+1,applied=NULL,
@@ -85,7 +89,9 @@ export async function processRelationJob(pool:pg.Pool):Promise<boolean> {
 // Explicit local backfill takes the same graph/identity locks as the worker.
 // It does not depend on which process marked a pre-upgrade queue job finished.
 export async function applyRelationBacklog(pool:pg.Pool) {
-  const ids=(await pool.query<{run_id:string}>('SELECT run_id FROM relations.latest_pending_runs ORDER BY run_id')).rows;
+  const ids=(await pool.query<{run_id:string}>(`SELECT run_id FROM relations.latest_pending_runs r
+    WHERE NOT EXISTS(SELECT FROM catalog.part_deferrals d WHERE d.part_id=r.part_id AND d.deferred_at IS NOT NULL)
+    ORDER BY run_id`)).rows;
   let applied=0;
   const failed:string[]=[];
   for(const {run_id} of ids) {
@@ -95,6 +101,7 @@ export async function applyRelationBacklog(pool:pg.Pool) {
       await c.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='30s'; SET LOCAL jit=off");
       await c.query('SELECT pg_advisory_xact_lock(742001,19)');
       const count=await applyRelationRun(c,run_id);
+      if(count===null) { await c.query('COMMIT'); continue; }
       await c.query('SET CONSTRAINTS ALL IMMEDIATE');
       await c.query(`INSERT INTO relations.jobs(run_id,attempts,finished_at,applied,evaluated_rule)
         VALUES($1,1,clock_timestamp(),$2,$3)

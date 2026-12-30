@@ -5,7 +5,7 @@ type Terms={make:string;model:string;make_aliases?:string[];model_aliases?:strin
 export type VehicleVocabulary={models:Terms[];partial:boolean};
 
 // Pass independent spelling lists, never a ready-made vehicle, year or part link.
-export async function vehicleVocabulary(db:pg.Pool,partId:string,hints?:{type?:string;categories:string[]}) {
+export async function vehicleVocabulary(db:pg.Pool|pg.PoolClient,partId:string,hints?:{type?:string;categories:string[]}) {
   const {rows}=await db.query<Terms>(`${relatedParts}, target AS (
     SELECT p.brand_id,catalog.strict_key(b.name) AS brand,
       ' '||regexp_replace(lower(p.name),'[^[:alnum:]]+',' ','g')||' ' AS title

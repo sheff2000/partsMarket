@@ -4,7 +4,7 @@ import { evidenceOfRole, relationCopy, supported } from './evidence.js';
 import { relationScope } from './claims.js';
 import { legacyScopeCandidate, splitLegacyScope, supportsScope, type RelationScope, type ScopeEvidence } from './scope.js';
 
-export const relationRule='relations-v2';
+export const relationRule='relations-v3';
 type Copy={ru:string;uk:string};
 
 export type RelationAssessment={
@@ -30,7 +30,7 @@ type Row={
   owner_key:string;other_key:string;directed_kind:string|null;edge_from:string;edge_to:string;
   stale:boolean;opposed:boolean;related_protected:boolean;linked_duplicate:boolean;
   dismissed:boolean;seen:boolean;latest_run:boolean;run_status:string|null;identity:boolean;incomplete:boolean;
-  page_exact:boolean;source_origin:string|null;findings:string|null;proposal_key:string|null;same_brand:boolean;
+  page_exact:boolean;page_number:string|null;source_origin:string|null;findings:string|null;proposal_key:string|null;same_brand:boolean;
 };
 const hash=(items:unknown)=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
 
@@ -79,6 +79,7 @@ export function assessRelation(row:Row):RelationAssessment {
   if(row.quantity!==null) reasons.push('quantity');
   if(!row.page_exact) reasons.push('identity');
   if(!evidenceOfRole({kind:row.kind,reason:row.reason,findings:row.findings??'',target_number:row.number,
+    owner_number:row.owner_number,page_number:row.page_exact?row.page_number??undefined:undefined,
     source_origin:row.source_origin??'',sameBrand:row.same_brand,guidance:row.guidance})) reasons.push('evidence');
   const badScope=!!(supplied && !supplied.success) || !!(item.scope && !supportsScope(item.scope,evidence))
     || rawScope===undefined && !item.scope && legacyScopeCandidate(row.conditions);
@@ -105,7 +106,7 @@ SELECT r.*,b.guidance,q.id AS run_id,q.started_by,q.origin,q.status AS run_statu
   coalesce(catalog.strict_key(src.item->>'brand')=catalog.strict_key(r.owner_brand) AND EXISTS (
     SELECT FROM catalog.part_numbers pn WHERE pn.part_id=r.part_id AND pn.strict_key=catalog.strict_key(src.item->>'number')
   ),false) AS page_exact,
-  src.item->>'origin' AS source_origin,src.item->>'findings' AS findings,
+  src.item->>'origin' AS source_origin,src.item->>'findings' AS findings,src.item->>'number' AS page_number,
   catalog.strict_key(r.owner_brand)=catalog.strict_key(r.brand) AS same_brand,
   EXISTS(SELECT FROM relations.resolved_claims x WHERE x.id<>r.id
     AND ((x.owner_key=r.owner_key AND x.other_key=r.other_key) OR

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { buyerFitment, fitmentWording } from '../src/fitment/wording.js';
+import { buyerFitment, fitmentWording, publishedFitment } from '../src/fitment/wording.js';
 import { reminder } from '../src/fitment/notes.js';
 
 it('describes a possible fit without claiming every trim or inferring other engines',()=>{
@@ -76,13 +76,48 @@ it('adds a localized reminder to complete wording without repeating the card VIN
   assert.deepEqual(buyerFitment({},null),{...fitmentWording({}),needs_review:false});
 });
 
-it('replaces the entire incomplete wording with a safe warning and flags it for review',()=>{
+it('preserves validated conditions and reminders in incomplete wording while warning about review',()=>{
   const text=buyerFitment({engine:'2.0',equipment:'сверить по https://example.org'},reminder(['year_version']));
   assert.equal(text.needs_review,true);
   assert.match(text.ru,/Перед заказом.*уточните ограничения/);
   assert.match(text.uk,/Перед замовленням.*уточніть обмеження/);
-  assert.doesNotMatch(text.ru+text.uk,/VIN|2\.0|https|год|рік|сверить/);
-  assert.deepEqual(buyerFitment({note:'Служебные данные'},null),text);
+  assert.match(text.ru,/Известна часть условий: Двигатель — 2\.0/);
+  assert.match(text.uk,/Відома частина умов: Двигун — 2\.0/);
+  assert.match(text.ru,/Сверьте модельный год и комплектацию\./);
+  assert.match(text.uk,/Звірте модельний рік і комплектацію\./);
+  assert.equal(text.known_conditions_rendered,true);
+  assert.doesNotMatch(text.ru+text.uk,/VIN|https|сверить|Может подойти|Може підійти/);
+  const unknown=buyerFitment({note:'Служебные данные'},null);
+  assert.ok(unknown.needs_review);
+  assert.match(unknown.ru,/Перед заказом.*уточните ограничения/);
+  assert.match(unknown.uk,/Перед замовленням.*уточніть обмеження/);
+  assert.doesNotMatch(unknown.ru+unknown.uk,/Служебные|Известна часть|Відома частина/);
+});
+
+it('keeps known whole conditions, never partial values or invalid production periods',()=>{
+  const copy=buyerFitment({engine:'K20A',transmission:'МКПП',equipment:'Усиленное крепление'},null);
+  assert.ok(copy.needs_review);
+  assert.match(copy.ru,/Двигатель — K20A · Коробка передач — МКПП/);
+  assert.match(copy.uk,/Двигун — K20A · Коробка передач — МКПП/);
+  assert.doesNotMatch(copy.ru+copy.uk,/Усиленное крепление|Может подойти|Може підійти/);
+  const unsafe=buyerFitment({engine:'2.0 / 1.5 не подходит',market:'JP',production_from:'2023-02',production_to:'2020-01'},null);
+  assert.ok(unsafe.needs_review);
+  assert.match(unsafe.ru,/Рынок — Япония/);
+  assert.match(unsafe.uk,/Ринок — Японія/);
+  assert.doesNotMatch(unsafe.ru+unsafe.uk,/2\.0|1\.5|2023-02|2020-01|не подходит/);
+});
+
+it('supplements older incomplete publications without changing full or already supplemented wording',()=>{
+  const details={engine:'K20A',transmission:'МКПП',equipment:'Усиленное крепление'};
+  const old={ru:'Старое предупреждение. Сверьте VIN.',uk:'Старе попередження. Звірте VIN.',needs_review:true};
+  assert.deepEqual(publishedFitment(old,details),{
+    ru:'Известна часть условий: Двигатель — K20A · Коробка передач — МКПП. '+old.ru,
+    uk:'Відома частина умов: Двигун — K20A · Коробка передач — МКПП. '+old.uk,
+  });
+  assert.deepEqual(publishedFitment({...old,needs_review:false},details),{ru:old.ru,uk:old.uk});
+  const current=buyerFitment(details,reminder(['year_version']));
+  assert.equal(current.known_conditions_rendered,true);
+  assert.deepEqual(publishedFitment(current,details),{ru:current.ru,uk:current.uk});
 });
 
 it('keeps version names, engine power and check templates when a code cannot be translated',()=>{

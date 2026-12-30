@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Fail, Route } from '../catalog/routes.js';
 import { reviewedNote, type ReviewedNote } from './guidance.js';
 import { fitmentRule } from './assessment.js';
+import { isDeferred } from '../catalog/store.js';
 import { fitmentSelection, planFitment } from './plan.js';
 
 const uuid=z.uuid().transform(s=>s.toLowerCase());
@@ -81,6 +82,7 @@ export async function applyRun(c:Client,runId:string) {
     AND block='fitment' AND status='completed' AND dismissed_at IS NULL`,[runId])).rows[0];
   if(!row) return 0;
   await lock(c,[row.part_id]);
+  if(await isDeferred(c,row.part_id)) return null;
   const {candidates}=await planFitment(c,[row.part_id],()=>{throw new Error('Part changed');},runId);
   if(!candidates.length) return 0;
   return (await commitLinks(c,randomUUID(),row.started_by,row.origin,{run_id:runId},candidates)).linked;

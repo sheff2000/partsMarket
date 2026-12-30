@@ -4,6 +4,11 @@ import type pg from 'pg';
 export type PartInput = { brand_id: string; name: string; number: string; variants?: string[] };
 export class DuplicatePartNumberError extends Error {}
 
+/** Read after locking catalog.parts so an editorial deferral cannot race the write. */
+export async function isDeferred(c:pg.PoolClient,part:string) {
+  return !!(await c.query('SELECT FROM catalog.part_deferrals WHERE part_id=$1 AND deferred_at IS NOT NULL',[part])).rowCount;
+}
+
 async function numberKeys(c: pg.PoolClient, numbers: string[]): Promise<string[]> {
   const result = await c.query<{ key: string }>(`SELECT catalog.strict_key(value) AS key
     FROM unnest($1::text[]) WITH ORDINALITY AS input(value,position) ORDER BY position`, [numbers]);

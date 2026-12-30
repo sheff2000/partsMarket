@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { isDeferred } from '../catalog/store.js';
 import type { Fail } from '../catalog/routes.js';
 import { fingerprint } from '../taxonomy/tree.js';
 import { assessRelations, relationRule } from './assessment.js';
@@ -296,7 +297,7 @@ export async function applyRelations(c:Client,input:Apply,actor:string,fail:Fail
 
 const abort:Fail=()=>{throw new Error('Relation scope changed');};
 
-export async function applyRelationRun(c:Client,runId:string):Promise<number> {
+export async function applyRelationRun(c:Client,runId:string):Promise<number|null> {
   const query=`SELECT r.part_id,r.started_by,r.origin FROM enrichment.runs r WHERE r.id=$1
     AND r.block='relations' AND r.status='completed' AND r.dismissed_at IS NULL AND r.seen_at IS NULL
     AND r.origin IN ('api','codex_mcp') AND NOT EXISTS (SELECT FROM enrichment.runs newer
@@ -304,6 +305,7 @@ export async function applyRelationRun(c:Client,runId:string):Promise<number> {
   const run=(await c.query<{part_id:string;started_by:string;origin:string}>(query,[runId])).rows[0];
   if(!run) return 0;
   const locked=await lock(c,[run.part_id],abort);
+  if(await isDeferred(c,run.part_id)) return null;
   if(!(await c.query(query,[runId])).rowCount) return 0;
   const plan=await planRelations(c,[run.part_id],runId);
   const scoped=plan.items.filter(item=>item.run_id===runId);
@@ -355,13 +357,18 @@ export async function attachRelationMatches(c:Client,targetPartId:string,generat
   [targetPartId])).rowCount;
   const initial=hasReferences?await matchingReferences(c,targetPartId):[];
   const locked=initial.length?await lock(c,[...new Set([targetPartId,...initial.map(item=>item.part_id)])],abort):null;
+  if(!locked) await c.query('SELECT id FROM catalog.parts WHERE id=$1 FOR SHARE',[targetPartId]);
+  if(await isDeferred(c,targetPartId)) return null;
   if(generation!==undefined) {
     const job=(await c.query<{generation:string}>(`SELECT generation FROM relations.match_jobs
       WHERE part_id=$1 AND finished_at IS NULL FOR UPDATE`,[targetPartId])).rows[0];
     if(!job || job.generation!==generation) return null;
   }
   if(!locked) return 0;
-  const candidates=await matchingReferences(c,targetPartId);
+  const found=await matchingReferences(c,targetPartId);
+  const deferred=new Set((await c.query<{part_id:string}>(`SELECT part_id FROM catalog.part_deferrals
+    WHERE part_id=ANY($1::uuid[]) AND deferred_at IS NOT NULL`,[found.map(item=>item.part_id)])).rows.map(row=>row.part_id));
+  const candidates=found.filter(item=>!deferred.has(item.part_id));
   validateTargets(candidates,locked,abort);
   const blocked=await cyclic(c,candidates);
   const items=candidates.filter(item=>!blocked.has(item.id));

@@ -25,24 +25,63 @@ function originalAnchor(findings:string,number:string) {
   return !!number.trim() && new RegExp(label+'\\s*[:#№]?\\s*'+numberPattern(number),'iu').test(findings);
 }
 
-const explicit:Record<SupportedKind,RegExp>={
+type ReplacementKind='replaced_by'|'replaces';
+const explicit:Record<Exclude<SupportedKind,ReplacementKind>,RegExp>={
   original:/\b(?:OE|OEM|original equipment|original part)\b|оригинальн|оригінальн/iu,
-  replaced_by:/\bsuperseded by\b|\breplaced by\b|замен[её]н(?:а|о|ы)?\s+на|новый номер|новий номер|замінився на/iu,
-  replaces:/\bsupersedes\b|\breplaces\b|заменяет|заменил|прежний номер|предыдущий номер|попередній номер|замінює/iu,
   alternative:/аналог|взаимозаменяем|альтернатив|\b(?:alternative|interchange|cross reference)\b/iu,
   pair:/парн\p{L}*\s+(?:деталь|сторон|номер|крыл|панел)|противоположн\p{L}*\s+(?:сторон|крыл|детал)|\b(?:opposite side|paired part)\b/iu,
   same_assembly:/схем|одн\p{L}*\s+узл|позици|\b(?:same assembly|same diagram|diagram)\b/iu,
 };
 const ambiguous=/не (?:установ|подтверж|определ|ясно|совпада|является|подходит|заменяет|относится|аналог)|неизвест|предполож|под вопросом|противореч|расхожд|\b(?:unconfirmed|uncertain|not confirmed|conflict|possibly|not original|not compatible|not a replacement|not paired)\b/iu;
 
+const replaces='(?:supersedes|replaces|заменяет|заменил[аи]?|замінює|замінив(?:ла)?|заміняє)';
+const replacedBy='(?:(?:(?:is|was)\\s+)?(?:superseded by|replaced by)|замен[её]н(?:а|о|ы)?\\s+на|замінен(?:ий|а|е|о)\\s+на|замінився\\s+на)';
+const articleLabel='(?:(?:part(?: number)?|number|артикул|номер)\\s*[:#№]?\\s+)?';
+const replacementUncertainty=/\?|\b(?:may|might|could|if|not|never|incorrect|erroneous|wrong)\b|возможн|может замен|може замін|не (?:замен|замін)/iu;
+
+// A replacement is an ordered pair, from the old number to the new one.
+// A complete pair may appear in either grammatical direction. A standalone
+// catalogue label can identify the other number on the exact owner's page.
+function hasReplacement(kind:ReplacementKind,text:string,ownerNumbers:string[],target:string,contradiction=false) {
+  const active=kind==='replaces';
+  const other=numberPattern(target);
+  for(const owner of ownerNumbers) {
+    const current=numberPattern(owner);
+    const newer=active?current:other,older=active?other:current;
+    if(new RegExp(newer+'\\s+'+replaces+'\\s+'+articleLabel+older,'iu').test(text)
+      || new RegExp(older+'\\s+'+replacedBy+'\\s+'+articleLabel+newer,'iu').test(text)) return true;
+  }
+  const label=active
+    ? '(?:'+replaces+'|(?:previous|old) (?:part )?number|прежний номер|предыдущий номер|старый номер|попередній номер|старий номер)'
+    : '(?:'+replacedBy+'|new (?:part )?number|новый номер|новий номер)';
+  const subject='(?:(?:this|current)\\s+(?:part|number)\\s+)?';
+  // A label surrounded by other assertions is insufficient positive evidence,
+  // but an opposite label at a sentence/line boundary still warrants review.
+  const start=contradiction?'(?:^|[.!?;:\\r\\n])\\s*(?:[-–—•*]\\s+)?':'^';
+  const end=contradiction?'':'\\s*\\.?\\s*$';
+  return new RegExp(start+'\\s*'+subject+label+'\\s*[:#№]?\\s*'+articleLabel+other+end,'iu').test(text);
+}
+
+function uncertainReplacement(text:string,numbers:string[]) {
+  const prose=numbers.reduce((value,number)=>value.replace(new RegExp(numberPattern(number),'giu'),' '),text);
+  return replacementUncertainty.test(prose);
+}
+
 export function evidenceOfRole(input:{
   kind:string;reason:string;findings:string;target_number:string;source_origin:string;
-  sameBrand:boolean;guidance:unknown;
+  sameBrand:boolean;guidance:unknown;owner_number?:string;page_number?:string;
 }) {
   if(!supported(input.kind)||!input.reason.trim()||ambiguous.test(input.reason)||ambiguous.test(input.findings)) return false;
   const kind=input.kind;
-  if(['replaced_by','replaces'].includes(kind) && !input.sameBrand) return false;
   if(!['manufacturer','catalog','dealer'].includes(input.source_origin)) return false;
+  if(kind==='replaced_by' || kind==='replaces') {
+    const owners=[...new Set([input.owner_number,input.page_number].filter((n):n is string=>!!n?.trim()))];
+    const target=input.target_number;
+    const opposite=kind==='replaces'?'replaced_by':'replaces';
+    if(!input.sameBrand || !owners.length || !target.trim() ||
+      [input.findings,input.reason].some(text=>uncertainReplacement(text,[...owners,target]) || hasReplacement(opposite,text,owners,target,true)) ||
+      !hasReplacement(kind,input.findings,owners,target)) return false;
+  }
   const data=input.guidance;
   if(data && typeof data==='object' && Object.keys(data).length) {
     const guidance=data as {certainty?:string;basis_kind?:string};
@@ -52,6 +91,7 @@ export function evidenceOfRole(input:{
   // Old observations were not required to name their evidence type. Accept
   // only if the saved page explicitly mentions the exact related article
   // and the reason identifies the role. No new web search is performed.
+  if(kind==='replaced_by' || kind==='replaces') return true;
   return mentionsNumber(input.findings,input.target_number) &&
     (explicit[kind].test(input.reason) || (kind==='original' && originalAnchor(input.findings,input.target_number)));
 }

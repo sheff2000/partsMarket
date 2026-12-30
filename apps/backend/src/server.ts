@@ -1,4 +1,5 @@
-import { drainResearch } from './enrichment/queue.js';
+import { listenLocal, observeDatabasePool } from './http-lifecycle.js';
+import { startResearchWorker } from './enrichment/queue.js';
 import { localCredentials } from './enrichment/credentials.js';
 import { createApp } from './app.js';
 import { createRuntimePool } from './db/runtime.js';
@@ -18,24 +19,32 @@ if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.s
 if (url.protocol === 'https:' && !secureCookies) throw new Error('HTTPS requires ADMIN_SECURE_COOKIES=true.');
 if (url.protocol === 'http:' && secureCookies) throw new Error('Secure cookies require HTTPS.');
 const pool = createRuntimePool();
+observeDatabasePool(pool,'Админпанель');
 try {
   const check = await pool.query(`SELECT current_user, r.rolsuper, r.rolcreatedb, r.rolcreaterole FROM pg_roles r WHERE r.rolname=current_user`);
   const role = check.rows[0];
   if (role.current_user !== 'partsmarket_app' || role.rolsuper || role.rolcreatedb || role.rolcreaterole) throw new Error('Unsafe HTTP database role.');
-  const research = { credentials: localCredentials(), anthropic: localCredentials('anthropic') };
+  let wakeResearch = () => {};
+  const research = { credentials: localCredentials(), anthropic: localCredentials('anthropic'), wake: () => wakeResearch() };
   const app = await createApp(pool, { origin, secureCookies, research });
-  void drainResearch(pool, research).catch(() => console.error('Research queue unavailable.'));
-  const server = app.listen(port, '127.0.0.1', () => console.log(`partsMarket: ${origin}/admin/`));
+  const server = await listenLocal(app,port);
+  console.log(`partsMarket: ${origin}/admin/`);
+  const researchWorker = startResearchWorker(pool, research);
+  wakeResearch = researchWorker.wake;
   const stopCatalog = startCatalogJobWorker(pool);
   const stopFitment = startFitmentWorker(pool);
   const stopClassification = startClassificationWorker(pool);
   const stopRelations = startRelationWorker(pool);
   const stopCopies = startGeneratedWorker(pool);
   const stopSpecifications = startSpecificationWorker(pool);
+  let stopping = false;
   const stop = () => {
-    void Promise.all([stopCatalog(), stopFitment(), stopClassification(), stopRelations(), stopCopies(), stopSpecifications()]).then(() => server.close(() => { void pool.end(); }));
+    if (stopping) return;
+    stopping = true;
+    const closed = new Promise<void>(resolve => { server.close(() => resolve()); });
+    void Promise.all([closed, researchWorker.stop(), stopCatalog(), stopFitment(), stopClassification(), stopRelations(), stopCopies(), stopSpecifications()]).then(() => pool.end());
   };
-  process.once('SIGTERM', stop); process.once('SIGINT', stop);
+  process.on('SIGTERM', stop); process.on('SIGINT', stop);
 } catch {
   await pool.end();
   console.error('Не удалось запустить админку. Проверьте БД, миграции и npm run db:runtime.');

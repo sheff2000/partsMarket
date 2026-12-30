@@ -24,11 +24,14 @@ export async function planFitment(c:pg.PoolClient,ids:string[],fail:Fail,runId?:
   let groups=original;
   if(reviewed) {
     // A review is scoped to exact claim IDs. It cannot bring along a ready
-    // neighbour or resolve a blocker other than an old free-form note.
-    const eligible=new Set(original.filter(g=>g.outcome==='check_notes').map(g=>g.first));
+    // neighbour or resolve a blocker other than an old free-form note and
+    // the explicitly reviewed model-year provenance of that observation.
+    const eligible=new Set(original.filter(g=>g.outcome==='review' &&
+      g.reasons.length===2 && g.reasons.includes('note') && g.reasons.includes('findings')).map(g=>g.first));
     const targets=new Set<string>();
     for(const r of rows) if(reviewed.has(r.id)) {
-      if(r.page!=='exact' || classifyNote(r)!=='unresolved' || Object.keys(r.guidance??{}).length)
+      if(r.page!=='exact' || classifyNote(r)!=='unresolved' || Object.keys(r.guidance??{}).length ||
+        !reviewed.get(r.id)!.year_basis)
         fail(409,'Изменилось основание для разбора заметки.');
       targets.add(r.id);
     }

@@ -7,7 +7,12 @@ const base:Evidence={id:'1',part_id:'a',source_id:'s1',make_key:'name:example',m
   display_make:'Example',display_model:'Delta',model_year:2023,matched_vehicle:null,
   verdict:'fits',decision:'pending',details:{engine:'2.0',drive:'AWD'},note:'',reference_reason:null,
   protected:false,stale:false,conflict:false,page:'exact'};
-const group=(...rows:Partial<Evidence>[])=>assessFitment(rows.map(r=>({...base,...r})),spellingCheck([]));
+const group=(...rows:Partial<Evidence>[])=>assessFitment(rows.map(r=>{
+  const year=r.model_year===undefined?base.model_year:r.model_year;
+  const dated={source_year_from:year,source_year_to:year,
+    guidance:year===null?undefined:{basis:'Модельный год '+year+'.',year_basis:'listed',checks:[]}};
+  return {...base,...dated,...r};
+}),spellingCheck([]));
 
 it('counts one annual link, independent evidence per configuration and no negative inference',()=>{
   const result=group({}, {id:'2',source_id:'s2',details:{drive:'AWD',engine:'2.0'}},
@@ -90,28 +95,28 @@ it('respects the original key of a manager correction and flags cross-script loo
 });
 
 it('accepts structured reminders without clearing residual doubt or a contradictory source',()=>{
-  const guidance={basis:'Страница с полным номером и перечнем моделей.',checks:['trim']};
+  const guidance={basis:'Страница с полным номером и модельным годом 2023.',year_basis:'listed',checks:['trim']};
   assert.equal(group({guidance})[0]!.outcome,'ready');
   assert.equal(group({guidance,note:'Кроме версий с АКПП'})[0]!.outcome,'check_notes');
   for(const basis of ['Только для версии GT','Не подходит','Год не подтверждён','Предположительно аналог'])
-    assert.equal(group({guidance:{...guidance,basis}})[0]!.outcome,'review');
+    assert.equal(group({guidance:{...guidance,basis:'2023. '+basis}})[0]!.outcome,'review');
   assert.equal(group({guidance:{...guidance,checks:['other']}})[0]!.outcome,'review');
   assert.equal(group({guidance:{...guidance,restriction:'tow_hook'}})[0]!.outcome,'review');
 });
 
 it('guards gearbox exclusions across the entire annual pair and requires explicit corroboration',()=>{
-  const guidance={basis:'Строка по артикулу. МКПП исключена.',restriction:'no_manual',checks:[]};
+  const guidance={basis:'Строка по артикулу 2023. МКПП исключена.',year_basis:'listed',restriction:'no_manual',checks:[]};
   assert.equal(group({guidance})[0]!.outcome,'ready');
   for(const basis of ['','Таблица.  Прямое совпадение.','МКПП не указана.','Не подтверждено, что МКПП исключена.',
     'МКПП исключена для седана.','МКПП исключена. Кроме версии GT.'])
-    assert.equal(group({guidance:{...guidance,basis}})[0]!.outcome,'review',basis);
+    assert.equal(group({guidance:{...guidance,basis:'2023. '+basis}})[0]!.outcome,'review',basis);
   assert.equal(group({guidance,findings:'Только для другой модели'})[0]!.outcome,'review');
   for(const transmission of ['МКПП','6MT','АКПП / МКПП'])
     assert.equal(group({guidance},{id:'2',details:{transmission}})[0]!.outcome,'review');
-  const other={basis:'Подтверждена МКПП, по АКПП нет данных.',restriction:'manual_only_evidence',checks:[]};
+  const other={basis:'2023. Подтверждена МКПП, по АКПП нет данных.',year_basis:'listed',restriction:'manual_only_evidence',checks:[]};
   assert.equal(group({guidance:other})[0]!.outcome,'ready');
   assert.equal(group({guidance},{id:'2',guidance:other})[0]!.outcome,'review');
-  assert.equal(group({guidance},{id:'2',guidance:other,model_year:2024})[0]!.outcome,'ready');
+  assert.equal(group({guidance},{id:'2',guidance:{...other,basis:other.basis.replace('2023','2024')},model_year:2024})[0]!.outcome,'ready');
 });
 
 it('requires direct model years in the rationale and a matching original period for every derived row',()=>{
@@ -130,6 +135,73 @@ it('requires direct model years in the rationale and a matching original period 
     assert.equal(annual('listed',reason,2023,2023),'review',reason);
   for(const kind of ['production','open','indirect','listed'])
     assert.equal(annual(kind,'2021–2024'),'review',kind);
+});
+
+it('requires model-year provenance for automatic approval, retaining older observations for review',()=>{
+  const observed={source_year_from:2023,source_year_to:2023,findings:'Модельный год 2023.'};
+  for(const guidance of [undefined,{}, {basis:'Модельный год 2023.',checks:[]}])
+    assert.equal(group({...observed,guidance})[0]!.outcome,'review');
+  assert.equal(group({...observed,guidance:{basis:'2023.',checks:[],year_basis:'listed'}})[0]!.outcome,'ready');
+});
+
+it('requires an explicit model-year decision during scoped review of a legacy note',()=>{
+  const legacy={...base,source_year_from:2023,source_year_to:2023,note:'Уточнение исполнения',
+    findings:'Каталог для данной версии'};
+  const assess=(row:Evidence,year_basis?:'listed'|'range')=>assessFitment([row],spellingCheck([]),
+    new Map([[row.id,{category:'version',checks:['trim'],year_basis}]]))[0]!.outcome;
+  assert.equal(assess(legacy),'review');
+  assert.equal(assess(legacy,'range'),'review');
+  assert.equal(assess(legacy,'listed'),'ready');
+  assert.equal(assess({...legacy,findings:'Production dates 2023'},'listed'),'review');
+  assert.equal(assess({...legacy,guidance:{basis:'2023.',checks:[],year_basis:'production'}},'listed'),'review');
+});
+
+it('checks page evidence for model-year provenance independently of the structured rationale',()=>{
+  const observed={source_year_from:2021,source_year_to:2024,
+    guidance:{year_basis:'range',basis:'2021–2024',checks:[]}};
+  for(const findings of ['Production dates 2021–2024','Даты выпуска 2021–2024',
+    'Период производства 2021–2024','Роки виробництва 2021–2024','Годы поколения 2021–2024',
+    'Recently purchased 2021–2024','Model years 2020–2022.',
+    'Example Delta 2021-01 – 2024-03','Example Delta 2021–','Годы соседнего артикула 2021–2024',
+    'Years shown in the heading 2021–2024',
+    'Период производства 2021–2024, не модельные годы 2021–2024.',
+    'Роки виробництва 2021–2024, не модельні роки 2021–2024.',
+    'Production dates 2021–2024; not model years 2021–2024.',
+    'Production dates 2021–2024 for my 2021–2024 vehicle.',
+    'Recently purchased. Model years 2021–2024.',
+    'Модельные годы 2021–2024 в таблице соседнего артикула.',
+    'Generation 2021–2024','Поколение 2021–2024','Покоління 2021–2024',
+    'Dates of assembly 2021–2024','Даты сборки 2021–2024','Дати складання 2021–2024',
+    'Built from 2021–2024','Manufacturing dates 2021–2024',
+    'Model years 2021–2024 for another article.',
+    'Model years 2021–2024 for a different model.',
+    'Модельные годы 2021–2024 для другого артикула.',
+    'Модельні роки 2021–2024 для іншого артикула.',
+    'Example Delta 2019–2022'])
+    assert.equal(group({...observed,findings})[0]!.outcome,'review',findings);
+  for(const findings of ['Production dates 2020–2024. Model years 2021–2024.',
+    'Период производства 2020–2024. Модельные годы 2021–2024.',
+    'Роки виробництва 2020–2024. Модельні роки 2021–2024.',
+    'Example Delta 2021-01 – 2024-03. Model years 2021–2024.',
+    'Production 2020–2024. MY 2021–2024.',
+    'Dates of assembly 2020–2024. Model years 2021–2024.',
+    'Generation II. Model years 2021–2024.',
+    'Размер 1234 мм.',
+    'Engine displacement 1998 cc.'])
+    assert.equal(group({...observed,findings})[0]!.outcome,'ready',findings);
+  assert.equal(group({...observed,findings:'Production dates 2021–2024',
+    guidance:{...observed.guidance,basis:'Модельные годы 2021–2024.'}})[0]!.outcome,'review');
+});
+
+it('separates the trusted MCP access date from dates actually reported in the source findings',()=>{
+  const observed={source_year_from:2021,source_year_to:2024,
+    guidance:{year_basis:'range',basis:'Модельные годы 2021–2024.',checks:[]}};
+  const metadata={run_origin:'codex_mcp',origin:'catalog',accessed_on:'2025-01-01'};
+  const prefix='catalog · 2025-01-01 · ';
+  assert.equal(group({...observed,...metadata,findings:prefix+'Панель и крепёж'})[0]!.outcome,'ready');
+  assert.equal(group({...observed,findings:prefix+'Панель и крепёж'})[0]!.outcome,'review');
+  assert.equal(group({...observed,...metadata,findings:prefix+'Example Delta 2021-01 – 2024-03'})[0]!.outcome,'review');
+  assert.equal(group({...observed,...metadata,findings:prefix+prefix+'Панель и крепёж'})[0]!.outcome,'review');
 });
 
 it('keeps complete registered article numbers separate from explicit model years',()=>{

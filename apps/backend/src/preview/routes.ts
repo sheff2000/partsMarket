@@ -8,6 +8,7 @@ import type { Route, Fail, Audit } from '../catalog/routes.js';
 import { previewPriceUah } from '../suppliers/preview-price.js';
 import { lockEvidence, readContent } from '../content/routes.js';
 import { copySafe, copyFormatError } from '../content/copy-quality.js';
+import { publishedFitment } from '../fitment/wording.js';
 
 const uuid=z.uuid().transform(id=>id.toLowerCase());
 const revision=z.string().regex(/^[1-9]\d{0,18}$/);
@@ -61,7 +62,7 @@ async function editions(c:pg.PoolClient,id:string,key:Identity) {
 
 export const eligibleMedia=`decision IN ('exact','reference') AND rights='allowed' AND rights_note<>'' AND (file_digest IS NOT NULL OR image_url<>'')`;
 
-export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false) {
+export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=false,actor?:string) {
   await c.query('SET LOCAL jit=off');
   const languages=await editions(c,id,key);
   const info=(await c.query(`SELECT t.name AS type,EXISTS(SELECT FROM taxonomy.pending WHERE part_id=$1) AS pending,
@@ -162,7 +163,7 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
     })),
     fitment:visibleCars.map(({make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty,public_text})=>
       public_text ? {make,model,year_from,year_to,verdict,certainty,details:{},generation:'',modification:'',market:'',note:'',
-        compatibility:{ru:public_text.ru,uk:public_text.uk}} :
+        compatibility:publishedFitment(public_text,{...details,generation,modification,market})} :
         {make,model,generation,modification,market,year_from,year_to,details,verdict,note,certainty}),
     relations:related.map(({kind,brand,number,incoming,conditions,quantity,other,other_deferred,ru,public_text})=>
       ({kind,brand,number,incoming,conditions:public_text?.ru??conditions,quantity,...(public_text?{conditions_uk:public_text.uk}:{}),
@@ -175,7 +176,7 @@ export async function preview(c:pg.PoolClient,id:string,key:Identity,storefront=
   const disputed=review.fitment.conflicts+review.relations.conflicts+review.specifications.conflicts;
   const literalParameters=specs.filter(r=>r.identification&&r.global_aliases?.some((name:string)=>
     ['Производитель','Заводское название'].includes(name))).map(r=>r.name);
-  const {uk,translations}=await localize(c,id,card,related.map(r=>r.other_deferred?'':r.uk),related.map(r=>r.public_text?.uk),literalParameters);
+  const {uk,translations}=await localize(c,id,card,related.map(r=>r.other_deferred?'':r.uk),related.map(r=>r.public_text?.uk),literalParameters,storefront,actor);
   return {part_revision:key.part_revision,brand_revision:key.brand_revision,card,review,translations,
     ...(storefront?{}:{deferred_at:info.deferred_at,deferred_reason:info.deferred_reason}),
     languages:languages.map(l=>{
@@ -194,9 +195,9 @@ export async function translationOrder(c:pg.PoolClient,id:string,token:string,fa
 
 export function registerPreview(route:Route,fail:Fail,audit:Audit) {
   const path='/api/preview/parts/:id';
-  route('get',path,'catalog.read',async(c,req)=>{
+  route('get',path,'catalog.read',async(c,req,_res,actor)=>{
     const id=uuid.parse(req.params.id);
-    return preview(c,id,await lockEvidence(fail,c,id));
+    return preview(c,id,await lockEvidence(fail,c,id),false,actor.id);
   });
   route('put',path+'/translations','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
@@ -218,7 +219,7 @@ export function registerPreview(route:Route,fail:Fail,audit:Audit) {
       if(!saved.rowCount) fail(409,'Перевод изменился. Откройте предпросмотр заново.');
     }
     await audit(c,actor,'content.translations.saved','catalog.parts',id,'success',{items:JSON.stringify(d.items.map(t=>t.key))});
-    return preview(c,id,key);
+    return preview(c,id,key,false,actor.id);
   });
   route('put',path+'/seo/:language','catalog.manage',async(c,req,_res,actor)=>{
     if(!actor.permissions.includes('catalog.read')) fail(403);
@@ -233,6 +234,6 @@ export function registerPreview(route:Route,fail:Fail,audit:Audit) {
       description=excluded.description,text_revision=excluded.text_revision,updated_by=excluded.updated_by,
       updated_at=clock_timestamp(),revision=s.revision+1 RETURNING revision`,[id,language,d.title,d.description,d.text_revision,actor.id])).rows[0];
     await audit(c,actor,'content.seo.saved','content.part_seo',id,'success',{language,revision:saved.revision,text_revision:d.text_revision});
-    return preview(c,id,key);
+    return preview(c,id,key,false,actor.id);
   });
 }

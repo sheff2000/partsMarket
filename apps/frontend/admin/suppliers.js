@@ -514,23 +514,42 @@ function supplierLinkResult(result) {
   notice(result.reason || supplierLinkOutcomes[result.outcome] || 'Действие выполнено.', success ? 'success' : 'error');
   return success;
 }
-async function supplierRowCatalogEditor(host, rowId, refresh) {
-  const info = await api(`/api/supplier-rows/${rowId}/catalog`), row = info.row, data = row.data || row;
+const supplierEditorRequests = new WeakMap();
+async function supplierRowCatalogEditor(host, rowId, refresh, pageActive) {
+  const request = {}, version = pageVersion, route = location.hash, mounted = host.isConnected;
+  supplierEditorRequests.set(host, request);
+  const onPage = () => pageVersion === version && (pageActive ? pageActive() : location.hash === route) && (!mounted || host.isConnected);
+  const current = () => onPage() && supplierEditorRequests.get(host) === request;
+  const close = () => {
+    if (!current()) return;
+    supplierEditorRequests.delete(host);
+    host.replaceChildren();
+  };
+  host.replaceChildren(el('div', { class: 'toolbar' }, el('span', { role: 'status' }, 'Загрузка строки…'), supplierButton('Закрыть', close)));
+  let info;
+  try { info = await api(`/api/supplier-rows/${rowId}/catalog`); }
+  catch (error) { if (!current()) return; close(); throw error; }
+  if (!current()) return;
+  const row = info.row, data = row.data || row;
   const content = el('div', { class: 'supplier-link-editor' }, el('p', {}, `${data.brand || 'Бренд не указан'} · ${data.article || 'Артикул не указан'}`),
     el('p', {}, data.name || 'Название не указано'));
-  const editor = section('Связь строки с каталогом', content, supplierButton('Закрыть', () => host.replaceChildren()));
+  const editor = section('Связь строки с каталогом', content, supplierButton('Закрыть', close));
   host.replaceChildren(editor);
   editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const actions = el('div', { class: 'actions' });
   async function mutate(button, path, method, extra = {}) {
+    if (!current()) return;
     button.disabled = true;
     try {
       const result = await api(`/api/supplier-rows/${rowId}/${path}`, { method, body: { expected: info.expected, ...extra } });
+      if (!onPage()) return;
       if (path === 'part-link' && method === 'DELETE') {
-        if (result.outcome === 'linked') { notice('Связь снята.', 'success'); host.replaceChildren(); await refresh(); }
+        if (result.outcome === 'linked') { notice('Связь снята.', 'success'); close(); await refresh(); }
         else supplierLinkResult(result);
       }
-      else if (supplierLinkResult(result)) { host.replaceChildren(); await refresh(); }
+      else if (supplierLinkResult(result)) { close(); await refresh(); }
+    } catch (error) {
+      if (onPage()) throw error;
     } finally { button.disabled = false; }
   }
   if (info.link) {
@@ -553,7 +572,11 @@ async function supplierRowCatalogEditor(host, rowId, refresh) {
   partChoices('Похожие номера — выберите явно', info.candidates);
   content.append(choices);
   if (!supplierCanLink()) return;
-  const selectedBrand = info.brand || null, picker = await catalogBrandPicker(selectedBrand, { required: true, quickAdd: true });
+  const selectedBrand = info.brand || null;
+  let picker;
+  try { picker = await catalogBrandPicker(selectedBrand, { required: true, quickAdd: true }); }
+  catch (error) { if (!current()) return; throw error; }
+  if (!current()) return;
   const create = el('form', { onSubmit: event => { event.preventDefault(); submit(create, async () => {
     await mutate(createButton, 'catalog-part', 'POST', { brand_id: formValues(create).brand_id });
   }); } }, picker,
@@ -566,7 +589,10 @@ async function supplierRowCatalogEditor(host, rowId, refresh) {
     if (values.search_name) params.set('name', values.search_name);
     if (values.search_number) params.set('number', values.search_number);
     if (values.search_brand === 'same' && info.brand) params.set('brand_id', info.brand.id);
-    const result = await api(`/api/catalog/parts?${params}`);
+    let result;
+    try { result = await api(`/api/catalog/parts?${params}`); }
+    catch (error) { if (!current()) return; throw error; }
+    if (!current()) return;
     found.replaceChildren(table(['Деталь', ''], (result.parts || []).map(part => {
       const select = supplierButton('Связать', () => mutate(select, 'part-link', 'POST', { part_id: part.id }));
       return [catalogLink(supplierPartLabel(part), catalogPath('parts', part.id)), select];
@@ -708,12 +734,15 @@ function supplierFilterValue(key, value) {
   return value;
 }
 async function supplierRowsPanel(source) {
+  const version = pageVersion, route = `${supplierSourcePath(source.supplier_id, source.id)}/rows`;
+  let routeHash = location.hash;
+  const active = () => pageVersion === version && routeHash.split('?')[0] === route && location.hash === routeHash;
   const canRead = has('catalog.read'), canWrite = supplierCanLink(), params = supplierLocation().params;
   const host = el('div', { class: 'supplier-rows-workspace' }), results = el('div'), controls = el('div'), editor = el('div'), bulk = el('div'), summary = el('div');
   const selectedIds = new Set(), selectionLimit = 500, sourceBlocked = source.effective_status === 'disabled' || source.status === 'disabled';
   const filterError = el('div', { id: 'supplier-row-filter-error', class: 'notice error', role: 'alert', tabIndex: -1 });
   const selectionStatus = el('span', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }), selectionError = el('p', { class: 'help', role: 'status' });
-  let requestNumber = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, stopWordsExcluded = 0, loading = false, rowsLoading = false, rowsFailed = false, jobActive = false;
+  let requestNumber = 0, editorIntent = 0, pageNumber = Math.max(1, Number(params.get('page')) || 1), total = 0, stopWordsExcluded = 0, loading = false, rowsLoading = false, rowsFailed = false, jobActive = false;
   let pageChecks = [], pageCheck = null;
   function defaults() { return { brand: '', category: '', article: '', name: '', stop_words: '', price_min: '', price_max: '', stock_gt: '', change: 'all', ...(canRead ? { link_state: 'all' } : {}) }; }
   let filters = Object.fromEntries(Object.entries(defaults()).map(([key, fallback]) => [key, params.get(key) || fallback]));
@@ -829,22 +858,34 @@ async function supplierRowsPanel(source) {
       } });
     pageChecks.push(check); return el('label', { class: 'supplier-row-check' }, check);
   }
-  async function open(rowId) { await supplierRowCatalogEditor(editor, rowId, () => load(pageNumber)); }
+  async function open(rowId, intent = ++editorIntent) {
+    if (active() && intent === editorIntent) await supplierRowCatalogEditor(editor, rowId, () => load(pageNumber), active);
+  }
   async function create(row) {
-    const info = await api(`/api/supplier-rows/${row.id}/catalog`);
-    if (!info.brand) return open(row.id);
-    const result = await api(`/api/supplier-rows/${row.id}/catalog-part`, { method: 'POST', body: { expected: info.expected } });
-    if (supplierLinkResult(result)) await load(pageNumber); else await open(row.id);
+    const intent = ++editorIntent;
+    try {
+      const info = await api(`/api/supplier-rows/${row.id}/catalog`);
+      if (!active() || intent !== editorIntent) return;
+      if (!info.brand) return await open(row.id, intent);
+      const result = await api(`/api/supplier-rows/${row.id}/catalog-part`, { method: 'POST', body: { expected: info.expected } });
+      if (!active()) return;
+      if (intent !== editorIntent) {
+        if (['linked', 'created', 'already_linked'].includes(result.outcome)) await load(pageNumber);
+        return;
+      }
+      if (supplierLinkResult(result)) await load(pageNumber); else await open(row.id, intent);
+    } catch (error) { if (active() && intent === editorIntent) throw error; }
   }
   async function load(page = 1, saveLocation = false) {
+    if (!active()) return;
     const request = ++requestNumber; rowsLoading = true; rowsFailed = false; syncBulkButtons();
     try {
       const query = new URLSearchParams({ ...filters, page: String(page) });
       if (!filters.stop_words) query.delete('stop_words');
       const data = await api(`/api/supplier-sources/${source.id}/rows?${query}`);
-      if (request !== requestNumber) return;
+      if (request !== requestNumber || !active()) return;
       pageNumber = Number(data.page || page); total = Number(data.total || 0); stopWordsExcluded = Number(data.stop_words_excluded || 0); drawControls(data);
-      if (saveLocation) { query.set('page', String(pageNumber)); history.replaceState(null, '', `${supplierSourcePath(source.supplier_id, source.id)}/rows?${query}`); }
+      if (saveLocation) { query.set('page', String(pageNumber)); history.replaceState(null, '', `${route}?${query}`); routeHash = location.hash; }
       pageChecks = []; pageCheck = canWrite ? el('input', { type: 'checkbox', 'aria-label': 'Отметить или снять все строки этой страницы', onChange: event => {
         selectionError.textContent = '';
         const additions = pageChecks.filter(check => !selectedIds.has(check.value));
@@ -872,7 +913,7 @@ async function supplierRowsPanel(source) {
       if (canWrite) grid.classList.add('supplier-rows-selectable');
       if (canRead) grid.querySelectorAll('tbody > tr').forEach((tr, index) => { tr.classList.add(rows[index].part_id ? 'supplier-row-linked' : 'supplier-row-unlinked'); tr.id = `supplier-row-${rows[index].id}`; });
       results.replaceChildren(grid, supplierPager(data, next => load(next, true)));
-    } catch (error) { if (request === requestNumber) rowsFailed = true; throw error; }
+    } catch (error) { if (request === requestNumber && active()) { rowsFailed = true; throw error; } }
     finally { if (request === requestNumber) { rowsLoading = false; syncBulkButtons(); } }
   }
   host.append(section('Изменения последнего импорта', summary), section('Фильтры позиций прайса', form), canWrite ? section('Массовая обработка', bulk) : null, jobArea,

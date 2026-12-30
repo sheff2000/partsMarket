@@ -1,11 +1,11 @@
 import { modelRule } from './model.js';
-import { checkedGuidance, conflictingGuidance, type ReviewedNote } from './guidance.js';
+import { checkedGuidance, checkedReviewedGuidance, conflictingGuidance, type ReviewedNote } from './guidance.js';
 import { noteKind, reminder } from './notes.js';
 import { fitmentWording } from './wording.js';
 
 // Group keys and approved aliases come from vehicles.name_key and fitment.review_claims.
 // These recommendations cannot authorize a write or an unconditional whole-year fit.
-export const fitmentRule='annual-fitment-v6';
+export const fitmentRule='annual-fitment-v8';
 export type Evidence={
   id:string; part_id:string; source_id:string; make_key:string; model_key:string; model_year:number|null;
   display_make:string; display_model:string; matched_vehicle:string|null;
@@ -13,6 +13,7 @@ export type Evidence={
   details:Record<string,string>; note:string; reference_reason:string|null;
   protected:boolean; stale:boolean; conflict:boolean; page:'exact'|'missing'|'mismatch'|'weak';
   run_id?:string|null; findings?:string|null; incomplete?:boolean;
+  run_origin?:string|null;origin?:string|null;accessed_on?:string|null;
   original_make?:string;original_model?:string;original_year?:number|null;
   make?:string;model?:string;guidance?:unknown;
   source_year_from?:number|null;source_year_to?:number|null;linked?:boolean;article_numbers?:string[];
@@ -91,7 +92,7 @@ export function assessFitment(rows:Evidence[],suspect:(r:Evidence)=>boolean,revi
       const reviewedNote=reviewed?.get(row.id);
       if(classifyNote(row)==='unresolved' && !reviewedNote) reasons.add('note');
       if(row.incomplete) reasons.add('incomplete');
-      const hint=checkedGuidance(row);
+      const hint=checkedGuidance(row)??(reviewedNote && checkedReviewedGuidance(row,reviewedNote));
       if(!hint || (hint.restriction && row.page!=='exact')) reasons.add('findings');
       else hints.push({details:row.details,hint:reviewedNote??hint});
       if(suspect(row) || modelRule(row.display_make,row.display_model)) reasons.add('name');

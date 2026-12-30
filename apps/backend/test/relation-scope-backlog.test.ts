@@ -79,9 +79,9 @@ it('re-evaluates old completed queue jobs with current exact scopes without chan
     await db.query(`INSERT INTO enrichment.runs(part_id,brand_id,brand,number,block,language,model,started_by,prompt_version,
       status,finished_at,error) VALUES($1,$2,'Honda',$3,'relations','ru','Test',$4,12,'failed',clock_timestamp(),'Test')`,
       [old.part,brand,old.number,actor]);
-    // Simulate the still-live older server finishing these jobs before the
+    // Simulate the still-live v2 server finishing these jobs before the
     // upgraded worker sees them.
-    await db.query('UPDATE relations.jobs SET attempts=1,finished_at=clock_timestamp(),applied=0,evaluated_rule=NULL');
+    await db.query("UPDATE relations.jobs SET attempts=1,finished_at=clock_timestamp(),applied=0,evaluated_rule='relations-v2'");
     const state=async(run:string)=>(await db.query(`SELECT decision,revision,conditions,guidance
       FROM relations.claims WHERE run_id=$1 ORDER BY id`,[run])).rows;
     const originalRun=(await db.query('SELECT result FROM enrichment.runs WHERE id=$1',[exact.run])).rows[0].result;
@@ -94,19 +94,23 @@ it('re-evaluates old completed queue jobs with current exact scopes without chan
     assert.deepEqual(after[0].guidance,before[0].guidance);
     assert.deepEqual((await db.query('SELECT result FROM enrichment.runs WHERE id=$1',[exact.run])).rows[0].result,originalRun);
     for(const item of [uncertain,edited,old]) assert.equal((await state(item.run))[0].decision,'pending');
-    assert.equal((await db.query('SELECT evaluated_rule FROM relations.jobs WHERE run_id=$1',[exact.run])).rows[0].evaluated_rule,'relations-v2');
+    assert.equal((await db.query('SELECT evaluated_rule FROM relations.jobs WHERE run_id=$1',[exact.run])).rows[0].evaluated_rule,'relations-v3');
+    // A confirmed claim from an older assessment must not be rewritten.
+    await db.query("UPDATE relations.jobs SET evaluated_rule='relations-v2' WHERE run_id=$1",[exact.run]);
     assert.equal((await applyRelationBacklog(runtime)).applied,0);
+    assert.deepEqual(await state(exact.run),after);
+    assert.equal((await db.query('SELECT evaluated_rule FROM relations.jobs WHERE run_id=$1',[exact.run])).rows[0].evaluated_rule,'relations-v2');
 
     const structured=await research('structured');
     const scopeRows=await state(structured.run);
     assert.deepEqual(new Set(scopeRows.map(row=>row.guidance.scope.catalog_code)),new Set(['17SJD501','17SJD502']));
-    await db.query('UPDATE relations.jobs SET finished_at=clock_timestamp(),attempts=1,applied=0,evaluated_rule=NULL WHERE run_id=$1',[structured.run]);
+    await db.query("UPDATE relations.jobs SET finished_at=clock_timestamp(),attempts=1,applied=0,evaluated_rule='relations-v2' WHERE run_id=$1",[structured.run]);
     for(let i=0;i<25;i++) {
       if(!await processRelationJob(runtime)) break;
       assert.ok(i<24,'Queue failed to drain');
     }
     assert.ok((await state(structured.run)).every(row=>row.decision==='confirmed' && row.revision==='2' && row.conditions===''));
-    assert.equal((await db.query('SELECT evaluated_rule FROM relations.jobs WHERE run_id=$1',[structured.run])).rows[0].evaluated_rule,'relations-v2');
+    assert.equal((await db.query('SELECT evaluated_rule FROM relations.jobs WHERE run_id=$1',[structured.run])).rows[0].evaluated_rule,'relations-v3');
     for(const lang of ['ru','uk'] as const) {
       const result=await transaction(c=>catalog(c,query.parse({part:structured.part,lang})));
       assert.ok(result && 'card' in result && result.card);

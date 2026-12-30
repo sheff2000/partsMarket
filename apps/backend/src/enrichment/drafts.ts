@@ -145,7 +145,7 @@ export function matchDraft<T extends {part_type:string;category_paths:string[][]
 
 // Only complete, still-current paths may guide a search before classification is saved.
 // A match to a parent (e.g. "Кузов") is insufficient for a new suggested subcategory.
-export async function classificationHints(db:pg.Pool,partId:string) {
+export async function classificationHints(db:pg.Pool|pg.PoolClient,partId:string) {
   const draft=(await db.query(`SELECT r.result FROM taxonomy.pending p
     JOIN enrichment.runs r ON r.id=p.run_id WHERE p.part_id=$1`,[partId])).rows[0]?.result;
   if(!draft?.anchors || draft.certainty==='uncertain') return;
